@@ -162,7 +162,12 @@ fn component_identity(cert: &CertificateDer<'_>) -> Result<ComponentIdentity, Ve
     for uri in uris {
         match uri {
             IdentityUri::Component { kind, id } if found.is_none() => found = Some((kind, id)),
+            // The issuer writes each label once (from a map), so a repeat
+            // is not ours: refuse it rather than let the last one win.
             IdentityUri::Label { key, value } => {
+                if labels.contains_key(&key) {
+                    return Err(VerifyError::Identity(format!("label {key} is repeated")));
+                }
                 labels.insert(key, value);
             }
             other => {
@@ -584,6 +589,16 @@ mod tests {
             "missing component"
         );
         assert_eq!(refused(&[]), "no subject alternative names");
+        // Workers are picked by label: a repeated key must not resolve to
+        // whichever value came last.
+        assert_eq!(
+            refused(&[
+                "limen://component/worker/w1",
+                "limen://label/pool/dev",
+                "limen://label/pool/payments",
+            ]),
+            "label pool is repeated"
+        );
         // A Limen URI that doesn't parse is an error, not skipped like a foreign one.
         let m = refused(&["limen://component/worker/w1", "limen://component/root/x"]);
         assert!(m.starts_with("malformed identity URI"), "{m}");
