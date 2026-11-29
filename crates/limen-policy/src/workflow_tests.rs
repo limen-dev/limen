@@ -767,6 +767,21 @@ fn a_deny_case_on_a_typo_does_not_pass() {
         "who: { bot: ghost }\n      resource: web-prod",
     );
     assert!(!with(&bot).run_tests().ok());
+    // So is a role that doesn't exist: `sre` may ssh as root, `sres` is a typo.
+    let role = TESTS.replace(
+        "who: { groups: [developers] }\n      resource: web-prod",
+        "who: { roles: [sres] }\n      resource: web-prod",
+    );
+    let report = with(&role).run_tests();
+    let failed = report.results.iter().find(|r| !r.passed).expect("failure");
+    assert_eq!(failed.got, "error");
+    assert!(failed.detail.contains("no role named sres"), "{failed:?}");
+    // A role that exists still runs.
+    let known = TESTS.replace(
+        "who: { groups: [developers] }\n      resource: web-prod",
+        "who: { roles: [dev] }\n      resource: web-prod",
+    );
+    assert!(with(&known).run_tests().ok());
 }
 
 #[test]
