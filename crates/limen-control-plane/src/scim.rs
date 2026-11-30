@@ -495,7 +495,11 @@ async fn reactivate(state: &AppState, username: &str) -> Result<(), Response> {
 }
 
 async fn set_active(state: &AppState, user: &UserRecord, active: bool) -> Result<(), Response> {
-    if active == user.active {
+    // `user.active` is false under any lock, an admin's included, so a
+    // deactivation always runs: it must end the person's logins even when
+    // someone else locked them first (an admin can lift their lock later).
+    // Both steps are safe to repeat.
+    if active && user.active {
         return Ok(());
     }
     if active {
