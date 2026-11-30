@@ -111,4 +111,42 @@ mod tests {
             "a slot came back"
         );
     }
+
+    /// The same IPv4 host arriving on a dual-stack listener as `a.b.c.d` and
+    /// as `::ffff:a.b.c.d` is one source, so switching form does not double
+    /// its share; the /64 holds to its last address and no further.
+    #[test]
+    fn address_forms_and_the_64_boundary_cannot_widen_a_share() {
+        let counts = SourceCounts::default();
+        let _v4 = counts.acquire(ip("192.0.2.7"), 1).expect("first");
+        assert!(
+            counts.acquire(ip("::ffff:192.0.2.7"), 1).is_none(),
+            "the mapped form is the same source"
+        );
+        let mapped = counts.acquire(ip("::ffff:192.0.2.8"), 1).expect("mapped");
+        assert!(
+            counts.acquire(ip("192.0.2.8"), 1).is_none(),
+            "and the other way round"
+        );
+
+        let _last = counts
+            .acquire(ip("2001:db8:1:2:ffff:ffff:ffff:ffff"), 1)
+            .expect("last address of the /64");
+        assert!(
+            counts.acquire(ip("2001:db8:1:2::"), 1).is_none(),
+            "first address of the same /64"
+        );
+        let next = counts
+            .acquire(ip("2001:db8:1:3::"), 1)
+            .expect("the next /64 is another source");
+
+        // A source whose connections have all closed is forgotten, so the
+        // table does not grow with every address that ever connected.
+        drop(mapped);
+        drop(next);
+        let open = counts.open.lock().expect("lock");
+        assert_eq!(open.len(), 2, "{open:?}");
+        assert!(!open.contains_key(&ip("192.0.2.8")));
+        assert!(!open.contains_key(&ip("2001:db8:1:3::")));
+    }
 }
