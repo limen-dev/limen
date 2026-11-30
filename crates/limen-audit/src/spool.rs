@@ -1208,4 +1208,115 @@ mod tests {
         assert_eq!(spool.lock().segments.len(), segments - 2);
         assert!(!stuck.exists());
     }
+
+    /// A consumer's offset never moves past the records that exist. If a
+    /// commit beyond the end were kept, the records appended next would get
+    /// numbers below the offset and never be shipped: audit lost without an
+    /// error.
+    #[tokio::test]
+    async fn a_commit_past_the_end_does_not_skip_later_records() {
+        let dir = tempfile::tempdir().expect("dir");
+        let spool = Spool::open(config(dir.path())).expect("open");
+        spool.start();
+        for i in 0..3 {
+            spool
+                .append(format!("event-{i}").as_bytes())
+                .await
+                .expect("append");
+        }
+        spool.commit("a", 1_000).expect("commit past the end");
+        assert_eq!(spool.pending("a"), 0);
+        let offset_file = dir.path().join("offsets").join("a");
+        assert_eq!(
+            std::fs::read_to_string(&offset_file)
+                .expect("offset")
+                .trim(),
+            "3",
+            "the stored offset is clamped to the end"
+        );
+        assert_eq!(spool.append(b"after").await.expect("append"), 3);
+        assert_eq!(spool.pending("a"), 1);
+        assert_eq!(
+            spool.read("a", 10).expect("read"),
+            vec![(3, b"after".to_vec())],
+            "the record written after the commit is still delivered"
+        );
+
+        // A stale commit does not move a consumer back (or rewrite its file).
+        spool.commit("a", 1).expect("stale commit");
+        assert_eq!(spool.pending("a"), 1);
+        assert_eq!(
+            std::fs::read_to_string(&offset_file)
+                .expect("offset")
+                .trim(),
+            "3"
+        );
+    }
+
+    /// An offset file that claims more than the spool holds (records dropped
+    /// as a torn tail, or a volume restored from an older copy) is clamped on
+    /// open, so new records are still read.
+    #[tokio::test]
+    async fn an_offset_on_disk_past_the_end_is_clamped_on_open() {
+        let dir = tempfile::tempdir().expect("dir");
+        {
+            let spool = Spool::open(config(dir.path())).expect("open");
+            spool.start();
+            spool.append(b"event-0").await.expect("append");
+        }
+        std::fs::write(dir.path().join("offsets").join("a"), "999").expect("write offset");
+        let spool = Spool::open(config(dir.path())).expect("reopen");
+        spool.start();
+        assert_eq!(spool.pending("a"), 0);
+        assert_eq!(spool.append(b"event-1").await.expect("append"), 1);
+        assert_eq!(
+            spool.read("a", 10).expect("read"),
+            vec![(1, b"event-1".to_vec())]
+        );
+        // The other consumer, with no offset file, starts at the oldest record.
+        assert_eq!(spool.read("b", 10).expect("read").len(), 2);
+    }
+
+    /// An offset file that is not a number fails the open: guessing (start
+    /// over, or skip to the end) would either flood or silently drop records.
+    #[tokio::test]
+    async fn an_unreadable_offset_file_fails_the_open() {
+        let dir = tempfile::tempdir().expect("dir");
+        {
+            let spool = Spool::open(config(dir.path())).expect("open");
+            spool.start();
+            spool.append(b"event-0").await.expect("append");
+        }
+        for bad in ["", "abc", "-1", "1.5", "18446744073709551616"] {
+            std::fs::write(dir.path().join("offsets").join("b"), bad).expect("write offset");
+            assert!(
+                matches!(
+                    Spool::open(config(dir.path())),
+                    Err(SpoolError::Corrupt { ref reason, .. }) if reason == "bad offset"
+                ),
+                "offset file {bad:?} must fail the open"
+            );
+        }
+    }
+
+    /// A consumer the spool was not opened with can neither read nor commit,
+    /// and a commit for it leaves no offset file behind.
+    #[tokio::test]
+    async fn an_unknown_consumer_is_refused() {
+        let dir = tempfile::tempdir().expect("dir");
+        let spool = Spool::open(config(dir.path())).expect("open");
+        spool.start();
+        spool.append(b"event-0").await.expect("append");
+        assert!(matches!(
+            spool.read("c", 10),
+            Err(SpoolError::UnknownConsumer(ref c)) if c == "c"
+        ));
+        assert!(matches!(
+            spool.commit("c", 1),
+            Err(SpoolError::UnknownConsumer(ref c)) if c == "c"
+        ));
+        assert!(!dir.path().join("offsets").join("c").exists());
+        assert_eq!(spool.pending("c"), 0);
+        assert_eq!(spool.min_offset(), 0, "known consumers are unaffected");
+    }
 }
