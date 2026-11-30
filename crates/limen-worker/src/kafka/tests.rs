@@ -694,6 +694,28 @@ async fn automatic_topic_creation_is_switched_off_unless_the_role_can_create_top
         1,
         "an admin may auto-create"
     );
+    // Admin on some topics is not admin on every topic: a topic the role
+    // only reads is not created as a side effect of asking about it.
+    let mut scoped = self::rig(vec![
+        grant(&[KafkaClass::Read], &[], &[]),
+        grant(&[KafkaClass::Admin], &["sandbox.*"], &[]),
+    ])
+    .await;
+    scoped.client.call(wire::api::METADATA, 4, &body).await;
+    let seen = scoped.brokers[0].seen(wire::api::METADATA);
+    assert_eq!(
+        *seen.last().expect("seen").body.last().expect("flag"),
+        0,
+        "admin on sandbox.* does not create orders.new"
+    );
+    let sandbox = Writer::new().i32(1).string("sandbox.new").i8(1).finish();
+    scoped.client.call(wire::api::METADATA, 4, &sandbox).await;
+    let seen = scoped.brokers[0].seen(wire::api::METADATA);
+    assert_eq!(
+        *seen.last().expect("seen").body.last().expect("flag"),
+        1,
+        "but it does create sandbox.new"
+    );
 }
 
 async fn rig_admin() -> Rig {
