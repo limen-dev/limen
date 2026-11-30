@@ -293,15 +293,19 @@ fn user_record(r: &sqlx::postgres::PgRow) -> Result<UserRecord, sqlx::Error> {
 }
 
 async fn find_user(state: &AppState, id: Uuid) -> Result<Option<UserRecord>, Response> {
-    sqlx::query(concat!(user_select!(), " WHERE u.scim_id = $1"))
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|e| server_error("reading a user", &e))?
-        .as_ref()
-        .map(user_record)
-        .transpose()
-        .map_err(|e| server_error("reading a user", &e))
+    // People only: bots have their own lifecycle and are not SCIM's to change.
+    sqlx::query(concat!(
+        user_select!(),
+        " WHERE u.scim_id = $1 AND u.actor_type = 'user'"
+    ))
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| server_error("reading a user", &e))?
+    .as_ref()
+    .map(user_record)
+    .transpose()
+    .map_err(|e| server_error("reading a user", &e))
 }
 
 async fn list_users(State(state): State<AppState>, Query(q): Query<ListQuery>) -> Reply {
@@ -747,11 +751,13 @@ async fn set_members(
     wanted: &BTreeSet<Uuid>,
 ) -> Result<(), Response> {
     let ids: Vec<Uuid> = wanted.iter().copied().collect();
-    let known: i64 = sqlx::query_scalar("SELECT count(*) FROM users WHERE scim_id = ANY($1)")
-        .bind(&ids)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|e| server_error("checking members", &e))?;
+    let known: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM users WHERE scim_id = ANY($1) AND actor_type = 'user'",
+    )
+    .bind(&ids)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| server_error("checking members", &e))?;
     if usize::try_from(known).unwrap_or(0) != ids.len() {
         return Err(bad_request("a member is not a known user"));
     }
