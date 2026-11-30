@@ -336,4 +336,43 @@ mod tests {
             "CA key in CertificateAuthority Debug: {found:?}"
         );
     }
+
+    /// A key file that is already there but can't be used is an error, and
+    /// stays as it is: generating a new key in its place would silently
+    /// replace a CA that issued certificates still in use.
+    #[test]
+    fn a_bad_key_on_disk_is_an_error_and_is_never_replaced() {
+        let p384 = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)
+            .expect("p384")
+            .serialize_pem();
+        let ed25519 = KeyPair::generate_for(&rcgen::PKCS_ED25519)
+            .expect("ed25519")
+            .serialize_pem();
+        let cases: [(&str, Vec<u8>); 5] = [
+            ("empty", Vec::new()),
+            ("garbage", b"not a key".to_vec()),
+            ("not-utf8", vec![0xff, 0xfe, 0x00]),
+            ("p384", p384.into_bytes()),
+            ("ed25519", ed25519.into_bytes()),
+        ];
+        for (name, contents) in cases {
+            let dir = limen_testkit::temp_dir().expect("tempdir");
+            let path = dir.path().join("ca.key");
+            std::fs::write(&path, &contents).expect("write");
+            let err = FileSigner::load_or_create(&path).expect_err(name);
+            if matches!(name, "p384" | "ed25519") {
+                assert!(err.to_string().contains("P-256"), "{name}: {err}");
+            }
+            assert_eq!(
+                std::fs::read(&path).expect("read"),
+                contents,
+                "{name}: the key file is untouched"
+            );
+            assert_eq!(
+                std::fs::read_dir(dir.path()).expect("ls").count(),
+                1,
+                "{name}: no new key or temp file written"
+            );
+        }
+    }
 }
