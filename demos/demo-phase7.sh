@@ -6,7 +6,7 @@
 #
 #   demos/demo-phase7.sh                          # resets this demo's stack first (down -v)
 #   demos/demo-phase7.sh --keep                   # reuse the running stack
-#   demos/demo-phase7.sh --scenarios              # then also run the 26 scenarios (below)
+#   demos/demo-phase7.sh --scenarios              # then also run the 30 scenarios (below)
 #   demos/demo-phase7.sh --scenarios NAME ...     # only the scenarios whose name contains NAME
 #   demos/demo-phase7.sh --scenarios --down       # ... and remove the stack afterwards
 #
