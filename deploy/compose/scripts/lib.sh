@@ -344,7 +344,7 @@ stack_preflight() {
     else ui_warn "kubectl not found: setup works without it, but you need it to use the cluster ($(_hint kubectl))"; fi
   fi
 
-  local project=limen port name what holder proj row hint
+  local project="${LIMEN_PROJECT:-limen}" port name what holder proj row hint
   [ ${#scale[@]} -gt 0 ] && project=limen-scale
   local var
   while IFS='|' read -r port name what var; do
