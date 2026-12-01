@@ -358,7 +358,13 @@ fn classify(kind: EventKind, data: &Value) -> Mapped {
 fn is_secret_key(key: &str) -> bool {
     // `Api-Key`, `api.key` and `API_KEY` are the same name.
     let k = key.to_ascii_lowercase().replace(['-', '.', ' '], "_");
-    if k == "pass" || SECRET_WORDS.iter().any(|w| k.contains(w)) {
+    // `privateKey` and `connectionString` lowercase without the underscore.
+    let flat = k.replace('_', "");
+    if k == "pass"
+        || SECRET_WORDS
+            .iter()
+            .any(|w| k.contains(w) || flat.contains(&w.replace('_', "")))
+    {
         return true;
     }
     // "token" alone is a secret; an id or digest of one is not.
@@ -976,6 +982,14 @@ mod tests {
             "client_secret",
             "refresh_token",
             "X-Auth-Token",
+            // camelCase forms of the multi-word names.
+            "privateKey",
+            "PrivateKey",
+            "accessKey",
+            "sessionKey",
+            "signingKey",
+            "connectionString",
+            "mfaCode",
         ] {
             assert!(is_secret_key(key), "{key} should be redacted");
         }
