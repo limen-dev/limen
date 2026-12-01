@@ -346,6 +346,9 @@ pub async fn create_join_token(
     }
     let labels =
         Labels::try_from(labels.clone()).map_err(|e| Status::invalid_argument(e.to_string()))?;
+    labels
+        .check_certifiable()
+        .map_err(|e| Status::invalid_argument(e.to_string()))?;
     let name = name
         .filter(|n| !n.is_empty())
         .map(NamePattern::parse)

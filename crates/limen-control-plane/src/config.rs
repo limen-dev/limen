@@ -588,6 +588,7 @@ fn parse_static_token(s: &str) -> Result<StaticJoinToken, String> {
         }
         labels.insert(k, v).map_err(|e| e.to_string())?;
     }
+    labels.check_certifiable().map_err(|e| e.to_string())?;
     Ok(StaticJoinToken {
         kind: kind.to_owned(),
         token: Secret::new(token.to_owned()),
@@ -824,6 +825,11 @@ mod tests {
         assert!(parse_static_token("worker:short").is_err());
         assert!(parse_static_token("admin:0123456789abcdef0123456789abcdef").is_err());
         assert!(parse_static_token("worker:0123456789abcdef0123456789abcdef:BAD=x").is_err());
+        // The CA cannot sign an empty label value, so the token is refused
+        // at startup rather than failing every enrollment.
+        let err = parse_static_token("worker:0123456789abcdef0123456789abcdef:pool=dev;az=")
+            .expect_err("empty value");
+        assert!(err.contains("\"az\" needs a value"), "{err}");
     }
 
     #[test]
