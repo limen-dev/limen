@@ -1477,8 +1477,13 @@ fn metadata_request(
             &json!({ "topics": requested.map(|_| &visible), "all_topics": requested.is_none(), "requests": c.requests }),
         ));
     }
-    // Automatic topic creation is a create: only for a role that may.
-    let allow_create = rules.has_class(KafkaClass::Admin);
+    // Automatic topic creation is a create: only when the role may create
+    // every topic named (CreateTopics checks admin per topic, so must this).
+    let allow_create = requested.is_some()
+        && !visible.is_empty()
+        && visible
+            .iter()
+            .all(|n| rules.topic(KafkaClass::Admin, n, None).is_ok());
     let new_body = proto::rewrite_metadata_request(
         version,
         body,

@@ -264,6 +264,112 @@ async fn a_deactivation_is_instant_and_the_idp_vouching_lifts_it() {
 }
 
 #[tokio::test]
+async fn a_deactivation_ends_the_logins_of_someone_an_admin_already_locked() {
+    let Some(h) = start(true).await else { return };
+    let name = "locked.leaver@example.com";
+    let id = create_user(&h, name).await;
+    h.login_with_refresh(name, &["admins"], "refresh-token-locked-leaver")
+        .await
+        .expect("signs in, the login is tracked");
+    let tracked = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM idp_logins WHERE lower(username) = lower($1)",
+        )
+        .bind(name)
+        .fetch_one(&h.state.db)
+        .await
+        .expect("count")
+    };
+    assert_eq!(tracked().await, 1);
+    // An admin locks them first: SCIM now sees them as inactive.
+    limen_control_plane::db::lock_user(
+        &h.state.db,
+        name,
+        "under investigation",
+        "an-admin@example.com",
+    )
+    .await
+    .expect("lock");
+
+    let (status, user) = scim(
+        &h,
+        "PATCH",
+        &format!("/scim/v2/Users/{id}"),
+        Some(json!({ "Operations": [{ "op": "replace", "value": { "active": false } }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(user["active"], false);
+    assert_eq!(
+        tracked().await,
+        0,
+        "the deactivation ends the login, though an admin's lock was already there"
+    );
+    assert!(
+        events(&h, EventKind::IdpOffboard)
+            .await
+            .iter()
+            .any(|e| e.data["action"] == "revoke_login"),
+        "and the revocation is audited"
+    );
+    let lock = limen_control_plane::db::active_lock(&h.state.db, name)
+        .await
+        .expect("lock")
+        .expect("locked");
+    assert_eq!(
+        lock.locked_by, "an-admin@example.com",
+        "the admin's lock stays"
+    );
+}
+
+#[tokio::test]
+async fn a_bot_is_not_a_scim_user() {
+    let Some(h) = start(true).await else { return };
+    let bot: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, subject, roles, groups, actor_type, source)
+         VALUES ('bot:deployer', 'bot:deployer', '{}', '{}', 'bot', 'bot') RETURNING scim_id",
+    )
+    .fetch_one(&h.state.db)
+    .await
+    .expect("bot");
+    let path = format!("/scim/v2/Users/{bot}");
+    let (status, _) = scim(&h, "GET", &path, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = scim(
+        &h,
+        "PATCH",
+        &path,
+        Some(json!({ "Operations": [{ "op": "replace", "value": { "active": false } }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = scim(&h, "DELETE", &path, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(
+        !limen_control_plane::db::is_locked(&h.state.db, "bot:deployer")
+            .await
+            .expect("lock check"),
+        "a SCIM client cannot lock a bot"
+    );
+    let (status, _) = scim(
+        &h,
+        "POST",
+        "/scim/v2/Groups",
+        Some(json!({
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+            "displayName": "bots-by-scim",
+            "members": [{ "value": bot.to_string() }],
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a bot is not a group member"
+    );
+}
+
+#[tokio::test]
 async fn a_name_change_and_an_unknown_person_are_refused() {
     let Some(h) = start(true).await else { return };
     let id = create_user(&h, "stay@example.com").await;
