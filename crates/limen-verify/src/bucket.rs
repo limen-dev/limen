@@ -238,6 +238,12 @@ pub async fn verify_bucket(
         writers: by_writer.len(),
         ..VerifyReport::default()
     };
+    // Nothing checked is not a pass: a wrong bucket or prefix lists nothing.
+    if by_writer.is_empty() {
+        report
+            .problems
+            .push(format!("no manifests under s3://{bucket}/{manifests}"));
+    }
     let mut tally = Tally::default();
     for (writer, mut keys) in by_writer {
         keys.sort();
@@ -541,6 +547,49 @@ fn backdated(prev: &mut Option<time::OffsetDateTime>, at: time::OffsetDateTime) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One S3 `ListObjectsV2` answer with no objects, served once on a local port.
+    fn empty_listing_server() -> String {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 8192];
+            let _ = conn.read(&mut buf);
+            let body = r#"<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>audit</Name><Prefix>wrong/manifests/</Prefix><KeyCount>0</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated></ListBucketResult>"#;
+            let _ = write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn an_empty_trail_is_not_a_pass() {
+        let client = crate::s3_client_with(&crate::Access {
+            endpoint: Some(empty_listing_server()),
+            path_style: true,
+            region: "us-east-1".into(),
+            access_key_id: "test".into(),
+            secret_access_key: "test".into(),
+            session_token: None,
+            expires_unix: None,
+        });
+        let ca = rustls_pki_types::CertificateDer::from(vec![0u8]);
+        let report = verify_bucket(&client, "audit", "wrong/", &ca)
+            .await
+            .expect("listing succeeds");
+        assert_eq!(report.writers, 0);
+        assert!(!report.chain_ok(), "nothing was verified");
+        assert!(!report.ok());
+        assert_eq!(
+            report.problems,
+            vec!["no manifests under s3://audit/wrong/manifests/"]
+        );
+    }
 
     #[test]
     fn a_manifest_dated_before_its_predecessor_is_backdated() {
