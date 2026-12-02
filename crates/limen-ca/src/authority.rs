@@ -385,9 +385,14 @@ fn ia5(s: &str) -> Result<Ia5String, CaError> {
 }
 
 fn random_serial() -> SerialNumber {
-    // 16 random bytes with the top bit cleared keeps the serial a positive INTEGER.
-    let mut bytes = *Uuid::new_v4().as_bytes();
-    bytes[0] &= 0x7f;
+    serial_from(*Uuid::new_v4().as_bytes())
+}
+
+/// 16 random bytes as a positive INTEGER (top bit cleared) whose first byte
+/// is never zero. DER drops leading zero bytes, so a zero there would make
+/// the serial in the certificate shorter than the `serial_hex` audited for it.
+fn serial_from(mut bytes: [u8; 16]) -> SerialNumber {
+    bytes[0] = (bytes[0] & 0x7f) | 0x01;
     SerialNumber::from(bytes.to_vec())
 }
 
@@ -486,6 +491,31 @@ mod tests {
                 .public_key(),
         ))
         .expect("signed by the CA");
+    }
+
+    #[test]
+    fn a_serial_never_starts_with_a_zero_byte() {
+        for first in [0x00, 0x80, 0x7f, 0xff] {
+            let mut bytes = [0xab; 16];
+            bytes[0] = first;
+            let serial = serial_from(bytes);
+            let lead = serial.as_ref()[0];
+            assert!(lead != 0 && lead < 0x80, "{first:#04x} became {lead:#04x}");
+            assert_eq!(serial.as_ref().len(), 16);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_audited_serial_is_the_certificate_serial() {
+        let ca = ca(CaPurpose::UserX509).await;
+        for _ in 0..8 {
+            let issued = ca
+                .issue_user(user("alice", Duration::from_secs(600)))
+                .await
+                .expect("issue");
+            let (_, cert) = x509_parser::parse_x509_certificate(&issued.der).expect("parse");
+            assert_eq!(issued.serial_hex, hex(cert.raw_serial()));
+        }
     }
 
     #[tokio::test]
