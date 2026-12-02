@@ -364,13 +364,13 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
 
-      - name: Bundle the compose stack, dashboards, Helm chart and Terraform modules
+      - name: Bundle the compose stack, dashboards, alert rules, Helm chart, manifests and Terraform modules
         run: |
           set -euo pipefail
           mkdir -p dist
           mv "limen-${TAG}.sbom.cdx.json" dist/
           git archive --format=zip --prefix="limen-${TAG}/" -o "dist/limen-${TAG}-deploy.zip" HEAD \
-            deploy/compose deploy/helm deploy/terraform deploy/grafana docs/runbooks LICENSE
+            deploy/compose deploy/helm deploy/kubernetes deploy/terraform deploy/grafana deploy/prometheus docs/runbooks LICENSE
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
