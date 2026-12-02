@@ -421,8 +421,8 @@ pub struct Config {
     #[arg(long, env = "LIMEN_NOTIFY_WEBHOOK_URL", value_parser = parse_secret)]
     pub notify_webhook_url: Option<Secret<String>>,
 
-    /// Key for the `X-Limen-Signature` of the webhook:
-    /// `HMAC-SHA256(secret, timestamp "." body)`.
+    /// Key for the `X-Limen-Signature` of the webhook and of the break-glass
+    /// webhook: `HMAC-SHA256(secret, timestamp "." body)`.
     #[arg(long, env = "LIMEN_NOTIFY_WEBHOOK_SECRET", value_parser = parse_secret)]
     pub notify_webhook_secret: Option<Secret<String>>,
 
@@ -762,8 +762,13 @@ impl Config {
                 url: url.clone(),
                 secret: self.notify_webhook_secret.clone(),
             });
-        } else if self.notify_webhook_secret.is_some() {
-            return Err("--notify-webhook-secret needs --notify-webhook-url".into());
+        } else if self.notify_webhook_secret.is_some() && self.break_glass_webhook_url.is_none() {
+            // The secret also signs the break-glass webhook, so either URL
+            // gives it a use.
+            return Err(
+                "--notify-webhook-secret needs --notify-webhook-url or --break-glass-webhook-url"
+                    .into(),
+            );
         }
         if let Some(url) = &self.notify_slack_url {
             check("--notify-slack-url", url)?;
@@ -885,6 +890,30 @@ mod tests {
         ];
         argv.extend_from_slice(extra);
         Cli::try_parse_from(argv).map(|c| c.config)
+    }
+
+    #[test]
+    fn webhook_secret_signs_a_break_glass_only_webhook() {
+        use crate::access::notify::Target;
+        let only_bg = parse_with(&[
+            "--break-glass-webhook-url=https://hooks.example/bg",
+            "--notify-webhook-secret=s3cret",
+        ])
+        .expect("parses");
+        let cfg = only_bg
+            .notify_config()
+            .expect("a break-glass webhook uses the secret");
+        assert!(cfg.targets.is_empty());
+        assert!(matches!(
+            cfg.break_glass_targets.as_slice(),
+            [Target::Webhook {
+                secret: Some(_),
+                ..
+            }]
+        ));
+        let orphan = parse_with(&["--notify-webhook-secret=s3cret"]).expect("parses");
+        let err = orphan.notify_config().expect_err("no webhook to sign");
+        assert!(err.contains("--notify-webhook-secret needs"), "{err}");
     }
 
     #[test]
