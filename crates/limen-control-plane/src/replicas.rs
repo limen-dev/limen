@@ -270,14 +270,37 @@ mod tests {
                     .expect("register"),
             );
         }
-        let with_stale = live_count(&db).await.expect("count");
         age(&db, &dead).await;
-        let without = live_count(&db).await.expect("count");
-        // Other tests share the table, so only the differences are stable.
-        assert!(without >= 2, "both fresh replicas are counted: {without}");
-        assert!(
-            with_stale >= without,
-            "a stale replica is not counted once aged"
+
+        // Other tests share the table and write to it concurrently. Hold a
+        // lock that blocks their writes (but not reads) so the rows stay put
+        // while live_count is compared against them one by one.
+        let mut freeze = db.begin().await.expect("begin");
+        sqlx::query("LOCK TABLE control_plane_replicas IN SHARE ROW EXCLUSIVE MODE")
+            .execute(&mut *freeze)
+            .await
+            .expect("lock");
+        let counted = live_count(&db).await.expect("count");
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM control_plane_replicas")
+            .fetch_all(&db)
+            .await
+            .expect("ids");
+        let mut others_live = 0;
+        for id in &ids {
+            if ![&a, &b, &dead].contains(&id)
+                && !id.starts_with(ADOPT_ID_PREFIX)
+                && is_live(&db, id).await.expect("is_live")
+            {
+                others_live += 1;
+            }
+        }
+        freeze.rollback().await.expect("unlock");
+        assert!(is_live(&db, &a).await.expect("a") && is_live(&db, &b).await.expect("b"));
+        assert!(!is_live(&db, &dead).await.expect("dead"));
+        assert_eq!(
+            counted,
+            others_live + 2,
+            "the two fresh replicas are counted and the stale one is not"
         );
         for r in &regs {
             deregister(&db, r).await.expect("cleanup");
