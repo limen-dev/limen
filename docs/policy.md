@@ -170,7 +170,7 @@ A role with a `request` block grants nothing until someone asks, gives a reason,
 |---|---|
 | `request.who` | IdP groups that may ask (required) |
 | `request.approvers`, `request.approver_users` | IdP groups and named users who may approve (one of them required, unless `break_glass`) |
-| `request.approvals_required` | different approvers needed, 1 to 5 (default 1) |
+| `request.approvals_required` | different approvers needed, 1 to 5 (default 1); with only `request.approver_users`, at most the number of people named |
 | `request.max_duration` | longest grant (default `2h`, at most `7d`; at most `1h` for break-glass) |
 | `request.require_reason` | default `true`; always on for break-glass |
 | `request.ticket_pattern` | a regular expression (linear-time, up to 256 characters) the reason must match |

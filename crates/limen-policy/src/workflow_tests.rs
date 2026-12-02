@@ -137,6 +137,12 @@ fn request_specs_are_validated() {
             "  request: { who: [a], approvers: [b], surprise: 1 }",
             "surprise",
         ),
+        // Two approvals, but only one person may give one (names compare
+        // case-insensitively, so Alice and alice are the same person).
+        (
+            "  request: { who: [a], approver_users: [alice, Alice], approvals_required: 2 }",
+            "names only 1 different people",
+        ),
     ] {
         let message = match Policy::parse_yaml([("r.yaml", role_yaml(spec).as_str())]) {
             Err(PolicyError::Invalid { message, .. } | PolicyError::Parse { message, .. }) => {
@@ -289,6 +295,24 @@ spec:
     );
     assert!(named.may_approve("named", "alice", []));
     assert!(!named.may_approve("named", "bob", ["sre-leads"]));
+    // Usernames compare case-insensitively, as everywhere else: the IdP may
+    // report `Alice` for the `alice` the policy names.
+    assert!(named.may_approve("named", "Alice", []));
+    assert!(named.takes_part_in_requests("ALICE", []));
+    assert!(!named.takes_part_in_requests("bob", []));
+    // Enough named people for the approvals asked: accepted.
+    with(
+        r"
+kind: role
+version: v1
+metadata: { name: two }
+spec:
+  allow:
+    - resources: { kind: [ssh], labels: { env: [prod] } }
+      ssh: { logins: [ubuntu] }
+  request: { who: [developers], approver_users: [alice, bob], approvals_required: 2 }
+",
+    );
 }
 
 #[test]
