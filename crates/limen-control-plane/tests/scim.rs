@@ -10,6 +10,9 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use common::Harness;
 use limen_audit::EventKind;
+use limen_control_plane::console::store::{
+    ConsoleSession, console_session, create_console_session,
+};
 use limen_proto::v1::ListResourcesRequest;
 use limen_proto::v1::resources_client::ResourcesClient;
 use serde_json::{Value, json};
@@ -493,6 +496,21 @@ async fn pushed_groups_show_pending_access_and_removal_ends_the_login() {
             .is_ok()
     };
     assert!(alive().await);
+    // A browser session holds the role too, and one that holds no role (an
+    // access requester) gives up nothing.
+    let console = |hash: &'static [u8], roles: &[&str]| ConsoleSession {
+        username: "eng@example.com".into(),
+        roles: roles.iter().map(|r| (*r).to_owned()).collect(),
+        login_id: hash.escape_ascii().to_string(),
+        csrf: "c".into(),
+        expires_at: time::OffsetDateTime::now_utc() + Duration::from_secs(3600),
+    };
+    create_console_session(&h.state.db, b"with-dev", &console(b"with-dev", &["dev"]))
+        .await
+        .expect("console session");
+    create_console_session(&h.state.db, b"no-roles", &console(b"no-roles", &[]))
+        .await
+        .expect("console session");
 
     // Okta removes them from the group: the login ends at once, no lock.
     let (status, _) = scim(
@@ -515,6 +533,20 @@ async fn pushed_groups_show_pending_access_and_removal_ends_the_login() {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     assert!(ended, "the login that relied on the group ended");
+    assert!(
+        console_session(&h.state.db, b"with-dev")
+            .await
+            .expect("read")
+            .is_none(),
+        "the browser session that held the role ended"
+    );
+    assert!(
+        console_session(&h.state.db, b"no-roles")
+            .await
+            .expect("read")
+            .is_some(),
+        "a browser session that held no lost role stays"
+    );
     assert!(
         !limen_control_plane::db::is_locked(&h.state.db, "eng@example.com")
             .await
