@@ -454,13 +454,39 @@ pub async fn decide(
         json!({ "request_id": id, "requester": req.requester, "role": req.role, "resource": req.resource, "comment": comment, "via": who.via }),
     )
     .await?;
-    let approvers: Vec<String> = store::approvals_in(&mut tx, id)
+    let earlier: Vec<String> = store::approvals_in(&mut tx, id)
         .await
         .map_err(|e| internal("reading approvals", e))?
         .into_iter()
         .filter(|a| a.decision == "approve")
         .map(|a| a.approver)
         .collect();
+    // An earlier approval counts only if its approver could still give it
+    // now: not locked since, and still an approver under today's policy and
+    // their latest groups. The current approver was checked above.
+    let mut approvers = Vec::with_capacity(earlier.len());
+    for approver in earlier {
+        if approver != who.username {
+            if db::is_locked(&state.db, &approver)
+                .await
+                .map_err(|e| internal("checking locks", e))?
+            {
+                continue;
+            }
+            let their_groups = store::user_groups(&state.db, &approver)
+                .await
+                .map_err(|e| internal("reading groups", e))?
+                .unwrap_or_default();
+            if !policy.may_approve(
+                &req.role,
+                &approver,
+                their_groups.iter().map(String::as_str),
+            ) {
+                continue;
+            }
+        }
+        approvers.push(approver);
+    }
     if i32::try_from(approvers.len()).unwrap_or(i32::MAX) >= req.approvals_required {
         // The grant never outlasts what the role allows *now*.
         let limit = policy
