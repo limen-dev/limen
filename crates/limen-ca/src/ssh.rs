@@ -526,6 +526,38 @@ mod tests {
         assert_eq!(cert.valid_principals(), [longest]);
     }
 
+    /// A user certificate carries exactly the permissions the role allows:
+    /// `permit-pty` and `permit-port-forwarding` only when asked for, and
+    /// never agent or X11 forwarding, `permit-user-rc`, or a critical option
+    /// (which OpenSSH would otherwise honour, or refuse the cert over).
+    #[tokio::test]
+    async fn a_user_certificate_carries_only_the_requested_permissions() {
+        let user_ca = ca(CaPurpose::UserSsh);
+        for (pty, forwarding) in [(false, false), (true, false), (false, true), (true, true)] {
+            let cert = user_ca
+                .issue_user_cert(SshUserCertRequest {
+                    permit_pty: pty,
+                    permit_port_forwarding: forwarding,
+                    ..user_req("ubuntu", Duration::from_mins(1))
+                })
+                .await
+                .expect("issue");
+            let mut expected = Vec::new();
+            if forwarding {
+                expected.push("permit-port-forwarding");
+            }
+            if pty {
+                expected.push("permit-pty");
+            }
+            let granted: Vec<&str> = cert.extensions().keys().map(String::as_str).collect();
+            assert_eq!(granted, expected, "pty={pty} forwarding={forwarding}");
+            assert!(
+                cert.critical_options().is_empty(),
+                "pty={pty} forwarding={forwarding}: no critical options"
+            );
+        }
+    }
+
     /// A host certificate with no principals would be valid for every host
     /// name in OpenSSH, so it is never issued.
     #[tokio::test]
