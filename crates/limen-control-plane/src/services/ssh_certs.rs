@@ -125,6 +125,11 @@ impl SshCertificates for SshCertificatesService {
             ));
         }
 
+        // A bad key is the worker's mistake: say so before the grant is spent,
+        // so a retry with good keys can still use it (as bot logins do).
+        let user_key = parse_key("user_public_key", &req.user_public_key)?;
+        let host_key = parse_key("host_public_key", &req.host_public_key)?;
+
         // One issuance per grant, across all control plane replicas.
         let expires = OffsetDateTime::from_unix_timestamp(grant.establish_by_unix).unwrap_or(now);
         let mut key = b"ssh-grant:".to_vec();
@@ -147,8 +152,6 @@ impl SshCertificates for SshCertificatesService {
             }
             None => USER_CERT_TTL,
         };
-        let user_key = parse_key("user_public_key", &req.user_public_key)?;
-        let host_key = parse_key("host_public_key", &req.host_public_key)?;
         let user_cert = self
             .0
             .cas
