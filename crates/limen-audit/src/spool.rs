@@ -460,8 +460,25 @@ impl Spool {
         self.check_broken()?;
         let index = {
             let mut st = self.lock();
-            let used: u64 = st.segments.iter().map(|s| s.bytes).sum();
-            if used + HEADER + payload.len() as u64 > self.config.max_bytes {
+            let mut used: u64 = st.segments.iter().map(|s| s.bytes).sum();
+            let need = HEADER + payload.len() as u64;
+            // Commits never delete the active segment, so a spool whose
+            // segments are larger than its limit could fill with records
+            // every consumer has shipped and refuse appends for good. When
+            // everything is shipped, close that segment and delete it.
+            if used + need > self.config.max_bytes
+                && st.segments.last().is_some_and(|s| s.bytes > 0)
+                && st.offsets.values().all(|o| *o >= st.next)
+            {
+                self.roll(&mut st).map_err(|e| match e {
+                    SpoolError::Io(io) => self.mark_broken(&io),
+                    other => other,
+                })?;
+                let next = st.next;
+                Self::delete_shipped(&mut st, next);
+                used = st.segments.iter().map(|s| s.bytes).sum();
+            }
+            if used + need > self.config.max_bytes {
                 return Err(SpoolError::Full {
                     used,
                     max: self.config.max_bytes,
@@ -604,6 +621,12 @@ impl Spool {
         st.offsets.insert(consumer.to_owned(), upto);
 
         let min = st.offsets.values().copied().min().unwrap_or(upto);
+        Self::delete_shipped(&mut st, min);
+        Ok(())
+    }
+
+    /// Delete the closed segments that hold only records below `min`.
+    fn delete_shipped(st: &mut State, min: u64) {
         // The offset is durable now, so a segment that can't be deleted is
         // not a failed commit (the caller would ship the batch again). It
         // stays listed, so `used_bytes` still counts it and the next commit
@@ -623,7 +646,6 @@ impl Spool {
             }
             st.segments.remove(0);
         }
-        Ok(())
     }
 
     /// The first record some consumer has not yet handled: everything from
@@ -796,6 +818,53 @@ mod tests {
             spool.append(b"after").await.expect("append"),
             5,
             "numbering continues after the torn tail"
+        );
+    }
+
+    /// A limit below the segment size: the active segment fills the spool
+    /// before it rolls, and once every consumer has shipped it, appends go
+    /// on instead of failing for good (also after a restart).
+    #[tokio::test]
+    async fn a_shipped_active_segment_does_not_keep_the_spool_full() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut c = config(dir.path());
+        c.segment_bytes = 16 * 1024 * 1024;
+        c.max_bytes = 200;
+        let spool = Spool::open(c.clone()).expect("open");
+        spool.start();
+        let mut written = 0;
+        while spool.append(&[1; 40]).await.is_ok() {
+            written += 1;
+        }
+        assert_eq!(written, 4);
+        assert!(matches!(
+            spool.append(&[1; 40]).await,
+            Err(SpoolError::Full { .. })
+        ));
+        // Only one consumer has shipped: still full.
+        spool.commit("a", written).expect("commit a");
+        assert!(matches!(
+            spool.append(&[1; 40]).await,
+            Err(SpoolError::Full { .. })
+        ));
+        spool.commit("b", written).expect("commit b");
+        assert_eq!(spool.append(&[2; 40]).await.expect("append"), written);
+        assert_eq!(
+            spool.read("a", 10).expect("read"),
+            vec![(written, vec![2; 40])]
+        );
+
+        // Full again, everything shipped, then a restart.
+        while spool.append(&[3; 40]).await.is_ok() {}
+        let next = spool.min_offset() + spool.pending("a");
+        spool.commit_all(next).expect("commit");
+        drop(spool);
+        let spool = Spool::open(c).expect("reopen");
+        spool.start();
+        assert_eq!(spool.append(&[4; 40]).await.expect("append"), next);
+        assert_eq!(
+            spool.read("b", 10).expect("read"),
+            vec![(next, vec![4; 40])]
         );
     }
 
