@@ -284,6 +284,50 @@ mod tests {
         }
     }
 
+    /// Audit events mark automation by `actor_type`. A bot name in any case is
+    /// a bot (the database folds case), and nothing else is.
+    #[test]
+    fn audit_actor_type_follows_the_bot_namespace_in_any_case() {
+        for name in ["bot:deploy", "BOT:deploy", "Bot:x", &bot_username("ci")] {
+            assert_eq!(actor_type(name), "bot", "{name}");
+        }
+        for name in [
+            "alice@example.com",
+            "",
+            "bot",
+            "robot:a",
+            "xbot:a",
+            "selftest:probe",
+        ] {
+            assert_eq!(actor_type(name), "user", "{name}");
+        }
+    }
+
+    /// Only the exact built-in names are built in. A near miss is an ordinary
+    /// (and here undefined) role, so it can't slip past the policy's
+    /// unknown-role check and never stands in for `limen:admin`.
+    #[test]
+    fn only_the_exact_built_in_role_names_are_built_in() {
+        assert!(is_builtin_role(ADMIN_ROLE) && is_builtin_role(AUDITOR_ROLE));
+        for role in [
+            "LIMEN:ADMIN",
+            "Limen:Admin",
+            "limen:Auditor",
+            "limen:admin ",
+            " limen:admin",
+            "limen:admin\0",
+            "limen:",
+            "limen",
+            "admin",
+            "auditor",
+            "limen:root",
+            "limen:admin:extra",
+            "",
+        ] {
+            assert!(!is_builtin_role(role), "{role:?}");
+        }
+    }
+
     #[test]
     fn round_trips_all_variants() {
         let cases = [
