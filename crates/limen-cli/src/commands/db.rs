@@ -3,7 +3,8 @@
 //! session. The user's client never holds a password; the worker logs in to
 //! the database as a `limen_*` role.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
@@ -11,12 +12,63 @@ use limen_proto::v1::resources_client::ResourcesClient;
 use limen_proto::v1::{ListResourcesRequest, SessionRequest, SessionResponse};
 use limen_tunnel::framing::{read_message, write_message};
 use tokio::net::TcpListener;
+use tokio::time::Instant;
 
 use crate::api;
 use crate::profile::Profile;
 
-/// Stop listening after this long with no connection (threat model).
+/// Stop listening after this long with no connection open (threat model).
 const IDLE: Duration = Duration::from_hours(1);
+
+/// Open local connections, and when the last one ended, so the listener
+/// closes only after [`IDLE`] with nothing open. Timing from the last
+/// *accept* instead would close it under a long `psql` session, and
+/// returning from `connect` ends the runtime and every session with it.
+#[derive(Clone)]
+struct Activity {
+    active: Arc<AtomicUsize>,
+    quiet_since: Arc<Mutex<Instant>>,
+}
+
+/// One open connection; dropping it (also when its task is cancelled)
+/// marks the connection ended.
+struct Active(Activity);
+
+impl Activity {
+    fn new() -> Self {
+        Self {
+            active: Arc::new(AtomicUsize::new(0)),
+            quiet_since: Arc::new(Mutex::new(Instant::now())),
+        }
+    }
+
+    fn start(&self) -> Active {
+        self.active.fetch_add(1, Ordering::SeqCst);
+        Active(self.clone())
+    }
+
+    /// No connection is open and none has been for `idle`.
+    fn idle_for(&self, idle: Duration) -> bool {
+        self.active.load(Ordering::SeqCst) == 0
+            && self
+                .quiet_since
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .elapsed()
+                >= idle
+    }
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        *self
+            .0
+            .quiet_since
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+        self.0.active.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 struct Plan {
     kind: String,
@@ -149,23 +201,32 @@ pub async fn connect(
         database,
         resource,
     );
+    let activity = Activity::new();
+    let mut check_idle = tokio::time::interval(Duration::from_secs(1));
     loop {
-        let accepted = tokio::time::timeout(IDLE, listener.accept()).await;
-        let Ok(accepted) = accepted else {
-            eprintln!(
-                "no connections for {} minutes; closing the listener.",
-                IDLE.as_secs() / 60
-            );
-            return Ok(());
-        };
-        let (stream, _) = accepted?;
-        let _ = stream.set_nodelay(true);
-        let session = Arc::clone(&session);
-        tokio::spawn(async move {
-            if let Err(e) = session.run(stream).await {
-                eprintln!("limen: {e:#}");
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (stream, _) = accepted?;
+                let _ = stream.set_nodelay(true);
+                let session = Arc::clone(&session);
+                let open = activity.start();
+                tokio::spawn(async move {
+                    let _open = open;
+                    if let Err(e) = session.run(stream).await {
+                        eprintln!("limen: {e:#}");
+                    }
+                });
             }
-        });
+            _ = check_idle.tick() => {
+                if activity.idle_for(IDLE) {
+                    eprintln!(
+                        "no connections for {} minutes; closing the listener.",
+                        IDLE.as_secs() / 60
+                    );
+                    return Ok(());
+                }
+            }
+        }
     }
 }
 
@@ -219,19 +280,28 @@ async fn serve_socket(
     // old socket is replaced.
     let listener = super::redis::bind_unix_socket(std::path::Path::new(path))?;
     announce(plan, "", None, Some(path), database, &session.resource);
+    let activity = Activity::new();
+    let mut check_idle = tokio::time::interval(Duration::from_secs(1));
     loop {
-        let accepted = tokio::time::timeout(IDLE, listener.accept()).await;
-        let Ok(accepted) = accepted else {
-            let _ = std::fs::remove_file(path);
-            return Ok(());
-        };
-        let (stream, _) = accepted?;
-        let session = Arc::clone(&session);
-        tokio::spawn(async move {
-            if let Err(e) = session.run(stream).await {
-                eprintln!("limen: {e:#}");
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (stream, _) = accepted?;
+                let session = Arc::clone(&session);
+                let open = activity.start();
+                tokio::spawn(async move {
+                    let _open = open;
+                    if let Err(e) = session.run(stream).await {
+                        eprintln!("limen: {e:#}");
+                    }
+                });
             }
-        });
+            _ = check_idle.tick() => {
+                if activity.idle_for(IDLE) {
+                    let _ = std::fs::remove_file(path);
+                    return Ok(());
+                }
+            }
+        }
     }
 }
 
@@ -280,7 +350,30 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::client_command;
+    use super::{Activity, IDLE, client_command};
+
+    #[tokio::test(start_paused = true)]
+    async fn the_listener_stays_open_while_a_connection_is() {
+        let activity = Activity::new();
+        assert!(!activity.idle_for(IDLE), "just started");
+        tokio::time::advance(IDLE).await;
+        assert!(activity.idle_for(IDLE), "nothing was ever opened");
+
+        let activity = Activity::new();
+        let open = activity.start();
+        tokio::time::advance(IDLE * 3).await;
+        assert!(
+            !activity.idle_for(IDLE),
+            "a psql session open for hours keeps the listener"
+        );
+        drop(open);
+        assert!(
+            !activity.idle_for(IDLE),
+            "the idle time starts when it ends"
+        );
+        tokio::time::advance(IDLE).await;
+        assert!(activity.idle_for(IDLE));
+    }
 
     #[cfg(unix)]
     #[tokio::test]
