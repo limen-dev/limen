@@ -347,6 +347,48 @@ mod tests {
         assert!(verify_user_at(&issued.der, other.cert_der(), now).is_err());
     }
 
+    /// The self-test clock (ADR-0053) holds to the certificate's own bounds:
+    /// accepted from `not_before` through `not_after` inclusive, refused a
+    /// second outside either end, and a time before 1970 is refused rather
+    /// than wrapped into a valid-looking one.
+    #[tokio::test]
+    async fn verify_user_at_holds_to_the_validity_bounds_and_refuses_pre_epoch_times() {
+        let user_ca = ca(CaPurpose::UserX509).await;
+        let (_key, csr_der) = csr();
+        let issued = user_ca
+            .issue_user(UserCertRequest {
+                csr_der,
+                username: "someone".into(),
+                roles: vec!["dev".into()],
+                login_id: Uuid::now_v7(),
+                ttl: Duration::from_secs(600),
+                ci: None,
+            })
+            .await
+            .expect("issue");
+        let (_, parsed) = x509_parser::parse_x509_certificate(&issued.der).expect("parse");
+        let not_before = parsed.validity().not_before.to_datetime();
+        let not_after = parsed.validity().not_after.to_datetime();
+        let one = time::Duration::seconds(1);
+        let at = |when| verify_user_at(&issued.der, user_ca.cert_der(), when);
+
+        assert_eq!(at(not_before).expect("at not_before").username, "someone");
+        assert_eq!(at(not_after).expect("at not_after").username, "someone");
+        for (what, when) in [
+            ("a second before not_before", not_before - one),
+            ("a second after not_after", not_after + one),
+        ] {
+            assert!(
+                matches!(at(when), Err(VerifyError::Chain(_))),
+                "{what}: must be refused as a chain error"
+            );
+        }
+        assert!(matches!(
+            at(OffsetDateTime::UNIX_EPOCH - one),
+            Err(VerifyError::Chain(m)) if m == "a time before 1970"
+        ));
+    }
+
     #[tokio::test]
     async fn issues_and_verifies_user_cert() {
         let user_ca = ca(CaPurpose::UserX509).await;

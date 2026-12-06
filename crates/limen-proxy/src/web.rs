@@ -134,7 +134,7 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> ProxyRe
         .map_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), |a| a.ip());
     let route = match resolve_route(
         &snapshot.policy,
-        peer.as_ref(),
+        peer.as_ref().and_then(|p| p.server_name.as_deref()),
         &req,
         web_public_port(proxy),
     ) {
@@ -653,13 +653,16 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> ProxyRe
     Response::from_parts(parts, tonic::body::Body::new(response_body))
 }
 
-fn resolve_route(
+/// The web resource a request is for. The TLS server name and the request's
+/// host (the `Host` header and the URI authority, which must agree) both have
+/// to name it: a connection opened for one app can't carry another's requests.
+/// `Err` is a request whose host can't be read or doesn't match its SNI.
+fn resolve_route<B>(
     policy: &limen_policy::Policy,
-    peer: Option<&limen_tunnel::PeerInfo>,
-    req: &Request<Incoming>,
+    sni: Option<&str>,
+    req: &Request<B>,
     public_port: u16,
 ) -> Result<Option<WebRoute>, ()> {
-    let sni = peer.and_then(|peer| peer.server_name.as_deref());
     let host = request_host(req, public_port)?;
     let route = policy.resources().find_map(|resource| {
         let target = resource.spec.web.as_ref()?;
@@ -685,7 +688,7 @@ fn resolve_route(
     Ok(Some(route))
 }
 
-fn request_host(req: &Request<Incoming>, public_port: u16) -> Result<Option<String>, ()> {
+fn request_host<B>(req: &Request<B>, public_port: u16) -> Result<Option<String>, ()> {
     let values: Vec<_> = req.headers().get_all(header::HOST).iter().collect();
     if values.len() > 1 {
         return Err(());
@@ -1828,6 +1831,118 @@ pub mod fuzz {
 
 #[cfg(test)]
 mod tests {
+    /// Which web resource a request reaches: SNI and host must both name it.
+    mod routing {
+        use super::super::*;
+
+        const POLICY: &str = "kind: resource\nversion: v1\nmetadata: { name: app-a }\nspec:\n  web: { address: 'a.internal:80', host: a.apps.example.com, insecure_dev: true }\n---\nkind: resource\nversion: v1\nmetadata: { name: app-b }\nspec:\n  web: { address: 'b.internal:80', host: b.apps.example.com, insecure_dev: true }\n";
+
+        fn route(
+            sni: Option<&str>,
+            uri: &str,
+            hosts: &[&str],
+            port: u16,
+        ) -> Result<Option<String>, ()> {
+            let policy = limen_policy::Policy::parse_yaml([("p.yaml", POLICY)]).expect("policy");
+            let mut req = Request::builder().uri(uri);
+            for h in hosts {
+                req = req.header(header::HOST, *h);
+            }
+            let req = req.body(()).expect("request");
+            resolve_route(&policy, sni, &req, port).map(|r| r.map(|r| r.resource))
+        }
+
+        #[test]
+        fn sni_and_host_name_the_same_app() {
+            let a = Some("a.apps.example.com");
+            let ok = |r: Result<Option<String>, ()>| r.expect("routed").expect("an app");
+            assert_eq!(ok(route(a, "/", &["a.apps.example.com"], 8443)), "app-a");
+            assert_eq!(ok(route(a, "/", &["A.Apps.Example.COM"], 8443)), "app-a");
+            assert_eq!(
+                ok(route(
+                    Some("A.APPS.example.com"),
+                    "/",
+                    &["a.apps.example.com:443"],
+                    8443
+                )),
+                "app-a"
+            );
+            assert_eq!(
+                ok(route(a, "/", &["a.apps.example.com:8443"], 8443)),
+                "app-a"
+            );
+            // HTTP/2: the authority is in the URI, with no Host header.
+            assert_eq!(
+                ok(route(a, "https://a.apps.example.com/x", &[], 8443)),
+                "app-a"
+            );
+        }
+
+        #[test]
+        fn one_apps_connection_cannot_carry_anothers_requests() {
+            // In either order of the resources: b is found by its host, a by SNI.
+            assert_eq!(
+                route(
+                    Some("a.apps.example.com"),
+                    "/",
+                    &["b.apps.example.com"],
+                    8443
+                ),
+                Err(())
+            );
+            assert_eq!(
+                route(
+                    Some("b.apps.example.com"),
+                    "/",
+                    &["a.apps.example.com"],
+                    8443
+                ),
+                Err(())
+            );
+            // No SNI at all.
+            assert_eq!(route(None, "/", &["a.apps.example.com"], 8443), Err(()));
+            // SNI names an app, but no host is given.
+            assert_eq!(route(Some("a.apps.example.com"), "/", &[], 8443), Err(()));
+        }
+
+        #[test]
+        fn an_ambiguous_or_odd_host_is_refused() {
+            let a = Some("a.apps.example.com");
+            // The Host header and the URI authority disagree.
+            assert_eq!(
+                route(
+                    a,
+                    "https://b.apps.example.com/",
+                    &["a.apps.example.com"],
+                    8443
+                ),
+                Err(())
+            );
+            // Two Host headers.
+            assert_eq!(
+                route(a, "/", &["a.apps.example.com", "a.apps.example.com"], 8443),
+                Err(())
+            );
+            // A port other than 443 and the public one, userinfo, a trailing dot.
+            assert_eq!(route(a, "/", &["a.apps.example.com:8080"], 8443), Err(()));
+            assert_eq!(route(a, "/", &["u@a.apps.example.com"], 8443), Err(()));
+            assert_eq!(route(a, "/", &["a.apps.example.com."], 8443), Err(()));
+        }
+
+        #[test]
+        fn a_host_no_app_has_is_not_routed() {
+            assert_eq!(
+                route(
+                    Some("c.apps.example.com"),
+                    "/",
+                    &["c.apps.example.com"],
+                    8443
+                ),
+                Ok(None)
+            );
+        }
+    }
+
     /// The outcome of a proxied response is audited as `complete`, and fails
     /// closed, on HTTP/1 too, where hyper drops a body with a known length as
     /// soon as it is written, without polling for its end.

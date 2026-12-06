@@ -242,7 +242,10 @@ impl StreamDecoder {
                         }
                     }
                     self.spdy_streams.insert(stream_id, kind);
-                    if let Some(port) = find("port").and_then(|p| p.parse::<u16>().ok())
+                    // Only a port-forward has ports; on an exec the header
+                    // is the client's own text and claims nothing.
+                    if self.port_forward
+                        && let Some(port) = find("port").and_then(|p| p.parse::<u16>().ok())
                         && self.ports.insert(port)
                     {
                         events.push(Event::Port(port));
@@ -491,6 +494,14 @@ mod tests {
             spdy.server(&data(3, false, b"payload")).expect("server"),
             []
         );
+    }
+
+    #[test]
+    fn an_exec_reports_no_ports_the_client_names() {
+        let mut d = StreamDecoder::new(StreamKind::ExecSpdy);
+        let mut z = Compressor::default();
+        let open = z.syn_stream(1, &[("streamtype", "stdin"), ("port", "5432")]);
+        assert_eq!(d.client(&open).expect("client"), []);
     }
 
     #[test]
