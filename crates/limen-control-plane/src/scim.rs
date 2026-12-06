@@ -781,9 +781,11 @@ async fn set_members(
 /// After a commit: end the logins of people who lost access they relied on.
 /// Only for removals, deletions and renames; being added to a group never
 /// takes anything away. The comparison uses the groups the IdP puts the person
-/// in *now* (see `effective_groups`), not SCIM's pushed groups alone, so a
-/// group SCIM never pushes (a baseline group, a bootstrap admin group) still
-/// counts for the person.
+/// in *now* (see `scim_effective_groups`), not SCIM's pushed groups alone, so
+/// a group SCIM never pushes (a baseline group, a bootstrap admin group) still
+/// counts for the person. Everyone here was just changed by SCIM, so there is
+/// no "never touched by SCIM" case: someone removed from their only pushed
+/// group gets their token groups minus the pushed names, not NULL.
 async fn enforce(state: &AppState, people: &BTreeSet<Uuid>) {
     if people.is_empty() {
         return;
@@ -791,7 +793,7 @@ async fn enforce(state: &AppState, people: &BTreeSet<Uuid>) {
     let ids: Vec<Uuid> = people.iter().copied().collect();
     let rows = sqlx::query(concat!(
         "SELECT u.username, ",
-        crate::console::store::effective_groups!(),
+        crate::console::store::scim_effective_groups!(),
         " AS groups FROM users u WHERE u.scim_id = ANY($1)"
     ))
     .bind(&ids)

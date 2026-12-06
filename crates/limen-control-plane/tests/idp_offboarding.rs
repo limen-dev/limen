@@ -8,6 +8,9 @@ use std::time::Duration;
 
 use common::{Harness, forwarded};
 use limen_audit::EventKind;
+use limen_control_plane::console::store::{
+    ConsoleSession, console_session, create_console_session,
+};
 use limen_proto::v1::ListResourcesRequest;
 use limen_proto::v1::resources_client::ResourcesClient;
 use limen_testkit::users::ADMIN;
@@ -135,6 +138,20 @@ async fn losing_a_group_ends_the_login_but_does_not_lock() {
         .login_with_refresh(ADMIN, &["admins"], &refresh)
         .await
         .expect("login");
+    // A browser session signed in as admin keeps that role until it ends.
+    create_console_session(
+        &h.state.db,
+        b"admin-console",
+        &ConsoleSession {
+            username: ADMIN.into(),
+            roles: vec!["limen:admin".into()],
+            login_id: "admin-console".into(),
+            csrf: "c".into(),
+            expires_at: time::OffsetDateTime::now_utc() + Duration::from_secs(3600),
+        },
+    )
+    .await
+    .expect("console session");
 
     // Still in some group, just not the one that gave the role.
     h.idp.set_groups(ADMIN, &["interns"]);
@@ -155,6 +172,13 @@ async fn losing_a_group_ends_the_login_but_does_not_lock() {
             .await
             .expect("lock check"),
         "a person who is still valid is not locked"
+    );
+    assert!(
+        console_session(&h.state.db, b"admin-console")
+            .await
+            .expect("read")
+            .is_none(),
+        "the browser session that held limen:admin ended too"
     );
 }
 
