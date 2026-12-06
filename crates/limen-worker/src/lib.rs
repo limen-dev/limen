@@ -217,13 +217,17 @@ pub struct Config {
 const API_ALPN: &[&[u8]] = &[alpn::WORKER_API, alpn::H2];
 
 const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_mins(10);
+/// The longest drain timeout honoured; anything above is capped to it.
+const MAX_DRAIN_TIMEOUT: Duration = Duration::from_hours(24 * 7);
 
 impl Config {
     /// The drain timeout, and a warning to log if the deprecated
     /// `--drain-timeout` / `LIMEN_DRAIN_TIMEOUT` is set.
     #[must_use]
     pub fn drain_timeout(&self) -> (Duration, Option<String>) {
-        match (self.drain_timeout_secs, self.legacy_drain_timeout) {
+        // Capped, so the deadline (`Instant + timeout`) can't overflow and
+        // panic at shutdown.
+        let (timeout, warning) = match (self.drain_timeout_secs, self.legacy_drain_timeout) {
             (Some(secs), None) => (Duration::from_secs(secs), None),
             (Some(secs), Some(_)) => (
                 Duration::from_secs(secs),
@@ -241,7 +245,8 @@ impl Config {
                 )),
             ),
             (None, None) => (DEFAULT_DRAIN_TIMEOUT, None),
-        }
+        };
+        (timeout.min(MAX_DRAIN_TIMEOUT), warning)
     }
 }
 
@@ -1123,6 +1128,19 @@ mod drain_flag_tests {
                 && warning.contains("LIMEN_DRAIN_TIMEOUT_SECS"),
             "{warning}"
         );
+    }
+
+    #[test]
+    fn a_huge_drain_timeout_is_capped_not_a_panic_at_shutdown() {
+        for args in [
+            &["--drain-timeout-secs=18446744073709551615"][..],
+            &["--drain-timeout=100000000000h"][..],
+        ] {
+            let config = parse(args).expect("valid");
+            let (timeout, _) = config.drain_timeout();
+            assert_eq!(timeout, MAX_DRAIN_TIMEOUT, "{args:?}");
+            assert!(tokio::time::Instant::now().checked_add(timeout).is_some());
+        }
     }
 
     #[test]

@@ -578,6 +578,11 @@ async fn write_jsonl(path: PathBuf, batch: Vec<(u64, Vec<u8>)>) -> Result<(), Sh
         buf.push(b'\n');
     }
     file.write_all(&buf).await.map_err(fail)?;
+    // tokio's `write_all` returns once the last chunk is handed to a blocking
+    // task; `sync_data` waits for that write but drops its error (ENOSPC,
+    // EIO). `flush` is what reports it, so the spool offset isn't committed
+    // for a batch that never reached the file.
+    file.flush().await.map_err(fail)?;
     file.sync_data().await.map_err(fail)
 }
 

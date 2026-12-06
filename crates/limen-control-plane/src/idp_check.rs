@@ -452,6 +452,26 @@ pub fn lost(before: &BTreeSet<String>, after: &BTreeSet<String>) -> Vec<String> 
     before.difference(after).cloned().collect()
 }
 
+/// Browser sessions are not tracked logins and keep the roles of their
+/// sign-in: end those of `username` that hold a role `groups` no longer give.
+async fn end_console_sessions_beyond(
+    state: &AppState,
+    username: &str,
+    groups: &[String],
+    reason: &str,
+) {
+    let keep: Vec<String> = roles_of(state, groups).into_iter().collect();
+    match crate::console::store::delete_console_sessions_beyond(&state.db, username, &keep).await {
+        Ok(0) => {}
+        Ok(n) => {
+            tracing::info!(user = %username, sessions = n, reason, "ended console sessions that held a role the user lost");
+        }
+        Err(e) => {
+            tracing::error!(error = %e, user = %username, reason, "couldn't end the console sessions of a user who lost a role");
+        }
+    }
+}
+
 /// End a login, audited first: if the event cannot be written the login
 /// stays and the next check tries again.
 async fn end_login(state: &AppState, t: &Tracked, reason: &str, deactivated: bool) {
@@ -528,6 +548,10 @@ pub async fn end_logins_of(
     new_groups: Option<&[String]>,
     reason: &str,
 ) -> usize {
+    // A deactivation (`new_groups == None`) locks, and a lock ends them all.
+    if let Some(now) = new_groups {
+        end_console_sessions_beyond(state, username, now, reason).await;
+    }
     let rows = sqlx::query(
         "SELECT login_id, username, refresh_token, groups, expires_at, last_ok_at
          FROM idp_logins WHERE lower(username) = lower($1)",
@@ -732,6 +756,13 @@ async fn check_one(state: &AppState, idp: &Idp, key: &[u8; 32], t: Tracked) {
                             if !gone.is_empty() {
                                 metrics::counter!("limen_idp_checks_total", "outcome" => "roles_lost")
                                     .increment(1);
+                                end_console_sessions_beyond(
+                                    state,
+                                    &t.username,
+                                    &id.groups,
+                                    "the identity provider changed their groups",
+                                )
+                                .await;
                                 end_login(
                                     state,
                                     &t,

@@ -53,6 +53,9 @@ impl AuditSink for JsonlFileSink {
             line.push(b'\n');
             let mut file = self.file.lock().await;
             file.write_all(&line).await?;
+            // `sync_data` alone drops the error of tokio's last in-flight
+            // write (ENOSPC, EIO); `flush` reports it.
+            file.flush().await?;
             file.sync_data().await
         })
     }
