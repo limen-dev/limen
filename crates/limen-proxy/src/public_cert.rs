@@ -64,12 +64,6 @@ impl PublicCert {
         }
         Ok(public)
     }
-
-    /// Whether a public certificate is configured.
-    #[must_use]
-    pub fn is_set(&self) -> bool {
-        self.get().is_some()
-    }
 }
 
 /// Picks the certificate for each connection.

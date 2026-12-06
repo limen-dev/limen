@@ -129,19 +129,33 @@ fn user_from_row(r: &sqlx::postgres::PgRow) -> Result<UserRow, sqlx::Error> {
 /// person (no check yet, never touched by SCIM).
 macro_rules! effective_groups {
     () => {
-        "CASE WHEN u.idp_groups IS NULL AND u.source <> 'scim'
+        concat!(
+            "CASE WHEN u.idp_groups IS NULL AND u.source <> 'scim'
                AND NOT EXISTS (SELECT 1 FROM scim_group_members m WHERE m.user_scim_id = u.scim_id)
               THEN NULL
-         ELSE COALESCE((SELECT array_agg(g ORDER BY g) FROM (
+         ELSE ",
+            $crate::console::store::scim_effective_groups!(),
+            " END"
+        )
+    };
+}
+
+/// The groups of `effective_groups`, without its "nothing to say" NULL: for a
+/// person SCIM has just changed. After SCIM removes someone from their only
+/// pushed group, they have no memberships left, so the NULL test would read
+/// them as never touched by SCIM and skip them.
+macro_rules! scim_effective_groups {
+    () => {
+        "COALESCE((SELECT array_agg(g ORDER BY g) FROM (
               (SELECT unnest(COALESCE(u.idp_groups, u.groups)) AS g
                EXCEPT SELECT display_name FROM scim_groups)
               UNION
               SELECT sg.display_name FROM scim_group_members m
                 JOIN scim_groups sg ON sg.id = m.group_id
-               WHERE m.user_scim_id = u.scim_id) x), '{}'::text[]) END"
+               WHERE m.user_scim_id = u.scim_id) x), '{}'::text[])"
     };
 }
-pub(crate) use effective_groups;
+pub(crate) use scim_effective_groups;
 
 macro_rules! user_select {
     () => {

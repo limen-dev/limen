@@ -167,17 +167,6 @@ impl Restrictions {
         }
     }
 
-    /// The grants `username` holds right now, on any resource.
-    pub fn grants_of<'a>(
-        &'a self,
-        username: &'a str,
-        now_unix: i64,
-    ) -> impl Iterator<Item = &'a ActiveGrant> {
-        self.grants
-            .iter()
-            .filter(move |g| g.username == username && g.expires_at_unix > now_unix)
-    }
-
     /// Whether any of the grants a session was started under has ended
     /// (revoked, or past its deadline). The snapshot a session started from
     /// held every one of them, so a grant that is missing now has ended.
