@@ -51,17 +51,41 @@ impl SharedClientConfig {
 /// that DNS started returning since the last one. When it resolves to several
 /// addresses they are tried in random order, so clients spread over them,
 /// falling through to the next address when one fails.
+///
+/// The TLS handshake gets [`HANDSHAKE_TIMEOUT`]: a peer that accepts the
+/// connection but never answers (a wedged server, a load balancer holding a
+/// connection to a dead backend) fails the dial instead of hanging it, so
+/// callers that loop on `dial` (the worker's tunnels) back off and redial.
 pub async fn dial(
     addr: &str,
     server_name: &str,
     config: Arc<ClientConfig>,
 ) -> std::io::Result<TlsStream<TcpStream>> {
+    dial_within(addr, server_name, config, HANDSHAKE_TIMEOUT).await
+}
+
+async fn dial_within(
+    addr: &str,
+    server_name: &str,
+    config: Arc<ClientConfig>,
+    handshake: Duration,
+) -> std::io::Result<TlsStream<TcpStream>> {
     let name = ServerName::try_from(server_name.to_owned())
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     let tcp = connect_in_order(&shuffled(resolve(addr).await?)).await?;
     tcp.set_nodelay(true)?;
-    TlsConnector::from(config).connect(name, tcp).await
+    tokio::time::timeout(handshake, TlsConnector::from(config).connect(name, tcp))
+        .await
+        .unwrap_or_else(|_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the TLS handshake did not finish in time",
+            ))
+        })
 }
+
+/// How long the TLS handshake may take once TCP is connected.
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long one address may take to accept before the next one is tried.
 /// The last address gets the caller's whole budget.
@@ -330,6 +354,36 @@ mod tests {
             connect_in_order(&[]).await.is_err(),
             "no address is an error"
         );
+    }
+
+    #[tokio::test]
+    async fn a_peer_that_never_answers_the_handshake_fails_the_dial() {
+        let silent = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = silent.local_addr().expect("addr");
+        // Accept and hold the connection, never sending a byte back.
+        let held = tokio::spawn(async move {
+            let (conn, _) = silent.accept().await.expect("accept");
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(conn);
+        });
+        let key = rcgen::KeyPair::generate().expect("key");
+        let ca = rcgen::CertificateParams::new(vec!["localhost".into()])
+            .expect("params")
+            .self_signed(&key)
+            .expect("cert");
+        let config = crate::tls::client_config(&[ca.der().clone()], None, &[]).expect("config");
+        let started = std::time::Instant::now();
+        let err = dial_within(
+            &addr.to_string(),
+            "localhost",
+            Arc::new(config),
+            Duration::from_millis(200),
+        )
+        .await
+        .expect_err("a silent peer is an error, not a hang");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        held.abort();
     }
 
     #[test]
