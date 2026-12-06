@@ -71,8 +71,14 @@ pub struct Config {
     pub data_dir: PathBuf,
 
     /// On shutdown, how long to wait for API connections to finish. Worker
-    /// tunnels are closed right away so workers move to another proxy.
-    #[arg(long, env = "LIMEN_DRAIN_TIMEOUT_SECS", default_value_t = 20)]
+    /// tunnels are closed right away so workers move to another proxy. At
+    /// most a day.
+    #[arg(
+        long,
+        env = "LIMEN_DRAIN_TIMEOUT_SECS",
+        default_value_t = 20,
+        value_parser = clap::value_parser!(u64).range(0..=86_400)
+    )]
     pub drain_timeout_secs: u64,
 
     /// How old the policy snapshot may get while the control plane is
@@ -198,6 +204,9 @@ mod tests {
             "--ping-interval-secs=3601",
             "--report-interval-secs=0",
             "--report-interval-secs=3601",
+            // Past a day: `Instant + Duration` would overflow at shutdown.
+            "--drain-timeout-secs=86401",
+            "--drain-timeout-secs=18446744073709551615",
         ] {
             assert!(parse_with(&[bad]).is_err(), "{bad}");
         }

@@ -1694,6 +1694,24 @@ pub async fn delete_console_session(db: &Db, token_hash: &[u8]) -> Result<(), sq
         .map(|_| ())
 }
 
+/// End the browser sessions of a user that hold a role outside `roles` (when
+/// the identity provider took a group away). Sessions keep the roles of their
+/// sign-in, so without this a removed admin stays one until the session ends.
+pub async fn delete_console_sessions_beyond(
+    db: &Db,
+    username: &str,
+    roles: &[String],
+) -> Result<u64, sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM console_sessions WHERE lower(username) = lower($1) AND NOT (roles <@ $2)",
+    )
+    .bind(username)
+    .bind(roles)
+    .execute(db)
+    .await
+    .map(|r| r.rows_affected())
+}
+
 /// End every browser session a user has (when they are locked).
 pub async fn delete_console_sessions_of(db: &Db, username: &str) -> Result<u64, sqlx::Error> {
     sqlx::query("DELETE FROM console_sessions WHERE lower(username) = lower($1)")

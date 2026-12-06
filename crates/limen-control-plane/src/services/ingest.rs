@@ -209,6 +209,11 @@ impl AuditIngest for IngestService {
                     claimed = chunk.sha256;
                 }
             }
+            // `sync_all` alone drops the error of tokio's last in-flight
+            // write (ENOSPC, EIO); `flush` reports it.
+            file.flush()
+                .await
+                .map_err(|e| internal("recording staging", e))?;
             file.sync_all()
                 .await
                 .map_err(|e| internal("recording staging", e))?;
