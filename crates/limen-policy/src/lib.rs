@@ -767,7 +767,9 @@ impl Policy {
                     .iter()
                     .chain(&q.approvers)
                     .any(|g| groups.contains(g.as_str()))
-                    || q.approver_users.iter().any(|u| u == username)
+                    || q.approver_users
+                        .iter()
+                        .any(|u| limen_core::identity::same_username(u, username))
             })
         })
     }
@@ -785,7 +787,10 @@ impl Policy {
         let Some(request) = self.roles.get(role).and_then(|r| r.spec.request.as_ref()) else {
             return false;
         };
-        request.approver_users.iter().any(|u| u == username)
+        request
+            .approver_users
+            .iter()
+            .any(|u| limen_core::identity::same_username(u, username))
             || groups
                 .into_iter()
                 .any(|g| request.approvers.iter().any(|a| a == g))
@@ -1904,6 +1909,27 @@ fn validate_request(
             role,
             "a requestable role needs request.approvers or request.approver_users",
         ));
+    } else if request.approvers.is_empty() {
+        // Named approvers only: each person counts once (usernames compare
+        // case-insensitively), so asking for more approvals than there are
+        // people leaves every request pending until it lapses.
+        let people: BTreeSet<String> = request
+            .approver_users
+            .iter()
+            .map(|u| u.to_lowercase())
+            .collect();
+        if usize::try_from(request.approvals_required).is_ok_and(|n| n > people.len()) {
+            return Err(invalid(
+                "role",
+                role,
+                format!(
+                    "request.approvals_required is {} but request.approver_users names \
+                     only {} different people",
+                    request.approvals_required,
+                    people.len()
+                ),
+            ));
+        }
     }
     if let Some(pattern) = &request.ticket_pattern {
         if !request.require_reason {

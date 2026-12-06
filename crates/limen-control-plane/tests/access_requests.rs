@@ -434,6 +434,53 @@ async fn a_role_that_needs_two_approvers_gets_two_different_ones() {
     );
 }
 
+/// An earlier approval stops counting once its approver is locked or is no
+/// longer an approver: the grant needs approvals that still stand.
+#[tokio::test]
+async fn an_approval_from_someone_since_locked_or_removed_does_not_count() {
+    let Some(r) = Rig::start().await else { return };
+    let (_, lead2) =
+        r.h.login(CONTRACTOR, &["sre-leads"])
+            .await
+            .expect("second lead");
+    let asked = r
+        .request(&r.dev, "orders-prod", "")
+        .await
+        .expect("no reason needed");
+    r.decide(&r.lead, &asked.id, true).await.expect("first");
+    limen_control_plane::services::ops::lock_user(
+        &r.h.state,
+        limen_control_plane::services::ops::Actor {
+            username: ADMIN,
+            via: "api",
+        },
+        ONCALL,
+        "test",
+    )
+    .await
+    .expect("lock");
+    let second = r.decide(&lead2, &asked.id, true).await.expect("second");
+    assert_eq!(
+        second.status, "pending",
+        "the locked lead's approval no longer counts"
+    );
+    assert_eq!(r.listed(&r.dev).await.len(), 1, "still nothing granted");
+
+    // The same when an approver has since left the approver group: the
+    // second lead signs in again without it, and a third lead's approval
+    // is then the only one that still stands.
+    r.h.login(CONTRACTOR, &["developers"])
+        .await
+        .expect("second lead leaves sre-leads");
+    let (_, lead3) = r.h.login(AUDITOR, &["sre-leads"]).await.expect("third");
+    let third = r.decide(&lead3, &asked.id, true).await.expect("third");
+    assert_eq!(
+        third.status, "pending",
+        "the departed lead's approval no longer counts"
+    );
+    assert_eq!(r.listed(&r.dev).await.len(), 1, "still nothing granted");
+}
+
 /// The approver's queue honours `limit`, oldest first, and leaves out the
 /// approver's own requests (filtered in the query, not after a capped read).
 #[tokio::test]
