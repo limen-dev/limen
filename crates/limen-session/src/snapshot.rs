@@ -167,17 +167,6 @@ impl Restrictions {
         }
     }
 
-    /// The grants `username` holds right now, on any resource.
-    pub fn grants_of<'a>(
-        &'a self,
-        username: &'a str,
-        now_unix: i64,
-    ) -> impl Iterator<Item = &'a ActiveGrant> {
-        self.grants
-            .iter()
-            .filter(move |g| g.username == username && g.expires_at_unix > now_unix)
-    }
-
     /// Whether any of the grants a session was started under has ended
     /// (revoked, or past its deadline). The snapshot a session started from
     /// held every one of them, so a grant that is missing now has ended.
@@ -657,6 +646,63 @@ mod tests {
             }) => assert_eq!((age_secs, grace_secs), (301, 300)),
             other => panic!("expected stale, got {other:?}"),
         }
+    }
+
+    /// The future-skew checks hold to the second, like the grant's: a snapshot
+    /// issued exactly `CLOCK_SKEW_SECS` ahead is accepted and held as fresh,
+    /// one second more is refused on arrival, and once held is never fresh.
+    #[tokio::test]
+    async fn the_future_skew_limit_holds_to_the_second() {
+        let (ca, cp, _) = setup().await;
+        let now = OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp())
+            .expect("whole seconds");
+        assert_eq!(CLOCK_SKEW_SECS, 120, "the skew this test pins");
+        let skew = time::Duration::seconds(CLOCK_SKEW_SECS);
+        let one = time::Duration::seconds(1);
+        let signed_at = |version, at| {
+            sign(
+                &cp,
+                version,
+                &Policy::default(),
+                &Restrictions::default(),
+                at,
+            )
+            .expect("sign")
+        };
+
+        let cache = PolicyCache::new(DEFAULT_GRACE, None);
+        match cache.update_at(&signed_at(1, now + skew + one), ca.cert_der(), now) {
+            Err(SessionError::Malformed(why)) => {
+                assert!(why.contains("121s in the future"), "{why}");
+            }
+            other => panic!("one second past the skew must be refused, got {other:?}"),
+        }
+        assert!(cache.latest().is_none(), "a refused snapshot is not held");
+
+        let edge = cache
+            .update_at(&signed_at(1, now + skew), ca.cert_der(), now)
+            .expect("exactly the skew is accepted");
+        assert_eq!(edge.version, 1);
+        assert_eq!(cache.fresh(now).expect("fresh at the skew").version, 1);
+
+        // Held (persisted by an older build, or the local clock moved back):
+        // its age is unknown, so one second beyond the skew is stale.
+        let ahead = verify_snapshot(&signed_at(2, now + skew + one), ca.cert_der()).expect("ok");
+        cache.set(ahead);
+        match cache.fresh(now) {
+            Err(SessionError::Stale {
+                age_secs,
+                grace_secs,
+            }) => assert_eq!((age_secs, grace_secs), (-121, 300)),
+            other => panic!("a held snapshot past the skew must be stale, got {other:?}"),
+        }
+        assert_eq!(
+            cache
+                .fresh(now + one)
+                .expect("back inside the skew")
+                .version,
+            2
+        );
     }
 
     /// A persisted snapshot is only a cache: one that was tampered with on

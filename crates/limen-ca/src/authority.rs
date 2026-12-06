@@ -28,6 +28,8 @@ pub struct CertificateAuthority {
     signer: Arc<dyn Signer>,
     cert_der: CertificateDer<'static>,
     cert_pem: String,
+    /// The CA certificate's own expiry: nothing it signs outlives it.
+    not_after: OffsetDateTime,
 }
 
 /// A request for a short-lived user client certificate.
@@ -79,6 +81,14 @@ impl CertificateAuthority {
         purpose: CaPurpose,
         signer: Arc<dyn Signer>,
     ) -> Result<Self, CaError> {
+        Self::self_signed(purpose, signer, CA_VALIDITY).await
+    }
+
+    async fn self_signed(
+        purpose: CaPurpose,
+        signer: Arc<dyn Signer>,
+        validity: time::Duration,
+    ) -> Result<Self, CaError> {
         let mut params = CertificateParams::default();
         let mut dn = DistinguishedName::new();
         dn.push(DnType::OrganizationName, "Limen");
@@ -92,8 +102,9 @@ impl CertificateAuthority {
         ];
         let now = OffsetDateTime::now_utc();
         params.not_before = now - BACKDATE;
-        params.not_after = now + CA_VALIDITY;
+        params.not_after = now + validity;
         params.serial_number = Some(random_serial());
+        let not_after = params.not_after;
 
         let runtime = tokio::runtime::Handle::current();
         let signer_for_task = Arc::clone(&signer);
@@ -112,6 +123,7 @@ impl CertificateAuthority {
             signer,
             cert_der: cert.der().clone(),
             cert_pem: cert.pem(),
+            not_after,
         })
     }
 
@@ -130,11 +142,13 @@ impl CertificateAuthority {
                 purpose.as_str()
             )));
         }
+        let not_after = cert.validity().not_after.to_datetime();
         Ok(Self {
             purpose,
             signer,
             cert_der: CertificateDer::from(der),
             cert_pem: cert_pem.to_owned(),
+            not_after,
         })
     }
 
@@ -280,9 +294,19 @@ impl CertificateAuthority {
 
     async fn sign(
         &self,
-        params: CertificateParams,
+        mut params: CertificateParams,
         csr: CertificateSigningRequestParams,
     ) -> Result<IssuedCert, CaError> {
+        // A certificate is valid only while its issuer is, so one that claims
+        // to outlive the CA would report an expiry its chain cannot reach.
+        if self.not_after <= OffsetDateTime::now_utc() {
+            return Err(CaError::Internal(format!(
+                "the {} CA certificate expired at {}",
+                self.purpose.as_str(),
+                self.not_after
+            )));
+        }
+        params.not_after = params.not_after.min(self.not_after);
         let runtime = tokio::runtime::Handle::current();
         let signer = Arc::clone(&self.signer);
         let ca_der = self.cert_der.clone();
@@ -461,6 +485,57 @@ mod tests {
 
     fn is_invalid(r: &Result<IssuedCert, CaError>) -> bool {
         matches!(r, Err(CaError::InvalidRequest(_)))
+    }
+
+    /// A CA close to its end gives certificates that end with it, and an
+    /// expired one gives none.
+    #[tokio::test]
+    async fn no_certificate_outlives_its_ca() {
+        let signer: Arc<dyn Signer> = Arc::new(FileSigner::generate().expect("key"));
+        let short = CertificateAuthority::self_signed(
+            CaPurpose::UserX509,
+            Arc::clone(&signer),
+            time::Duration::hours(1),
+        )
+        .await
+        .expect("ca");
+        // As the control plane loads it.
+        let ca = CertificateAuthority::from_existing(CaPurpose::UserX509, signer, short.cert_pem())
+            .expect("load");
+        let ca_not_after = ca.not_after;
+        assert_eq!(
+            ca_not_after.unix_timestamp(),
+            short.not_after.unix_timestamp()
+        );
+        let issued = ca
+            .issue_user(user("alice", Duration::from_hours(12)))
+            .await
+            .expect("issue");
+        assert!(
+            issued.not_after <= ca_not_after,
+            "{} > {ca_not_after}",
+            issued.not_after
+        );
+        let (_, cert) = x509_parser::parse_x509_certificate(&issued.der).expect("parse");
+        assert_eq!(
+            cert.validity().not_after.timestamp(),
+            ca_not_after.unix_timestamp(),
+            "the certificate says what IssuedCert says"
+        );
+
+        let expired = CertificateAuthority::self_signed(
+            CaPurpose::Internal,
+            Arc::new(FileSigner::generate().expect("key")),
+            -time::Duration::minutes(5),
+        )
+        .await
+        .expect("ca");
+        assert!(matches!(
+            expired
+                .issue_component(component("p1", &["proxy.local"]))
+                .await,
+            Err(CaError::Internal(_))
+        ));
     }
 
     #[tokio::test]

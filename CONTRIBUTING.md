@@ -5,14 +5,14 @@
 |---|---|
 | `crates/` | Rust workspace: four binaries, shared libraries, and test crates. What each crate does: [design §12](docs/design.md#12-workspace-layout) |
 | `proto/` | Protobuf definitions for the control plane API and the worker tunnel |
-| `deploy/` | `compose/` (the local dev stack, started by `setup.sh`), `docker/`, `grafana/` (dashboards and alert rules, generated for Athena and Trino), `helm/` (the chart), `kubernetes/`, `prometheus/` (alert rules), `terraform/` (audit store, Datadog monitors) |
+| `deploy/` | `compose/` (the local dev stack, started by `setup.sh`), `docker/`, `grafana/` (dashboards and alert rules, generated for Athena and Trino), `helm/` (the chart), `kubernetes/`, `prometheus/` (alert rules), `terraform/` (modules for the audit store, Datadog monitors, discovery role, ECS, EC2 and the shared AWS foundation, plus examples) |
 | `demos/` | One demo per phase, which checks its exit criteria against a running stack |
 | `docs/` | Design, ADRs, threat model, policy and component references, guides (for users), runbooks (for operators) |
 | `examples/` | Example policy documents |
 | `scripts/` | CLI installer (`install-cli.sh`), release smoke test and CI helpers |
 
 ## Building and testing
-Tools are pinned in `mise.toml`: Rust, protoc, cargo-deny, cargo-audit, actionlint, shellcheck, Python, kind, kubectl, gh, Terraform. A container runtime (OrbStack or Docker) is the one thing it can't install.
+Tools are pinned in `mise.toml`: Rust, protoc, cargo-deny, cargo-audit, actionlint, shellcheck, gitleaks, Python, kind, kubectl, gh, Terraform, Helm, helm-docs, terraform-docs, kubeconform, buf and Node. A container runtime (OrbStack or Docker) is the one thing it can't install.
 
 ```sh
 mise install
@@ -37,7 +37,7 @@ LIMEN_TEST_AWS_ENDPOINT=http://localhost:15000 LIMEN_TEST_AWS_OPEN_ENDPOINT=http
   cargo test -p limen-worker --lib discovery::emulator
 ```
 
-The local dev stack needs a Docker-compatible runtime. OrbStack is recommended on macOS. Three `mise` tasks cover the common jobs: `mise run stack` deploys the local dev stack (`deploy/compose/setup.sh`; put its flags after `--`), `mise run website` runs the documentation site in dev mode, and `mise run install-cli` puts the CLI on your PATH (`scripts/install-cli.sh`, installs `limen` to `~/.local/bin`; re-run it after pulling to upgrade).
+The local dev stack needs a Docker-compatible runtime. OrbStack is recommended on macOS. `mise` tasks cover the common jobs (`mise tasks` lists them): `mise run stack` deploys the local dev stack (`deploy/compose/setup.sh`; put its flags after `--`; `stack-status` and `stack-down` show and remove it), `mise run website` runs the documentation site in dev mode (`website-stop` stops it, `website-build` runs its checks), `mise run install-cli` puts the CLI on your PATH (`scripts/install-cli.sh`, installs `limen` to `~/.local/bin`; re-run it after pulling to upgrade), `mise run check` and `mise run test` run the format, clippy and test commands below, and `mise run gen` and `gen-check` regenerate and check the generated files.
 
 
 ## Commits
