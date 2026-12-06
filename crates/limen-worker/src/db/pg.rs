@@ -899,8 +899,8 @@ async fn inspect(kind: u8, body: &[u8], shared: &Mutex<Shared>, audit: &Auditor)
     Ok(())
 }
 
-/// Target → client. `CommandComplete` and `ErrorResponse` settle the oldest
-/// open statement; `ReadyForQuery` writes the end events before it reaches
+/// Target → client. `CommandComplete`, `ErrorResponse` and
+/// `FunctionCallResponse` settle the oldest open statement; `ReadyForQuery` writes the end events before it reaches
 /// the client.
 async fn target_to_client<S>(
     target: &mut ReadHalf<BoxedIo>,
@@ -959,6 +959,13 @@ where
                 w.flush().await?;
             }
             _ => {
+                if kind == b'V' {
+                    // FunctionCallResponse: a fast-path call (`F`) succeeded.
+                    // Its body is the function's result, which may be large,
+                    // so it is streamed rather than read.
+                    let now = Instant::now();
+                    settle(shared, |o| o.finished = Some(now));
+                }
                 let mut w = client_write.lock().await;
                 w.write_all(&[kind]).await?;
                 w.write_all(&be32(len)).await?;
@@ -1026,6 +1033,61 @@ mod tests {
             .collect();
         assert_eq!(executes.len(), 1);
         assert_eq!(executes[0].data["statement"], "SELECT 'a'");
+    }
+
+    #[tokio::test]
+    async fn a_fast_path_call_answered_by_the_target_is_audited_as_ok() {
+        use limen_audit::{EventKind, FailureMode, MemorySink};
+        let sink = Arc::new(MemorySink::default());
+        let emitter = Emitter::new("worker", "w1", sink.clone(), FailureMode::FailClosed);
+        let audit = Auditor::new(
+            emitter,
+            Uuid::now_v7(),
+            "dev@example.com",
+            "db1",
+            super::super::Engine::Postgres,
+            "app",
+            "app",
+            false,
+        );
+        let shared = Mutex::new(Shared::default());
+        let id = audit
+            .action(Phase::FunctionCall, "function_call")
+            .await
+            .expect("audited");
+        lock(&shared).pending.push_back(Pending {
+            id,
+            started: Instant::now(),
+            outcome: Outcome::default(),
+            done: false,
+        });
+        // The target answers: FunctionCallResponse (a 4-byte result), then
+        // ReadyForQuery.
+        let mut answer = frame(b'V', &[0, 0, 0, 4, 1, 2, 3, 4]);
+        answer.extend(frame(b'Z', b"I"));
+        let (target_end, mut server) = tokio::io::duplex(1 << 16);
+        server.write_all(&answer).await.expect("write");
+        drop(server);
+        let (mut target, _unused) = split(Box::new(target_end) as BoxedIo);
+        let (client_end, mut client_peer) = tokio::io::duplex(1 << 16);
+        let (client_read, client_write) = split(client_end);
+        let client_write = Arc::new(tokio::sync::Mutex::new(client_write));
+        target_to_client(&mut target, &client_write, &shared, &audit)
+            .await
+            .expect("relayed");
+        // Both halves must go for the client end to close.
+        drop((client_read, client_write));
+        let mut relayed = Vec::new();
+        client_peer.read_to_end(&mut relayed).await.expect("read");
+        assert_eq!(relayed, answer, "the frames reach the client unchanged");
+        let ends: Vec<_> = sink
+            .events()
+            .into_iter()
+            .filter(|e| e.kind == EventKind::DbQueryEnd)
+            .collect();
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].data["query_id"], serde_json::json!(id));
+        assert_eq!(ends[0].data["status"], "ok");
     }
 
     #[test]
