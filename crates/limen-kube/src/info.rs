@@ -50,14 +50,51 @@ pub fn percent_decode(s: &str) -> String {
 /// percent-decoded, and only `0` and `false` (any case) are off. Anything
 /// else, `no` and a bare `?watch` included, is on.
 fn query_flag(query: &str, name: &str) -> bool {
-    for pair in query.split('&') {
+    query_value(query, name).is_some_and(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+}
+
+/// The first value of the query parameter `name`, form-decoded.
+fn query_value(query: &str, name: &str) -> Option<String> {
+    query.split('&').find_map(|pair| {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if percent_decode(&key.replace('+', " ")) == name {
-            let value = percent_decode(&value.replace('+', " "));
-            return value != "0" && !value.eq_ignore_ascii_case("false");
+        (percent_decode(&key.replace('+', " ")) == name)
+            .then(|| percent_decode(&value.replace('+', " ")))
+    })
+}
+
+/// The name a list or watch is narrowed to by `fieldSelector`, as the API
+/// server records it: `fields.Selector.RequiresExactMatch("metadata.name")`
+/// on the parsed selector, kept only when it is a valid path segment name
+/// (`path.IsValidPathSegmentName`). Terms are sorted before the first match
+/// is taken, as `fields.ParseSelector` does. A selector that does not parse,
+/// or one with escapes (`\`), gives no name rather than a guess.
+fn field_selector_name(selector: &str) -> Option<String> {
+    if selector.contains('\\') {
+        return None;
+    }
+    let mut terms: Vec<&str> = selector.split(',').filter(|t| !t.is_empty()).collect();
+    terms.sort_unstable();
+    let mut name = None;
+    for term in terms {
+        // The first operator in the term splits it; `!=` before `==` before `=`.
+        let (field, op, value) = term.char_indices().find_map(|(i, _)| {
+            ["!=", "==", "="].into_iter().find_map(|op| {
+                term[i..]
+                    .starts_with(op)
+                    .then(|| (&term[..i], op, &term[i + op.len()..]))
+            })
+        })?;
+        if name.is_none() && field == "metadata.name" && op != "!=" {
+            name = Some(value);
         }
     }
-    false
+    let name = name?;
+    let valid = !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.contains('%');
+    valid.then(|| name.to_owned())
 }
 
 /// The long-lived stream subresources of pods.
@@ -148,6 +185,13 @@ impl RequestInfo {
                 "list"
             }
             .into();
+            // `kubectl get pod web --watch` lists with a `metadata.name`
+            // field selector; the API server records `web` as the name.
+            if let Some(name) =
+                query_value(query, "fieldSelector").and_then(|s| field_selector_name(&s))
+            {
+                info.name = name;
+            }
         } else if info.verb == "delete" && info.name.is_empty() {
             info.verb = "deletecollection".into();
         }
@@ -335,6 +379,56 @@ mod tests {
             parse("GET", "/api/v1/namespaces/dev/pods/web?watch=true").verb,
             "get"
         );
+    }
+
+    /// The API server takes the name of a list or watch from an exact
+    /// `metadata.name` field selector (`RequestInfoFactory.NewRequestInfo`).
+    #[test]
+    fn a_name_field_selector_names_a_list_or_watch() {
+        let i = parse(
+            "GET",
+            "/api/v1/namespaces/dev/pods?fieldSelector=metadata.name%3Dweb&watch=true",
+        );
+        assert_eq!((i.verb.as_str(), i.name.as_str()), ("watch", "web"));
+        let i = parse(
+            "GET",
+            "/api/v1/namespaces/dev/pods?fieldSelector=status.phase%3DRunning,metadata.name%3D%3Dweb",
+        );
+        assert_eq!((i.verb.as_str(), i.name.as_str()), ("list", "web"));
+        let i = parse("GET", "/api/v1/pods?fieldSelector=metadata.name=web");
+        assert_eq!(i.name, "web");
+        // Multibyte text is split on characters, never mid-character.
+        let i = parse(
+            "GET",
+            "/api/v1/pods?fieldSelector=%C3%A9t%C3%A9%3D%3Dx,metadata.name%3D%C3%A9",
+        );
+        assert_eq!(i.name, "\u{e9}");
+        // Not an exact match, not the name field, not a valid name, or no
+        // selector that parses: no name.
+        for query in [
+            "fieldSelector=metadata.name%21%3Dweb",
+            "fieldSelector=status.phase%3DRunning",
+            "fieldSelector=metadata.name%3D",
+            "fieldSelector=metadata.name%3D..",
+            "fieldSelector=metadata.name%3Da%252Fb",
+            "fieldSelector=metadata.name%3Da%5C%2Cb",
+            "fieldSelector=metadata.name%3Dweb,bogus",
+            "metadata.name=web",
+        ] {
+            let i = parse("GET", &format!("/api/v1/namespaces/dev/pods?{query}"));
+            assert_eq!((i.verb.as_str(), i.name.as_str()), ("list", ""), "{query}");
+        }
+        // A named get and a delete keep their own meaning.
+        let i = parse(
+            "GET",
+            "/api/v1/namespaces/dev/pods/api?fieldSelector=metadata.name%3Dweb",
+        );
+        assert_eq!((i.verb.as_str(), i.name.as_str()), ("get", "api"));
+        let i = parse(
+            "DELETE",
+            "/api/v1/namespaces/dev/pods?fieldSelector=metadata.name%3Dweb",
+        );
+        assert_eq!((i.verb.as_str(), i.name.as_str()), ("deletecollection", ""));
     }
 
     #[test]
