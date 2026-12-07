@@ -414,9 +414,27 @@ async fn old_events_age_out_of_the_search_window() {
     .expect("age");
     // The server's own trim job may get there first, so count what is left,
     // not what this call deleted.
-    search::index::trim(&r.h.state.db, 30).await.expect("trim");
+    let days = |n: u64| std::time::Duration::from_secs(n * 86_400);
+    search::index::trim(&r.h.state.db, days(30))
+        .await
+        .expect("trim");
     assert_eq!(r.texts("drop table").await.len(), 0);
     assert_eq!(r.texts("select").await.len(), 1, "recent events stay");
+    // A retention below a day is honoured, not rounded up to one.
+    sqlx::query(
+        "UPDATE audit_search SET at = now() - interval '2 hours' WHERE text ILIKE '%select%'",
+    )
+    .execute(&r.h.state.db)
+    .await
+    .expect("age");
+    search::index::trim(&r.h.state.db, std::time::Duration::from_hours(3))
+        .await
+        .expect("trim");
+    assert_eq!(r.texts("select").await.len(), 1, "inside 3h");
+    search::index::trim(&r.h.state.db, std::time::Duration::from_hours(1))
+        .await
+        .expect("trim");
+    assert_eq!(r.texts("select").await.len(), 0, "past 1h");
 }
 
 #[tokio::test]
