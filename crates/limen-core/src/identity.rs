@@ -383,4 +383,76 @@ mod tests {
             assert_eq!(IdentityUri::parse(bad), None, "{bad}");
         }
     }
+
+    /// Escapes must be complete and decode to UTF-8; every segment must be
+    /// non-empty; and the scheme, kinds and component kinds are matched
+    /// exactly. A lenient parser here would let a certificate the issuer
+    /// never produced carry an identity.
+    #[test]
+    fn rejects_truncated_escapes_bad_utf8_empty_segments_and_case_variants() {
+        for bad in [
+            // Truncated or incomplete escapes.
+            "limen://user/a%",
+            "limen://user/a%4",
+            "limen://role/%",
+            "limen://component/proxy/p%2",
+            "limen://label/pool/v%",
+            "limen://ci/repository/acme%2",
+            // Decodes to bytes that are not UTF-8.
+            "limen://user/%FF",
+            "limen://user/%C3",
+            "limen://user/%C3%28",
+            "limen://login/%80",
+            "limen://component/worker/%FE",
+            "limen://label/%FFkey/v",
+            "limen://ci/repository/%E2%82",
+            // Empty segments.
+            "limen://component/proxy/",
+            "limen://component//p-1",
+            "limen://label/pool/",
+            "limen://label//v",
+            "limen://ci//acme",
+            "limen://ci/repository/",
+            "limen://actor/",
+            // Extra segments.
+            "limen://role/a/b",
+            "limen://login/a/b",
+            "limen://component/proxy/p-1/x",
+            "limen://label/k/v/x",
+            "limen://ci/k/v/x",
+            // Case and kind variants.
+            "LIMEN://user/a",
+            "Limen://user/a",
+            "limen://User/a",
+            "limen://ROLE/a",
+            "limen://component/Proxy/p-1",
+            "limen://component/control-plane/cp-1",
+            "limen://actor/Bot",
+            "limen:/user/a",
+            "limen:user/a",
+            "",
+        ] {
+            assert_eq!(IdentityUri::parse(bad), None, "{bad:?}");
+        }
+    }
+
+    /// Escapes may use either case, and a decoded `/` stays inside its segment.
+    #[test]
+    fn escapes_decode_in_either_case_and_stay_in_their_segment() {
+        assert_eq!(
+            IdentityUri::parse("limen://user/a%2fb%2Fc"),
+            Some(IdentityUri::User("a/b/c".into()))
+        );
+        assert_eq!(
+            IdentityUri::parse("limen://user/j%C3%B6rg"),
+            Some(IdentityUri::User("jörg".into()))
+        );
+        assert_eq!(
+            IdentityUri::parse("limen://component/proxy/p%2F1"),
+            Some(IdentityUri::Component {
+                kind: ComponentKind::Proxy,
+                id: "p/1".into(),
+            })
+        );
+    }
 }
