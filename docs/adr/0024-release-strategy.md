@@ -1,6 +1,6 @@
 # ADR-0024: Releases and distribution
 
-- Status: Accepted (owner agreed 2026-10-14); pipeline built, first run pending
+- Status: Accepted (owner agreed 2026-10-14); pipeline built and run: `v0.1.0-rc.1` and `v0.1.0-rc.2` have shipped (see `CHANGELOG.md`)
 - Date: 2026-10-14
 
 ## Context
