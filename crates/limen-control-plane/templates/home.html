@@ -87,6 +87,6 @@
 </table></div>
 {% endif %}
 
-<h2>{% if chrome.is_admin %}Recent sessions{% else %}Your recent sessions{% endif %} <a class="muted ml-auto" href="/console/sessions">View all</a></h2>
+<h2>{% if chrome.reads_record %}Recent sessions{% else %}Your recent sessions{% endif %} <a class="muted ml-auto" href="/console/sessions">View all</a></h2>
 {% include "sessions_table.html" %}
 {% endblock %}

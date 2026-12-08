@@ -15,7 +15,7 @@
 {% include "filter_presets.html" %}
 <form method="get" action="/console/sessions" class="filters" data-autosubmit>
   {% if active_only %}<input type="hidden" name="filter" value="active">{% endif %}
-  {% if chrome.is_admin %}<label><span>User</span><input type="text" name="user" value="{{ filter.user }}" placeholder="anyone" maxlength="200" list="dl-users" autocomplete="off" data-focus-search></label>{% endif %}
+  {% if chrome.reads_record %}<label><span>User</span><input type="text" name="user" value="{{ filter.user }}" placeholder="anyone" maxlength="200" list="dl-users" autocomplete="off" data-focus-search></label>{% endif %}
   <label><span>Resource</span><input type="text" name="resource" value="{{ filter.resource }}" placeholder="any" maxlength="200" list="dl-resources" autocomplete="off"></label>
   <label><span>Kind</span><select name="kind"><option value="">Any</option>{% for k in suggest.kinds %}<option value="{{ k }}"{% if filter.kind == k.as_str() %} selected{% endif %}>{{ k }}</option>{% endfor %}</select></label>
   {% if chrome.is_admin %}<label><span>Actor</span>

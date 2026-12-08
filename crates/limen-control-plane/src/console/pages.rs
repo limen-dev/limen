@@ -1346,7 +1346,9 @@ pub async fn sessions(
         },
         when(to, &q.to),
     );
-    let shown_user = if auth.is_admin {
+    // Whoever may filter by user (admins and auditors) keeps that filter in
+    // every link and in the form; others are filtered to themselves anyway.
+    let shown_user = if auth.reads_record() {
         user_filter.clone().unwrap_or_default()
     } else {
         String::new()
