@@ -195,6 +195,11 @@ fn webhook_body(n: &Notice, details: bool) -> String {
         "link": n.link,
         "time": time::OffsetDateTime::now_utc().unix_timestamp(),
     });
+    if n.event == Event::ReviewDue {
+        // A review, not a request: `request_id` still carries its id for
+        // consumers that read it, and `review_id` says what it is.
+        v["review_id"] = json!(n.request_id);
+    }
     if details {
         v["requester"] = json!(n.requester);
         v["role"] = json!(n.role);
@@ -210,7 +215,20 @@ fn slack_body(n: &Notice, details: bool) -> String {
         .link
         .as_deref()
         .map_or_else(String::new, |l| format!(" <{l}|Open in Limen>"));
-    let text = if details {
+    let text = if n.event == Event::ReviewDue {
+        // No requester, role or duration: those are a request's. The name
+        // is the review's, shown only with details like a resource name.
+        let name = if details && !n.resource.is_empty() {
+            format!(" ({})", slack_escape(&n.resource))
+        } else {
+            String::new()
+        };
+        format!(
+            "Access review `{}`{name} {}.{link}",
+            n.request_id,
+            n.event.headline()
+        )
+    } else if details {
         format!(
             "Access request `{}` {}: {} wants `{}` on `{}` for {}s. Reason: {}.{link}",
             n.request_id,
@@ -369,6 +387,40 @@ mod tests {
         let slack = slack_body(&notice(Event::Requested), true);
         assert!(slack.contains("INC-123 &lt;script&gt;"), "{slack}");
         assert!(!slack.contains("<script>"));
+    }
+
+    #[test]
+    fn a_review_reminder_reads_as_a_review_not_a_request() {
+        let review = Notice {
+            event: Event::ReviewDue,
+            request_id: "0199".into(),
+            link: Some("https://limen.example/console/reviews".into()),
+            requester: String::new(),
+            role: String::new(),
+            resource: "Quarterly <prod> review".into(),
+            reason: String::new(),
+            duration_secs: 0,
+        };
+        for details in [false, true] {
+            let slack = slack_body(&review, details);
+            for wrong in ["Access request", "wants", "0s", "Reason"] {
+                assert!(!slack.contains(wrong), "{wrong}: {slack}");
+            }
+            assert!(slack.contains("Access review `0199`"), "{slack}");
+            assert!(slack.contains("Open in Limen"), "{slack}");
+            assert_eq!(
+                slack.contains("Quarterly &lt;prod&gt; review"),
+                details,
+                "{slack}"
+            );
+            let hook: serde_json::Value =
+                serde_json::from_str(&webhook_body(&review, details)).expect("json");
+            assert_eq!(hook["event"], "review.due");
+            assert_eq!(hook["review_id"], "0199");
+        }
+        let hook: serde_json::Value =
+            serde_json::from_str(&webhook_body(&notice(Event::Requested), false)).expect("json");
+        assert!(hook.get("review_id").is_none(), "{hook}");
     }
 
     #[test]

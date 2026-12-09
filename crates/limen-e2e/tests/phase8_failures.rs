@@ -10,7 +10,7 @@ use http::StatusCode;
 use http_body_util::BodyExt as _;
 use limen_e2e::eventually;
 use limen_proto::v1::auth_client::AuthClient;
-use limen_proto::v1::{LockUserRequest, LogoutRequest};
+use limen_proto::v1::{LockUserRequest, LogoutRequest, RevokeComponentRequest};
 use limen_testkit::users::DEVELOPER;
 
 /// A `watch` is one long response. A lock must end it, as it ends an SSH
@@ -439,6 +439,61 @@ async fn kubectl_through_a_peer_proxy() {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     panic!("no answer through proxy B: {last}");
+}
+
+/// A `watch` through a peer proxy ends when that peer is revoked, as an
+/// upgraded stream or an SSH session through it does. The worker can't tell:
+/// it checks the proxy that signed the grant (B), not the one in between (A).
+#[tokio::test(flavor = "multi_thread")]
+async fn revoking_the_peer_proxy_ends_a_watch_through_it() {
+    let Some(mut env) = Env::start().await else {
+        return;
+    };
+    let (proxy_b, addr_b) = env.d.start_extra_proxy("proxy-b").await;
+    eventually(
+        Duration::from_secs(15),
+        "proxy B has the policy",
+        || async { proxy_b.proxy.policy_version() == Some(env.policy_version) },
+    )
+    .await;
+    let dev = env.d.login(DEVELOPER, &["ops"]).await.expect("developer");
+    let mut body = None;
+    for _ in 0..40 {
+        let mut conn = connect(&env.d, addr_b, Some(dev.clone())).await;
+        let response = conn
+            .send_request(get("/k8s/eks-dev/api/v1/pods?watch=true"))
+            .await
+            .expect("response");
+        if response.status() == StatusCode::OK {
+            body = Some((conn, response.into_body()));
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let (_conn, mut body) = body.expect("a watch through proxy B");
+    let first = body.frame().await.expect("a frame").expect("ok");
+    assert!(first.into_data().is_ok_and(|d| d.starts_with(b"{")));
+
+    let revoked = env
+        .admin
+        .revoke_component(RevokeComponentRequest {
+            component_id: env.d.proxy().id(),
+            reason: "peer revocation regression".into(),
+        })
+        .await
+        .expect("revoke proxy A")
+        .into_inner();
+    assert!(revoked.revoked);
+    let ended = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            match body.frame().await {
+                None | Some(Err(_)) => return,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "the watch outlived the peer's revocation");
 }
 
 /// Many users' requests at once, over many connections: none lost, none

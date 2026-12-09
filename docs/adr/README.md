@@ -22,7 +22,7 @@ Each ADR's status line gives its approval date.
 | [0015](0015-database-credentials.md) | One IAM-authenticated DB role per policy role | Accepted |
 | [0016](0016-join-methods.md) | How proxies and workers join: single-use, IAM (planned), static tokens | Accepted |
 | [0017](0017-web-console.md) | Web console: read-mostly, server-rendered, built into the control plane | Accepted |
-| [0018](0018-data-store-protocols.md) | Search, document, and messaging protocols (OpenSearch/Elasticsearch, MongoDB/Atlas/DocumentDB, Redshift, RabbitMQ, Kafka) | Proposed |
+| [0018](0018-data-store-protocols.md) | Search, document, and messaging protocols (OpenSearch/Elasticsearch, MongoDB/Atlas/DocumentDB, Redshift, RabbitMQ, Kafka) | Accepted |
 | [0019](0019-machine-identities.md) | Machine identities (bots) for CI and automation | Accepted |
 | [0020](0020-scale-out.md) | Scale-out: many control planes, proxies, and workers | Accepted |
 | [0021](0021-docs-site-and-homepage.md) | Documentation site and project homepage | Accepted |

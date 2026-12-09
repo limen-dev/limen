@@ -850,6 +850,156 @@ mod bots {
         );
     }
 
+    fn accepted(body: &str) -> Policy {
+        Policy::parse_yaml([("b.yaml", bot_doc(body).as_str())])
+            .unwrap_or_else(|e| panic!("refused:\n{body}\n{e}"))
+    }
+
+    /// A list means "any of these", so one pull request ref or event anywhere
+    /// in it lets fork code in as surely as a single value would.
+    #[test]
+    fn a_pull_request_ref_or_event_inside_a_list_is_refused() {
+        for body in [
+            "  join:\n    method: github_actions\n    match: { repository: acme/infra, ref: [refs/heads/main, refs/pull/7/merge] }\n",
+            "  join:\n    method: github_actions\n    match: { repository: acme/infra, ref: refs/heads/main, event_name: pull_request }\n",
+            "  join:\n    method: github_actions\n    match: { repository: acme/infra, ref: refs/heads/main, event_name: [push, pull_request] }\n",
+            "  join:\n    method: github_actions\n    match: { repository: acme/infra, ref: refs/heads/main, event_name: [push, pull_request_target] }\n",
+        ] {
+            let e = rejected(body);
+            assert!(e.contains("pull request"), "{body}\n{e}");
+        }
+        accepted(
+            "  join:\n    method: github_actions\n    match: { repository: acme/infra, ref: [refs/heads/main, refs/heads/release], event_name: [push, workflow_dispatch] }\n",
+        );
+    }
+
+    /// `ref_protected` must say `"true"` and only that: a list that also
+    /// allows `"false"` would let an unprotected branch of the same name in.
+    #[test]
+    fn a_gitlab_ref_rule_accepts_only_ref_protected_true() {
+        for protected in ["\"false\"", "[\"true\", \"false\"]", "\"True\"", "\"yes\""] {
+            let e = rejected(&format!(
+                "  join:\n    method: gitlab\n    match: {{ project_path: acme/x, ref: main, ref_protected: {protected} }}\n"
+            ));
+            assert!(e.contains("ref_protected"), "{protected}: {e}");
+        }
+        for protected in ["\"true\"", "[\"true\"]"] {
+            accepted(&format!(
+                "  join:\n    method: gitlab\n    match: {{ project_path: acme/x, ref: main, ref_protected: {protected} }}\n"
+            ));
+        }
+    }
+
+    #[test]
+    fn claim_names_and_values_are_bounded_and_printable() {
+        let rule = |extra: &str| {
+            format!(
+                "  join:\n    method: github_actions\n    match: {{ repository: acme/infra, ref: refs/heads/main, {extra} }}\n"
+            )
+        };
+        // Values: 1 to 256 characters, no control characters, at least one.
+        accepted(&rule(&format!("actor: \"{}\"", "a".repeat(256))));
+        let e = rejected(&rule(&format!("actor: \"{}\"", "a".repeat(257))));
+        assert!(e.contains("invalid value"), "{e}");
+        for bad in [
+            "actor: \"\"",
+            "actor: \"a\\tb\"",
+            "actor: \"a\\nb\"",
+            "actor: [ok, \"\"]",
+        ] {
+            let e = rejected(&rule(bad));
+            assert!(e.contains("invalid value"), "{bad}: {e}");
+        }
+        let e = rejected(&rule("actor: []"));
+        assert!(e.contains("has no values"), "{e}");
+        // Names: 1 to 64 of [A-Za-z0-9_.:-].
+        accepted(&rule(&format!("{}: x", "k".repeat(64))));
+        accepted(&rule("\"job_workflow_ref.v-1:x\": x"));
+        for bad in [
+            format!("{}: x", "k".repeat(65)),
+            "\"\": x".to_owned(),
+            "\"a b\": x".to_owned(),
+            "\"a/b\": x".to_owned(),
+            "\"a*\": x".to_owned(),
+            "\"caf\u{e9}\": x".to_owned(),
+        ] {
+            let e = rejected(&rule(&bad));
+            assert!(e.contains("invalid claim name"), "{bad}: {e}");
+        }
+    }
+
+    /// An issuer is a scheme and a bare host, with an optional port and path.
+    #[test]
+    fn an_issuer_needs_a_scheme_and_a_bare_host() {
+        let rule = |issuer: &str| {
+            format!(
+                "  join:\n    method: oidc\n    issuer: \"{issuer}\"\n    match: {{ sub: x }}\n"
+            )
+        };
+        for bad in [
+            "i.example.com",
+            "ftp://i.example.com",
+            "HTTPS://i.example.com",
+        ] {
+            let e = rejected(&rule(bad));
+            assert!(e.contains("must start with https://"), "{bad}: {e}");
+        }
+        for bad in [
+            "https://",
+            "https:///path",
+            "https://i.example.com?x=1",
+            "https://i.example.com/a?x=1",
+            "https://i.example.com#frag",
+            "https://i.example.com/a b",
+            "https://i.example.com/a\\tb",
+            "https://u@i.example.com",
+        ] {
+            let e = rejected(&rule(bad));
+            assert!(e.contains("needs a host"), "{bad}: {e}");
+        }
+        for ok in [
+            "https://i.example.com",
+            "https://i.example.com:8443/realms/ci/",
+            "http://localhost:5556/dex",
+        ] {
+            accepted(&rule(ok));
+        }
+        // A GitHub rule that names its issuer is held to the same rules.
+        let e = rejected(
+            "  join:\n    method: github_actions\n    issuer: \"https://token.actions.githubusercontent.com?x\"\n    match: { repository: a/b, ref: refs/heads/main }\n",
+        );
+        assert!(e.contains("needs a host"), "{e}");
+    }
+
+    /// A list accepts a token whose claim is any one of its values, exactly.
+    #[test]
+    fn a_list_matches_any_one_of_its_values_exactly() {
+        let p = accepted(
+            "  join:\n    method: github_actions\n    match: { repository: acme/infra, ref: [refs/heads/main, refs/heads/release] }\n",
+        );
+        let issuer = "https://token.actions.githubusercontent.com";
+        let found = |git_ref: &str| {
+            p.match_bots(
+                JoinMethod::GithubActions,
+                issuer,
+                &claims(&[("repository", "acme/infra"), ("ref", git_ref)]),
+                None,
+            )
+            .len()
+        };
+        assert_eq!(found("refs/heads/main"), 1);
+        assert_eq!(found("refs/heads/release"), 1);
+        for wrong in [
+            "refs/heads/dev",
+            "refs/heads/main ",
+            "refs/heads/Main",
+            "refs/heads/main,refs/heads/release",
+            "",
+        ] {
+            assert_eq!(found(wrong), 0, "{wrong:?}");
+        }
+    }
+
     #[test]
     fn method_specific_rules() {
         assert!(

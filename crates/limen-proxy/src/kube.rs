@@ -192,6 +192,20 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> Respons
         return Response::from_parts(parts, Body::empty());
     }
 
+    // A `watch` or `logs -f` ends on the same revocations as an upgraded
+    // stream: the worker does not know about a peer proxy it runs through.
+    let revoked = revocation(
+        proxy.clone(),
+        user,
+        session_id.to_string(),
+        worker,
+        request_ids,
+    );
+    held(response, slot, revoked)
+}
+
+/// The worker's plain (not upgraded) response, its body in a [`Hold`].
+fn held(response: Response<Incoming>, slot: Slot, revoked: Revoked) -> Response<Body> {
     let (mut parts, body) = response.into_parts();
     for name in HOP_BY_HOP {
         parts.headers.remove(name);
@@ -200,31 +214,65 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> Respons
         parts,
         Body::new(Hold {
             inner: body,
+            revoked: Some(revoked),
             _slot: slot,
         }),
     )
 }
 
+type Revoked = std::pin::Pin<Box<dyn std::future::Future<Output = &'static str> + Send>>;
+
+/// [`watch_revocation`] as an owned future, for a response body to poll.
+fn revocation(
+    proxy: Proxy,
+    user: UserIdentity,
+    session_id: String,
+    worker: SessionWorker,
+    request_ids: Vec<String>,
+) -> Revoked {
+    Box::pin(async move {
+        let why = watch_revocation(&proxy, &user, &session_id, &worker, &request_ids).await;
+        tracing::warn!(session = %session_id, user = %user.username, reason = why, "kube: ending the response");
+        why
+    })
+}
+
 /// A response body that keeps the worker's load slot until it is dropped, so
-/// a long `watch` or `logs -f` counts for as long as it runs.
+/// a long `watch` or `logs -f` counts for as long as it runs, and that fails
+/// (rather than ends cleanly) once the session must end.
 struct Hold<B> {
     inner: B,
+    /// `None` once it has fired: a finished future must not be polled again.
+    revoked: Option<Revoked>,
     _slot: Slot,
 }
 
-impl<B: http_body::Body + Unpin> http_body::Body for Hold<B> {
+impl<B> http_body::Body for Hold<B>
+where
+    B: http_body::Body + Unpin,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     type Data = B::Data;
-    type Error = B::Error;
+    type Error = Box<dyn std::error::Error + Send + Sync>;
 
     fn poll_frame(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
-        std::pin::Pin::new(&mut self.inner).poll_frame(cx)
+        let Some(revoked) = self.revoked.as_mut() else {
+            return std::task::Poll::Ready(None);
+        };
+        if let std::task::Poll::Ready(why) = revoked.as_mut().poll(cx) {
+            self.revoked = None;
+            return std::task::Poll::Ready(Some(Err(format!("session ended: {why}").into())));
+        }
+        std::pin::Pin::new(&mut self.inner)
+            .poll_frame(cx)
+            .map_err(Into::into)
     }
 
     fn is_end_stream(&self) -> bool {
-        self.inner.is_end_stream()
+        self.revoked.is_none() || self.inner.is_end_stream()
     }
 
     fn size_hint(&self) -> http_body::SizeHint {

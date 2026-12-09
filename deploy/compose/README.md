@@ -268,7 +268,7 @@ The demo runs its own project (`limen-redis`, ports proxy 33443/33444, Dex 35556
 demos/demo-phase9.sh          # mongosh through `limen mongo connect`: SCRAM, X.509, refusals, redacted audit, console list, lock
 ```
 
-The demo needs `mongosh` on the PATH (mise installs it) and runs project `limen-mongo` on ports 37xxx. CI and the tests use the same server: `scripts/ci-db-targets.sh start` starts it beside PostgreSQL and MySQL on `127.0.0.1:17017` and exports `LIMEN_TEST_MONGO_TARGET`, `LIMEN_TEST_MONGO_CA_FILE` and `LIMEN_TEST_MONGO_CLIENT_PEM`.
+The demo needs `mongosh` on the PATH (`mise install` does not provide it: [install it](https://www.mongodb.com/docs/mongodb-shell/install/) yourself) and runs project `limen-mongo` on ports 37xxx. CI and the tests use the same server: `scripts/ci-db-targets.sh start` starts it beside PostgreSQL and MySQL on `127.0.0.1:17017` and exports `LIMEN_TEST_MONGO_TARGET`, `LIMEN_TEST_MONGO_CA_FILE` and `LIMEN_TEST_MONGO_CLIENT_PEM`.
 
 ## Search
 

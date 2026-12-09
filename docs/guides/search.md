@@ -56,7 +56,7 @@ Classes don't imply each other: `write` doesn't include `read`.
 
 - paths that can be read two ways: `..`, `.` and empty segments, encoded `/` or `\`, control characters;
 - index expressions Limen can't judge: date math (`<logs-{now/d}>`), cross-cluster names (`remote:logs`), uppercase or unusual characters;
-- the `source` query parameter (it carries a query body) when `indices` is set;
+- the `source` query parameter (it carries a request body the worker would not read);
 - `expand_wildcards=all` or `hidden`, unless a pattern starts with a dot;
 - `_reindex` from a remote cluster;
 - methods other than `GET`, `HEAD`, `POST`, `PUT`, `DELETE`.

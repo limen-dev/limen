@@ -208,16 +208,22 @@ impl StreamDecoder {
         for frame in frames {
             match frame {
                 Frame::SynStream { stream_id, headers } => {
+                    // A header value may hold several, NUL-separated; the API
+                    // server and kubelet read the first, so the recording
+                    // must too.
                     let find = |name: &str| {
                         headers
                             .iter()
                             .find(|(n, _)| n.eq_ignore_ascii_case(name))
-                            .map(|(_, v)| v.as_str())
+                            .map(|(_, v)| v.split('\0').next().unwrap_or(""))
                     };
-                    // A header value may hold several, NUL-separated; the API
-                    // server reads the first, so the recording must too.
-                    let kind = match find("streamtype").map(|v| v.split('\0').next().unwrap_or(""))
-                    {
+                    // spdystream answers a reused stream id with RST_STREAM
+                    // and keeps the first stream; re-typing it here would
+                    // take a live stdout off the recording. Fail closed.
+                    if !self.port_forward && self.spdy_streams.contains_key(&stream_id) {
+                        return Err(Error::Spdy("stream id reused in an exec"));
+                    }
+                    let kind = match find("streamtype") {
                         Some("stdin") => SpdyStream::Stdin,
                         Some("stdout") => SpdyStream::Stdout,
                         Some("stderr") => SpdyStream::Stderr,
@@ -494,6 +500,23 @@ mod tests {
             spdy.server(&data(3, false, b"payload")).expect("server"),
             []
         );
+    }
+
+    #[test]
+    fn a_port_after_a_nul_is_the_one_reported() {
+        let mut spdy = StreamDecoder::new(StreamKind::PortForwardSpdy);
+        let mut z = Compressor::default();
+        let open = z.syn_stream(3, &[("streamtype", "data"), ("port", "5432\0junk")]);
+        assert_eq!(spdy.client(&open).expect("client"), [Event::Port(5432)]);
+    }
+
+    #[test]
+    fn an_exec_cannot_retype_a_stream_by_reusing_its_id() {
+        let mut d = StreamDecoder::new(StreamKind::ExecSpdy);
+        let mut z = Compressor::default();
+        let mut open = z.syn_stream(3, &[("streamtype", "stdout")]);
+        open.extend(z.syn_stream(3, &[("streamtype", "junk")]));
+        assert!(d.client(&open).is_err());
     }
 
     #[test]

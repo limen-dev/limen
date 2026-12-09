@@ -991,3 +991,28 @@ async fn favourites_lead_the_list_and_the_overview_cards_give_a_command_that_run
     // A saved view says which page it opens.
     assert!(body.contains("Live ones") && body.contains("class=\"saved-page\">Sessions<"));
 }
+
+#[tokio::test]
+async fn an_auditors_user_filter_survives_paging() {
+    const AUDITOR: &str = "test-console-token-res-auditor";
+    let Some(f) = Fixture::start().await else {
+        return;
+    };
+    session(&f.h, AUDITOR, "ava", &[limen_core::identity::AUDITOR_ROLE]).await;
+    // More than a page of dana's sessions, so there is an "Older" link.
+    for i in 0..55 {
+        seed(&f.h, "dana", "web-1", "ssh", false, 200 + i).await;
+    }
+    let (status, body) = f.page("/console/sessions?user=dana", AUDITOR).await;
+    assert_eq!(status, StatusCode::OK);
+    let older = body
+        .split("href=\"")
+        .filter_map(|s| s.split('"').next())
+        .find(|h| h.contains("offset=50"))
+        .expect("an Older link");
+    assert!(older.contains("user=dana"), "the filter is lost: {older}");
+    assert!(
+        body.contains(r#"name="user" value="dana""#),
+        "no user field for the auditor"
+    );
+}

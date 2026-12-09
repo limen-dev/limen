@@ -192,7 +192,7 @@ pub struct Config {
 
     /// How often a login is checked against the IdP (ADR-0047). `0s` turns
     /// the check off.
-    #[arg(long, env = "LIMEN_IDP_CHECK_INTERVAL", value_parser = parse_duration, default_value = "5m")]
+    #[arg(long, env = "LIMEN_IDP_CHECK_INTERVAL", value_parser = parse_duration_or_zero, default_value = "5m")]
     pub idp_check_interval: Duration,
 
     /// Delete the record of a person the IdP check disabled once they have
@@ -914,6 +914,17 @@ mod tests {
         let orphan = parse_with(&["--notify-webhook-secret=s3cret"]).expect("parses");
         let err = orphan.notify_config().expect_err("no webhook to sign");
         assert!(err.contains("--notify-webhook-secret needs"), "{err}");
+    }
+
+    #[test]
+    fn idp_check_interval_zero_turns_the_check_off() {
+        // docs/guides/offboarding.md: "`0s` turns the check off".
+        let off = parse_with(&["--idp-check-interval=0s"]).expect("0s parses");
+        assert!(off.idp_check_interval.is_zero());
+        assert!(!crate::idp_check::enabled(&off));
+        let on = parse_with(&[]).expect("defaults");
+        assert_eq!(on.idp_check_interval, Duration::from_mins(5));
+        assert!(parse_with(&["--idp-check-interval=0x"]).is_err());
     }
 
     #[test]
