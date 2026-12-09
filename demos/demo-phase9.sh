@@ -8,7 +8,8 @@
 #   demos/demo-phase9.sh --keep   # reuse the running stack
 #
 # Runs as its own compose project (limen-mongo) on its own ports, so it can
-# sit next to the dev stack. Needs mongosh on the PATH (mise installs it).
+# sit next to the dev stack. Needs mongosh on the PATH (mise.toml does not provide it; see
+# https://www.mongodb.com/docs/mongodb-shell/install/).
 set -euo pipefail
 keep=false
 [ "${1:-}" = "--keep" ] && keep=true
@@ -44,7 +45,7 @@ wait_for() {
   for _ in $(seq 1 240); do "$@" >/dev/null 2>&1 && return 0; sleep 0.5; done
   fail "timed out waiting for $what"
 }
-command -v mongosh >/dev/null || fail "mongosh is required (mise install, or https://www.mongodb.com/docs/mongodb-shell/install/)"
+command -v mongosh >/dev/null || fail "mongosh is required (install it: https://www.mongodb.com/docs/mongodb-shell/install/)"
 command -v docker >/dev/null || fail "docker is required"
 
 listeners=()

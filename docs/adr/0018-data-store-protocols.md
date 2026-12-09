@@ -1,6 +1,6 @@
 # ADR-0018: Search, document, and messaging protocols
 
-- Status: Proposed (owner requested 2026-10-14; each protocol is confirmed when its phase starts)
+- Status: Accepted (owner requested 2026-10-14; each protocol was confirmed when its phase started: ADR-0033, ADR-0035, ADR-0036, ADR-0037, all built)
 - Date: 2026-10-14
 
 ## Context
