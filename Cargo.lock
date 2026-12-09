@@ -3090,6 +3090,7 @@ dependencies = [
  "metrics",
  "prost",
  "rand 0.10.4",
+ "rcgen",
  "reqwest",
  "russh",
  "rustls",

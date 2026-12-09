@@ -240,3 +240,272 @@ impl Target {
         Ok(Box::new(tls))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use rcgen::{
+        BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, PKCS_ECDSA_P256_SHA256,
+    };
+    use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
+
+    use super::*;
+
+    struct TestCa {
+        issuer: Issuer<'static, KeyPair>,
+        pem: String,
+    }
+
+    fn test_ca() -> TestCa {
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("key");
+        let mut params = CertificateParams::new(Vec::new()).expect("params");
+        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        let pem = params.self_signed(&key).expect("ca").pem();
+        TestCa {
+            issuer: Issuer::new(params, key),
+            pem,
+        }
+    }
+
+    /// A database that completes TLS handshakes as `name`, signed by `ca`.
+    /// Its `host:port` on loopback.
+    async fn tls_server(ca: &TestCa, name: &str) -> String {
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("key");
+        let cert = CertificateParams::new(vec![name.to_owned()])
+            .expect("params")
+            .signed_by(&key, &ca.issuer)
+            .expect("leaf");
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.der().clone()],
+            PrivateKeyDer::try_from(key.serialize_der()).expect("key der"),
+        )
+        .expect("server config");
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    if let Ok(mut tls) = acceptor.accept(tcp).await {
+                        let _ = tokio::io::AsyncWriteExt::shutdown(&mut tls).await;
+                    }
+                });
+            }
+        });
+        format!("localhost:{port}")
+    }
+
+    fn write_ca(dir: &tempfile::TempDir, file: &str, pem: &str) -> String {
+        let path = dir.path().join(file);
+        std::fs::write(&path, pem).expect("write CA");
+        path.to_str().expect("utf8").to_owned()
+    }
+
+    fn spec(endpoint: &str, ca_file: Option<&str>, name: Option<&str>) -> DbTarget {
+        serde_json::from_value(serde_json::json!({
+            "endpoint": endpoint,
+            "iam_auth": false,
+            "tls_ca_file": ca_file,
+            "tls_server_name": name,
+        }))
+        .expect("spec")
+    }
+
+    /// Whether a TLS session to the target comes up.
+    async fn handshake(target: &Target) -> Result<(), String> {
+        let tcp = target.dial().await.map_err(|e| format!("dial: {e}"))?;
+        target
+            .start_tls(tcp)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Without a CA bundle there is no verified TLS, so the resource can't be
+    /// used; plain text needs the worker's own flag. All of it is decided
+    /// before anything is dialed.
+    #[tokio::test]
+    async fn a_target_without_a_ca_bundle_or_with_tls_off_is_refused() {
+        let dir = tempfile::tempdir().expect("dir");
+        let err = Target::from_spec(&spec("db.internal:5432", None, None), false)
+            .await
+            .expect_err("no CA");
+        assert!(err.contains("tls_ca_file is required"), "{err}");
+
+        let empty = write_ca(&dir, "empty.pem", "");
+        let err = Target::from_spec(&spec("db.internal:5432", Some(&empty), None), false)
+            .await
+            .expect_err("no certificates");
+        assert!(err.contains("holds no certificates"), "{err}");
+
+        let missing = dir.path().join("missing.pem");
+        let err = Target::from_spec(&spec("db.internal:5432", missing.to_str(), None), false)
+            .await
+            .expect_err("unreadable");
+        assert!(err.contains("reading tls_ca_file"), "{err}");
+
+        let junk = write_ca(
+            &dir,
+            "junk.pem",
+            "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n",
+        );
+        Target::from_spec(&spec("db.internal:5432", Some(&junk), None), false)
+            .await
+            .expect_err("a CA bundle that doesn't parse");
+
+        // The host for the certificate name comes from `host:port`.
+        let ca = write_ca(&dir, "ca.pem", &test_ca().pem);
+        for endpoint in ["db.internal", ":5432"] {
+            let err = Target::from_spec(&spec(endpoint, Some(&ca), None), false)
+                .await
+                .expect_err(endpoint);
+            assert!(err.contains("host:port"), "{endpoint}: {err}");
+        }
+
+        let plain: DbTarget = serde_json::from_value(serde_json::json!({
+            "endpoint": "db.internal:5432", "iam_auth": false, "insecure_dev": true,
+        }))
+        .expect("spec");
+        let err = Target::from_spec(&plain, false)
+            .await
+            .expect_err("plain text without the flag");
+        assert!(err.contains("--allow-insecure-db-targets"), "{err}");
+        let allowed = Target::from_spec(&plain, true)
+            .await
+            .expect("with the flag");
+        assert!(!allowed.uses_tls());
+        // A plain target never pretends to have done a TLS handshake.
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let tcp = TcpStream::connect(listener.local_addr().expect("addr"))
+            .await
+            .expect("connect");
+        let err = allowed.start_tls(tcp).await.err().expect("no TLS config");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    /// `verify-full`: the database's certificate must chain to the resource's
+    /// CA and carry the expected name, and the name pinned by
+    /// `tls_server_name` survives following a replica set primary.
+    #[tokio::test]
+    async fn the_database_certificate_is_checked_for_issuer_and_name() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ca = test_ca();
+        let ca_file = write_ca(&dir, "ca.pem", &ca.pem);
+        let other_file = write_ca(&dir, "other.pem", &test_ca().pem);
+        let named = tls_server(&ca, "db.internal").await;
+        let local = tls_server(&ca, "localhost").await;
+
+        // The right CA and the name the certificate carries.
+        let pinned = Target::from_spec(&spec(&named, Some(&ca_file), Some("db.internal")), false)
+            .await
+            .expect("target");
+        assert!(pinned.uses_tls());
+        handshake(&pinned).await.expect("verified TLS");
+
+        // The same server, but another name, or another CA: refused.
+        let wrong_name =
+            Target::from_spec(&spec(&named, Some(&ca_file), Some("other.internal")), false)
+                .await
+                .expect("target");
+        handshake(&wrong_name).await.expect_err("wrong name");
+        let wrong_ca =
+            Target::from_spec(&spec(&named, Some(&other_file), Some("db.internal")), false)
+                .await
+                .expect("target");
+        handshake(&wrong_ca).await.expect_err("untrusted issuer");
+        // Without `tls_server_name`, the name is the endpoint's host, which
+        // this certificate doesn't carry.
+        let by_host = Target::from_spec(&spec(&named, Some(&ca_file), None), false)
+            .await
+            .expect("target");
+        handshake(&by_host).await.expect_err("name is localhost");
+
+        // Following a primary: a pinned name stays, so a server that is
+        // only `localhost` is refused, and one that is `db.internal` works.
+        let followed = pinned.with_endpoint(&local).expect("endpoint");
+        handshake(&followed).await.expect_err("pinned name kept");
+        let back = followed.with_endpoint(&named).expect("endpoint");
+        handshake(&back).await.expect("pinned name");
+
+        // Unpinned, the name follows the new host.
+        let unpinned = Target::from_spec(&spec("db.internal:1", Some(&ca_file), None), false)
+            .await
+            .expect("target");
+        handshake(&unpinned.with_endpoint(&local).expect("endpoint"))
+            .await
+            .expect("name follows the host");
+        unpinned
+            .with_endpoint("no-port")
+            .expect_err("not host:port");
+    }
+
+    /// The MongoDB client key travels in `Target` (its TLS config) and in
+    /// `ClientIdentity`. Neither may print it.
+    #[tokio::test]
+    async fn debug_of_a_target_with_a_client_key_never_shows_the_key() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ca = test_ca();
+        let ca_file = write_ca(&dir, "ca.pem", &ca.pem);
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).expect("key");
+        let cert = CertificateParams::new(vec!["worker".to_owned()])
+            .expect("params")
+            .signed_by(&key, &ca.issuer)
+            .expect("client cert");
+        let der = key.serialize_der();
+        let identity = || ClientIdentity {
+            chain: vec![cert.der().clone()],
+            key: PrivateKeyDer::try_from(der.clone()).expect("key der"),
+        };
+        // The private scalar: the OCTET STRING after `ECPrivateKey`'s version.
+        let at = der
+            .windows(5)
+            .position(|w| w == [0x02, 0x01, 0x01, 0x04, 0x20])
+            .expect("an ECPrivateKey")
+            + 5;
+        let scalar = &der[at..at + 32];
+        let leaks = |out: &str| -> Vec<String> {
+            let mut found = Vec::new();
+            for window in scalar.windows(6) {
+                let list = format!("{window:?}");
+                let list = list[1..list.len() - 1].to_owned();
+                let hex = window.iter().fold(String::new(), |mut s, b| {
+                    use std::fmt::Write as _;
+                    let _ = write!(s, "{b:02x}");
+                    s
+                });
+                for needle in [list, hex.to_uppercase(), hex] {
+                    if out.contains(&needle) {
+                        found.push(needle);
+                    }
+                }
+            }
+            found
+        };
+        // The check finds a scalar that is printed.
+        let printed = leaks(&format!("{scalar:?}"));
+        assert!(printed.len() > 1, "{printed:?}");
+
+        let shown = format!("{:?} {:#?}", identity(), identity());
+        assert!(leaks(&shown).is_empty(), "{shown}");
+        assert!(!shown.contains(&key.serialize_pem()));
+
+        let mongo: MongoTarget = serde_json::from_value(serde_json::json!({
+            "endpoint": "db.internal:27017", "auth": "x509", "tls_ca_file": ca_file,
+        }))
+        .expect("spec");
+        let target = Target::from_mongo(&mongo, false, Some(identity()))
+            .await
+            .expect("target");
+        let shown = format!("{target:?} {target:#?}");
+        assert!(shown.contains("db.internal:27017"), "{shown}");
+        let found = leaks(&shown);
+        assert!(found.is_empty(), "client key in Debug output: {found:?}");
+    }
+}
