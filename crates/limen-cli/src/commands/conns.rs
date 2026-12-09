@@ -361,6 +361,11 @@ pub fn stop_command(proxy: Option<&str>, ids: &[String], all: bool) -> anyhow::R
         ids.to_vec()
     };
     if targets.is_empty() {
+        if all {
+            // Nothing to end is what `--all` asked for, not a usage error.
+            ui::info("No detached connections.");
+            return Ok(());
+        }
         bail!("name a connection id (see `limen conns ls`) or pass --all");
     }
     for id in &targets {
