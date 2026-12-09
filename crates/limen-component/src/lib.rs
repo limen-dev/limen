@@ -569,6 +569,34 @@ mod tests {
         assert!(err.to_string().contains("checking"), "{err}");
     }
 
+    /// The private key never shows in `Debug` (credentials are logged with
+    /// `?` when something goes wrong), whether built or loaded from disk.
+    #[test]
+    fn debug_of_component_credentials_never_shows_the_private_key() {
+        let dir = limen_testkit::temp_dir().expect("tempdir");
+        let built = sample(dir.path(), Some("proxy-a"));
+        let loaded = ComponentCredentials::load(dir.path())
+            .expect("load")
+            .expect("present");
+        let pem = built.key_pem.expose().clone();
+        let body: Vec<&str> = pem
+            .lines()
+            .filter(|l| !l.starts_with("-----") && l.len() >= 16)
+            .collect();
+        assert!(!body.is_empty(), "the sample key has a PEM body");
+        for creds in [&built, &loaded] {
+            let out = format!("{creds:?}");
+            assert!(out.contains("[REDACTED]"), "{out}");
+            assert!(out.contains("worker-1"), "the rest still prints: {out}");
+            assert!(!out.contains("PRIVATE KEY"), "{out}");
+            for line in &body {
+                assert!(!out.contains(line), "key material in Debug: {out}");
+            }
+            let pretty = format!("{creds:#?}");
+            assert!(!pretty.contains("PRIVATE KEY"), "{pretty}");
+        }
+    }
+
     #[test]
     fn load_refuses_a_key_that_does_not_match_its_certificate() {
         let dir = limen_testkit::temp_dir().expect("tempdir");

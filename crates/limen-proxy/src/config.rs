@@ -173,6 +173,23 @@ mod tests {
         Cli::try_parse_from(argv).map(|c| c.config)
     }
 
+    /// The join token never shows in `Debug`, plain or pretty, while the
+    /// parsed value still holds it.
+    #[test]
+    fn debug_of_the_config_never_shows_the_join_token() {
+        let token = "join-token-under-test";
+        let c = parse_with(&[&format!("--join-token={token}")]).expect("parses");
+        assert_eq!(
+            c.join_token.as_ref().map(|t| t.expose().as_str()),
+            Some(token)
+        );
+        for out in [format!("{c:?}"), format!("{c:#?}")] {
+            assert!(!out.contains(token), "{out}");
+            assert!(!out.contains("under-test"), "{out}");
+            assert!(out.contains("[REDACTED]"), "{out}");
+        }
+    }
+
     #[test]
     fn the_public_certificate_and_its_key_come_together() {
         assert!(parse_with(&[]).expect("none").public_cert_file.is_none());
