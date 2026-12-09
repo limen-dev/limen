@@ -1079,8 +1079,13 @@ fn grant_allows(
         ));
     }
     let restricted = !g.indices.is_empty();
-    if restricted && shape.source_param {
-        return Err("the source query parameter isn't allowed with index-restricted access; send the query as the body".into());
+    // Refused for every grant: the body it carries is never inspected, so it
+    // could name a hidden index (an `_mget` doc, a terms lookup) that even an
+    // unrestricted grant is kept out of.
+    if shape.source_param {
+        return Err(
+            "the source query parameter isn't allowed; send the request body as the body".into(),
+        );
     }
     if (shape.hidden_wildcards || named.hidden_wildcards) && !g.indices.iter().any(|p| hidden(p)) {
         return Err("expand_wildcards for hidden indices isn't allowed".into());
@@ -1536,7 +1541,7 @@ mod tests {
     }
 
     #[test]
-    fn the_source_parameter_is_refused_when_indices_are_restricted() {
+    fn the_source_parameter_is_refused() {
         let g = grant(&[Read], &["logs-*"]);
         assert!(
             allowed(
@@ -1547,14 +1552,30 @@ mod tests {
             )
             .is_err()
         );
+        // Unrestricted grants too: the body in `source` is never read, so
+        // it could reach a hidden index that the same body sent as the body
+        // could not.
+        let everything = grant(&[Read], &[]);
+        let mget = br#"{"docs":[{"_index":".security","_id":"1"}]}"#;
+        assert!(allowed(&everything, "GET", "/_mget", mget).is_err());
         assert!(
             allowed(
-                &grant(&[Read], &[]),
+                &everything,
+                "GET",
+                "/_mget?source=%7B%22docs%22%3A%5B%7B%22_index%22%3A%22.security%22%2C%22_id%22%3A%221%22%7D%5D%7D&source_content_type=application/json",
+                b""
+            )
+            .is_err()
+        );
+        assert!(allowed(&everything, "GET", "/logs-1/_search?source=%7B%7D", b"").is_err());
+        assert!(
+            allowed(
+                &grant(&[Read], &["*", ".*"]),
                 "GET",
                 "/logs-1/_search?source=%7B%7D",
                 b""
             )
-            .is_ok()
+            .is_err()
         );
     }
 
