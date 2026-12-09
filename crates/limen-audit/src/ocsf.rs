@@ -556,7 +556,12 @@ pub fn raw_to_ocsf(raw: &[u8], product_version: &str) -> (Value, Option<String>)
         }
         Err(e) => {
             let kept = match serde_json::from_slice::<Value>(raw) {
-                Ok(value) => {
+                Ok(mut value) => {
+                    // The kind may be what failed to parse, so the recording's
+                    // location is dropped whatever the line says it is.
+                    if let Some(data) = value.get_mut("data") {
+                        drop_fields(EventKind::SessionRecording, data);
+                    }
                     let scrubbed = scrub(&value, 0);
                     let size = serde_json::to_vec(&scrubbed).map_or(usize::MAX, |v| v.len());
                     if size <= MAX_RAW {
@@ -959,6 +964,21 @@ mod tests {
         let text = serde_json::to_string(&v).unwrap();
         assert!(text.len() < MAX_RAW, "{}", text.len());
         assert_eq!(v["unmapped"]["limen"]["raw_summary"]["event_id"], "e");
+    }
+
+    #[test]
+    fn an_unreadable_recording_line_keeps_the_bucket_out() {
+        // A recording event that fails to parse (here, a bad time) must not
+        // put the audit bucket in front of the SIEM reader either.
+        for kind in ["session.recording", "from.the.future"] {
+            let line = format!(
+                r#"{{"kind":"{kind}","time":"not a time","event_id":"x","data":{{"recording_uri":"s3://audit-bucket/rec/1.cast","resource":"r"}}}}"#
+            );
+            let (v, _) = raw_to_ocsf(line.as_bytes(), "1");
+            let text = serde_json::to_string(&v).unwrap();
+            assert!(!text.contains("audit-bucket"), "{text}");
+            assert!(text.contains(r#""resource":"r""#), "{text}");
+        }
     }
 
     #[test]
