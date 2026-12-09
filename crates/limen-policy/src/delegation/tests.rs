@@ -709,6 +709,13 @@ fn a_worker_follows_only_hosts_near_the_one_it_was_given() {
         // Compose and in-cluster style names.
         ("kafka-1:9092", "kafka-2", true),
         ("kafka-1:9092", "kafka-2.evil.net", false),
+        // The worker's own loopback is not a neighbour of a bare name.
+        ("kafka-1:9092", "localhost", false),
+        ("kafka-1:9092", "LOCALHOST.", false),
+        ("kafka-1:9092", "127.0.0.1", false),
+        ("kafka-1:9092", "[::1]:9092", false),
+        ("mongo-0:27017", "evil.localhost", false),
+        ("localhost:9092", "localhost", true),
         ("kafka.default.svc:9092", "broker-0.kafka.default.svc", true),
         ("kafka.default.svc:9092", "broker-0.kafka.other.svc", false),
         // Below a top-level domain is not "nearby".
@@ -747,6 +754,11 @@ fn a_worker_follows_only_hosts_near_the_one_it_was_given() {
     let hosts = vec!["*.public.example.com".to_owned(), "203.0.113.7".to_owned()];
     assert!(may_follow(msk, "b0.public.example.com", &hosts));
     assert!(may_follow(msk, "203.0.113.7", &hosts));
+    assert!(may_follow(
+        "kafka-1:9092",
+        "localhost",
+        &["localhost".to_owned()]
+    ));
     assert!(!may_follow(
         msk,
         "b-2.cluster.abc.c2.kafka.us-east-1.amazonaws.com",

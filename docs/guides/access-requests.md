@@ -85,7 +85,7 @@ Configure one or more on the control plane:
 | `--break-glass-slack-url`, `--break-glass-webhook-url` | break-glass grants only, in addition to the above, flagged critical |
 | `--notify-include-details` | add requester, role, resource and reason (off by default) |
 
-By default a message carries only the request id and a console link, so resource names don't leave Limen. URLs must be `https` (or `http` to localhost for development). Redirects aren't followed. Delivery is best effort with retries and never blocks the request. **Unverified** against real Slack and webhook endpoints.
+By default a message carries only the request id and a console link, so resource names don't leave Limen. An access review reminder (`review.due`) is worded as a review and carries the review's id in `review_id` (and, as before, in `request_id`); with details on, it also shows the review's name. URLs must be `https` (or `http` to localhost for development). Redirects aren't followed. Delivery is best effort with retries and never blocks the request. **Unverified** against real Slack and webhook endpoints.
 
 ## Audit
 
