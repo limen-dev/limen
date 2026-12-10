@@ -1283,6 +1283,23 @@ fn rejects_blank_redis_restrictions() {
 }
 
 #[test]
+fn rejects_redis_command_entries_that_never_match() {
+    for entry in ["'CLIENT|KILL'", "'CONFIG SET maxmemory'"] {
+        for field in ["deny_commands", "allow_commands"] {
+            let bad = format!(
+                "kind: role\nversion: v1\nmetadata: {{name: a}}\nspec:\n  allow:\n    - resources: {{kind: [redis]}}\n      redis: {{users: [u], {field}: [{entry}]}}"
+            );
+            assert!(
+                matches!(parse_err(&bad), PolicyError::Invalid { .. }),
+                "{field}: {entry}"
+            );
+        }
+    }
+    let good = "kind: role\nversion: v1\nmetadata: {name: a}\nspec:\n  allow:\n    - resources: {kind: [redis]}\n      redis: {users: [u], deny_commands: [KEYS, 'CLIENT KILL']}";
+    assert!(Policy::parse_yaml([("p.yaml", good)]).is_ok());
+}
+
+#[test]
 fn a_component_name_can_not_be_a_worker_selector() {
     let err = Policy::parse_yaml([(
         "p.yaml",

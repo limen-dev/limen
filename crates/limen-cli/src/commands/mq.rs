@@ -53,7 +53,7 @@ pub async fn connect(
         ui::bold(resource),
         ui::bold(&user)
     ));
-    ui::info(&format!("Run: {}", amqp_url(local.port(), vhost)));
+    ui::info(&format!("Run: {}", amqp_url(local, vhost)));
     ui::hint(
         "Any user name and password work: Limen logs in for you. Each connection is its own audited session. Press Ctrl-C to stop.",
     );
@@ -97,15 +97,16 @@ pub async fn connect(
     Ok(())
 }
 
-/// The URL to give a client. The vhost is the client's own choice; this one is
-/// only what the printed line suggests.
-fn amqp_url(port: u16, vhost: &str) -> String {
+/// The URL to give a client, at the address actually bound (an IPv6 one in
+/// brackets). The vhost is the client's own choice; this one is only what the
+/// printed line suggests.
+fn amqp_url(local: std::net::SocketAddr, vhost: &str) -> String {
     let path = if vhost == "/" {
         "%2F".to_owned()
     } else {
         vhost.trim_start_matches('/').replace('/', "%2F")
     };
-    format!("amqp://limen:limen@127.0.0.1:{port}/{path}")
+    format!("amqp://limen:limen@{local}/{path}")
 }
 
 async fn open_anchor(
@@ -165,14 +166,23 @@ mod tests {
 
     #[test]
     fn the_url_carries_no_secret_and_encodes_the_vhost() {
-        assert_eq!(amqp_url(5672, "/"), "amqp://limen:limen@127.0.0.1:5672/%2F");
+        let v4 = "127.0.0.1:5672".parse().expect("IPv4");
+        assert_eq!(amqp_url(v4, "/"), "amqp://limen:limen@127.0.0.1:5672/%2F");
         assert_eq!(
-            amqp_url(5672, "orders"),
+            amqp_url(v4, "orders"),
             "amqp://limen:limen@127.0.0.1:5672/orders"
         );
         assert_eq!(
-            amqp_url(1, "/team/a"),
+            amqp_url("127.0.0.1:1".parse().expect("IPv4"), "/team/a"),
             "amqp://limen:limen@127.0.0.1:1/team%2Fa"
+        );
+    }
+
+    #[test]
+    fn the_url_names_the_bound_address_even_on_ipv6() {
+        assert_eq!(
+            amqp_url("[::1]:5672".parse().expect("IPv6"), "/"),
+            "amqp://limen:limen@[::1]:5672/%2F"
         );
     }
 }

@@ -481,6 +481,35 @@ async fn an_approval_from_someone_since_locked_or_removed_does_not_count() {
     assert_eq!(r.listed(&r.dev).await.len(), 1, "still nothing granted");
 }
 
+/// A role tightened to two approvals while a request waits binds that
+/// request too: one approval, enough when it was asked, no longer grants it.
+#[tokio::test]
+async fn a_role_tightened_while_a_request_waits_needs_the_new_count() {
+    let Some(r) = Rig::start().await else { return };
+    let (_, lead2) =
+        r.h.login(CONTRACTOR, &["sre-leads"])
+            .await
+            .expect("second lead");
+    let asked = r
+        .request(&r.dev, "web-prod", "INC-7 disk full")
+        .await
+        .expect("ask");
+    assert_eq!(asked.approvals_required, 1);
+    let tightened = POLICY.replace(
+        "    approvers: [sre-leads]\n    max_duration: 2h\n",
+        "    approvers: [sre-leads]\n    approvals_required: 2\n    max_duration: 2h\n",
+    );
+    assert_ne!(tightened, POLICY, "the prod-ssh role was changed");
+    r.h.set_policy(&[("policy.yaml", &tightened)]);
+
+    let first = r.decide(&r.lead, &asked.id, true).await.expect("first");
+    assert_eq!(first.status, "pending", "today's policy wants two");
+    assert_eq!(r.listed(&r.dev).await.len(), 1, "still nothing granted");
+    let second = r.decide(&lead2, &asked.id, true).await.expect("second");
+    assert_eq!(second.status, "approved");
+    assert!(r.listed(&r.dev).await.iter().any(|(n, _)| n == "web-prod"));
+}
+
 /// The approver's queue honours `limit`, oldest first, and leaves out the
 /// approver's own requests (filtered in the query, not after a capped read).
 #[tokio::test]

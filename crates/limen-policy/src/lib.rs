@@ -1732,6 +1732,19 @@ fn validate_role(role: &RoleDoc) -> Result<(), PolicyError> {
                         format!("invalid value {v:?} in {field}"),
                     ));
                 }
+                // `NAME` or `NAME SUB`. Redis's own ACL form `NAME|SUB`, or
+                // more words, would never match a command: a deny that
+                // silently does nothing.
+                if let Some(v) = values
+                    .iter()
+                    .find(|v| v.contains('|') || v.split_whitespace().count() > 2)
+                {
+                    return Err(invalid(
+                        "role",
+                        name,
+                        format!("{field} entry {v:?} must be NAME or \"NAME SUB\""),
+                    ));
+                }
             }
             if let Some(k) = redis
                 .keys
