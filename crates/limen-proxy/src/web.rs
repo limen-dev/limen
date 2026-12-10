@@ -1166,6 +1166,9 @@ fn sanitize_hop_headers(headers: &mut HeaderMap, preserve_upgrade: bool) {
     }
     headers.remove(header::CONNECTION);
     headers.remove(HeaderName::from_static("keep-alive"));
+    // Not standard, but the same hop-only header the kube and console relays
+    // drop: it never reaches the app or the browser.
+    headers.remove(HeaderName::from_static("proxy-connection"));
     if !preserve_upgrade {
         headers.remove(header::UPGRADE);
     } else if headers.contains_key(header::UPGRADE) {
@@ -2282,6 +2285,29 @@ mod tests {
         assert_eq!(cookies, ["app_session=owned; Path=/"]);
         assert_eq!(headers[header::CONNECTION], "Upgrade");
         assert_eq!(headers[header::UPGRADE], "websocket");
+    }
+
+    #[test]
+    fn hop_sanitization_drops_proxy_connection_and_keep_alive() {
+        for websocket in [false, true] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                HeaderName::from_static("proxy-connection"),
+                HeaderValue::from_static("keep-alive"),
+            );
+            headers.insert(
+                HeaderName::from_static("keep-alive"),
+                HeaderValue::from_static("timeout=5"),
+            );
+            headers.insert(
+                HeaderName::from_static("x-app"),
+                HeaderValue::from_static("kept"),
+            );
+            sanitize_hop_headers(&mut headers, websocket);
+            assert!(!headers.contains_key("proxy-connection"), "{websocket}");
+            assert!(!headers.contains_key("keep-alive"), "{websocket}");
+            assert_eq!(headers["x-app"], "kept");
+        }
     }
 
     #[test]
