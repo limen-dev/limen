@@ -160,10 +160,7 @@ pub async fn connect(
             let tcp = super::tcp::bind_loopback(addr).await?;
             let local = tcp.local_addr()?;
             host_port = Some(local.port());
-            (
-                Listener::Tcp(tcp),
-                format!("curl http://{}:{}/", local.ip(), local.port()),
-            )
+            (Listener::Tcp(tcp), format!("curl http://{local}/"))
         }
     };
     ui::success(&format!(

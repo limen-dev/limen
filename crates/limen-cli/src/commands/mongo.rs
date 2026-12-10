@@ -104,6 +104,14 @@ pub enum Address {
     Socket(String),
 }
 
+/// An IP as a URI host: an IPv6 address goes in brackets.
+fn uri_host(ip: std::net::IpAddr) -> String {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.to_string(),
+        std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+    }
+}
+
 /// Percent-encode a path for a MongoDB URI host (`/` must be `%2F`).
 fn percent_encode(text: &str) -> String {
     use std::fmt::Write as _;
@@ -153,7 +161,7 @@ pub async fn connect(
             let local = tcp.local_addr()?;
             (
                 Listener::Tcp(tcp),
-                Address::Tcp(local.ip().to_string(), local.port()),
+                Address::Tcp(uri_host(local.ip()), local.port()),
             )
         }
     };
@@ -321,6 +329,15 @@ fn bson_error(text: &str, legacy: bool) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ipv6_listener_is_a_bracketed_host() {
+        let ip = "::1".parse().expect("IPv6");
+        let tcp = connection_string(&Address::Tcp(uri_host(ip), 27018), "orders");
+        assert_eq!(tcp, "mongodb://[::1]:27018/orders?directConnection=true");
+        let v4 = "127.0.0.1".parse().expect("IPv4");
+        assert_eq!(uri_host(v4), "127.0.0.1");
+    }
 
     #[test]
     fn connection_strings_carry_no_password() {

@@ -70,6 +70,8 @@ pub async fn connect(
         };
         listeners.push(super::tcp::bind_loopback(addr).await?);
     }
+    // The bootstrap address as bound: `--listen` may name an IPv6 loopback.
+    let bootstrap = listeners[0].local_addr()?;
     let ports: Vec<u16> = listeners
         .iter()
         .map(|l| l.local_addr().map(|a| a.port()))
@@ -95,10 +97,9 @@ pub async fn connect(
         brokers,
         if brokers == 1 { "" } else { "s" }
     ));
-    ui::info(&format!("Run: kcat -b 127.0.0.1:{} -L", ports[0]));
+    ui::info(&format!("Run: kcat -b {bootstrap} -L"));
     ui::hint(&format!(
-        "Use bootstrap.servers=127.0.0.1:{} with security.protocol=PLAINTEXT; Limen logs in for you. Each connection is its own audited session. Press Ctrl-C to stop.",
-        ports[0]
+        "Use bootstrap.servers={bootstrap} with security.protocol=PLAINTEXT; Limen logs in for you. Each connection is its own audited session. Press Ctrl-C to stop."
     ));
     ui::hint(&format!(
         "Broker listeners: {}. A cluster with more than {brokers} brokers needs --brokers.",
