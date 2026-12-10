@@ -135,7 +135,7 @@ Exactly one target must be set: `ssh` (`address`, and `host_key`: the target's p
 `redis: { users: [...] }` names the target Redis users a role may act as; no Limen prefix is required. Optional limits, enforced by the worker on every command (ADR-0034):
 
 - `keys: [patterns]`: only keys matching a pattern (`*`, `?`). Also refuses `KEYS`, `SCAN`, `RANDOMKEY`, and scripts.
-- `deny_commands: [NAME or "NAME SUB"]`: refuse these as well as the built-in deny list. Wins over `allow_commands`.
+- `deny_commands: [NAME or "NAME SUB"]`: refuse these as well as the built-in deny list. Wins over `allow_commands`. Redis's ACL form `NAME|SUB` is refused when the policy loads.
 - `allow_commands: [...]`: open commands from the built-in deny list (`FLUSHALL`, `CONFIG`, `EVAL`, ...). `MONITOR`, `SYNC`, `PSYNC`, `REPLCONF`, `RESET`, and `CLIENT REPLY` can't be opened.
 - `databases: [0, 3]`: logical databases `SELECT` may name (default: only 0).
 
