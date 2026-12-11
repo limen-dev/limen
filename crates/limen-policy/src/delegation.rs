@@ -648,6 +648,12 @@ pub fn may_follow(bootstrap: &str, reported: &str, allowed: &[String]) -> bool {
     if to == "localhost" || to.ends_with(".localhost") {
         return false;
     }
+    // Nor is a name that is really a number: `2130706433`, `0x7f000001` and
+    // `0` are not IP literals here, and have no dot to fail the bare-name
+    // rule, but the system resolver reads them as `127.0.0.1` and `0.0.0.0`.
+    if to.parse::<IpAddr>().is_err() && numeric_looking(&to) {
+        return false;
+    }
     match (from.parse::<IpAddr>(), to.parse::<IpAddr>()) {
         (Ok(a), Ok(b)) => match (canonical(a), canonical(b)) {
             (IpAddr::V4(a), IpAddr::V4(b)) => a.octets()[..2] == b.octets()[..2],

@@ -715,6 +715,11 @@ fn a_worker_follows_only_hosts_near_the_one_it_was_given() {
         ("kafka-1:9092", "127.0.0.1", false),
         ("kafka-1:9092", "[::1]:9092", false),
         ("mongo-0:27017", "evil.localhost", false),
+        // Nor is a bare "name" the resolver reads as a loopback address.
+        ("kafka-1:9092", "2130706433", false),
+        ("kafka-1:9092", "0x7f000001:9092", false),
+        ("mongo-0:27017", "0", false),
+        ("kafka.default.svc:9092", "1.kafka.default.svc", true),
         ("localhost:9092", "localhost", true),
         ("kafka.default.svc:9092", "broker-0.kafka.default.svc", true),
         ("kafka.default.svc:9092", "broker-0.kafka.other.svc", false),
