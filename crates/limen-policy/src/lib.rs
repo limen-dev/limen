@@ -808,7 +808,10 @@ impl Policy {
         let already: BTreeSet<String> = self.accessible(held).into_iter().map(|r| r.name).collect();
         let mut out: BTreeMap<String, RequestableResource> = BTreeMap::new();
         for role in eligible.iter().filter(|r| !held.contains(r)) {
-            for res in self.accessible(std::slice::from_ref(role)) {
+            // A granted role is added to the held ones, whose deny rules
+            // still apply (as in `evaluate_eligible`).
+            let with_role: Vec<String> = held.iter().chain([role]).cloned().collect();
+            for res in self.accessible(&with_role) {
                 if already.contains(&res.name) {
                     continue;
                 }
