@@ -898,7 +898,7 @@ where
             COM_QUERY => {
                 let text = String::from_utf8_lossy(body).into_owned();
                 let statements = sqltext::split(&text, audit.flavor());
-                if hides_statements(&statements) {
+                if hides_statements(&statements) || charset_may_hide_statements(body) {
                     audit.action(Phase::Refused, "unknown").await?;
                     reply(
                         client,
@@ -1103,6 +1103,27 @@ fn hides_statements(statements: &[Statement]) -> bool {
     statements
         .iter()
         .any(|s| s.kind == "unknown" && s.text.contains(';'))
+}
+
+/// The worker reads a query as UTF-8, but the server reads it in the client's
+/// character set, which the client picks (in its handshake or with
+/// `SET NAMES`). In GBK, Big5, SJIS, CP932 and GB18030 a byte from 0x81 up
+/// starts a two-byte character whose second byte can be `\` or a backtick.
+/// There the server takes `\xbf\` as one character, where the worker reads an
+/// escape: `SELECT '\xbf\'; KILL 5; #'` is one `select` to the worker, and a
+/// `KILL` to the server. Without the charset the worker can't tell this from
+/// UTF-8 text such as `'é\n'`, so text that has such a pair and a `;` with
+/// more after it is refused, as `hides_statements` refuses text it can't read.
+fn charset_may_hide_statements(body: &[u8]) -> bool {
+    let ambiguous = body
+        .windows(2)
+        .any(|w| (0x81..=0xfe).contains(&w[0]) && matches!(w[1], b'\\' | b'`'));
+    let more_after_a_semicolon = body.iter().position(|&b| b == b';').is_some_and(|i| {
+        body[i + 1..]
+            .iter()
+            .any(|b| !b.is_ascii_whitespace() && *b != b';')
+    });
+    ambiguous && more_after_a_semicolon
 }
 
 enum Kill {
@@ -1380,6 +1401,38 @@ mod tests {
             "KILL 5",
         ] {
             assert!(!hides(plain), "{plain}");
+        }
+    }
+
+    /// In a two-byte client charset such as GBK the server reads `\xbf\` as
+    /// one character, so a statement can hide in what the worker reads as a
+    /// string or a quoted name.
+    #[test]
+    fn statements_cannot_hide_behind_a_two_byte_character() {
+        for hidden in [
+            &b"SELECT '\xbf\\'; KILL 5; #'"[..],
+            b"SELECT '\xe4\xb8\xad\\'; USE other; #'",
+            b"SELECT `\x81` FROM t WHERE a = '`; KILL 5; #'",
+            b"SELECT 1; SELECT '\xbf\\'' ",
+        ] {
+            assert!(
+                charset_may_hide_statements(hidden),
+                "{}",
+                String::from_utf8_lossy(hidden)
+            );
+        }
+        for plain in [
+            &b"SELECT '\xbf\\'' "[..],
+            b"SELECT '\xbf\\'';",
+            "SELECT 'caf\u{e9}' ; ; \n".as_bytes(),
+            b"SELECT 'a\\'; SELECT 2",
+            b"SELECT 1; SELECT 2",
+        ] {
+            assert!(
+                !charset_may_hide_statements(plain),
+                "{}",
+                String::from_utf8_lossy(plain)
+            );
         }
     }
 

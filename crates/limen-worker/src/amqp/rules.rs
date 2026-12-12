@@ -139,8 +139,26 @@ fn queue_forwards(a: &mut Args<'_>, read_arguments: bool) -> Result<Vec<String>,
 ///
 /// # Errors
 /// If the arguments are cut short, or the method isn't one the worker relays.
-#[allow(clippy::too_many_lines)] // one flat table, clearer than split
 pub fn inspect(class: u16, method: u16, args: &[u8]) -> Result<Inspected, InspectError> {
+    let insp = inspect_method(class, method, args)?;
+    // `RabbitMQ` drops CR and LF from exchange and queue names before it
+    // resolves them, so `amq.rabbitmq\n.log` reaches `amq.rabbitmq.log`, a name
+    // `*` never opens (ADR-0037). The checks here see the name as sent.
+    if insp
+        .names
+        .iter()
+        .chain(&insp.forwards_to)
+        .any(|n| n.contains(['\r', '\n']))
+    {
+        return Err(InspectError::Refused(
+            "exchange and queue names can't contain CR or LF",
+        ));
+    }
+    Ok(insp)
+}
+
+#[allow(clippy::too_many_lines)] // one flat table, clearer than split
+fn inspect_method(class: u16, method: u16, args: &[u8]) -> Result<Inspected, InspectError> {
     let mut a = Args::new(args);
     Ok(match (class, method) {
         // Channel housekeeping: the worker handles open, close, and flow.
@@ -912,5 +930,49 @@ mod tests {
         ));
         // No dead-letter exchange: the key means nothing.
         assert!(declare_with_dead_letter(None, Some("secret")).is_ok());
+    }
+
+    #[test]
+    fn a_name_with_cr_or_lf_is_refused() {
+        // The broker strips them, so this binds to `amq.rabbitmq.log`.
+        for exchange in ["amq.rabbitmq\n.log", "amq.rabbitmq\r.trace"] {
+            let args = Out::new()
+                .u16(0)
+                .shortstr("mine")
+                .shortstr(exchange)
+                .shortstr("#")
+                .u8(0)
+                .longstr(&[])
+                .finish();
+            assert!(
+                matches!(
+                    inspect(ids::QUEUE, 20, &args),
+                    Err(InspectError::Refused(_))
+                ),
+                "{exchange:?}"
+            );
+        }
+        let args = Out::new()
+            .u16(0)
+            .shortstr("work\n")
+            .u8(0)
+            .longstr(&[])
+            .finish();
+        assert!(matches!(
+            inspect(ids::QUEUE, 10, &args),
+            Err(InspectError::Refused(_))
+        ));
+        let args = Out::new()
+            .u16(0)
+            .shortstr("mine")
+            .shortstr("amq.topic")
+            .shortstr("a\nb")
+            .u8(0)
+            .longstr(&[])
+            .finish();
+        assert!(
+            inspect(ids::QUEUE, 20, &args).is_ok(),
+            "routing keys are data"
+        );
     }
 }
