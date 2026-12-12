@@ -158,6 +158,95 @@ mod tests {
         assert!(err.to_string().contains("resolves only to"), "{err}");
     }
 
+    /// Metadata services and special ranges stay refused however the
+    /// address is written: as an IPv4-mapped IPv6 address, or as one of the
+    /// other clouds' metadata addresses. Unbounded, so only the fixed list
+    /// stands in the way.
+    #[tokio::test]
+    async fn metadata_and_special_addresses_are_refused_in_every_spelling() {
+        let open = guard(&[], &[], &[]);
+        for address in [
+            "[::ffff:127.0.0.1]:5432",
+            "[::ffff:169.254.169.254]:80",
+            "[::ffff:a9fe:a9fe]:80",
+            "168.63.129.16:80",
+            "[::ffff:168.63.129.16]:80",
+            "100.100.100.200:80",
+            "0.1.2.3:5432",
+            "169.254.10.10:5432",
+            "224.0.0.1:5432",
+            "255.255.255.255:5432",
+            "[::]:5432",
+            "[fe80::1]:5432",
+            "[febf::1]:5432",
+            "[ff02::1]:5432",
+        ] {
+            let err = allowed(address, &open).await.expect_err(address);
+            assert_eq!(
+                err.kind(),
+                io::ErrorKind::PermissionDenied,
+                "{address}: {err}"
+            );
+            assert!(err.to_string().contains("may not use"), "{address}: {err}");
+        }
+        // Their neighbours are ordinary addresses.
+        for address in [
+            "100.100.100.201:80",
+            "168.63.129.17:80",
+            "10.0.0.1:5432",
+            "[2001:db8::1]:5432",
+            "[fec0::1]:5432",
+        ] {
+            assert!(allowed(address, &open).await.is_ok(), "{address}");
+        }
+    }
+
+    /// Only `host:port` with a port from 1 to 65535 and a non-empty host is
+    /// an address; an IPv6 literal needs its brackets.
+    #[test]
+    fn only_a_well_formed_host_and_port_is_an_address() {
+        assert_eq!(split("db.internal:5432"), Some(("db.internal", 5432)));
+        assert_eq!(split("10.0.0.1:1"), Some(("10.0.0.1", 1)));
+        assert_eq!(split("[2001:db8::1]:65535"), Some(("2001:db8::1", 65535)));
+        for bad in [
+            "",
+            "db.internal",
+            "db.internal:",
+            ":5432",
+            "[]:5432",
+            "db.internal:0",
+            "db.internal:65536",
+            "db.internal:-1",
+            "db.internal:54x",
+            "2001:db8::1:5432",
+            "[2001:db8::1]",
+            "[2001:db8::1]5432",
+            "[2001:db8::1]:",
+        ] {
+            assert_eq!(split(bad), None, "{bad:?}");
+        }
+    }
+
+    /// A port bound holds for address literals and IPv6 too, and an unparsable
+    /// address is refused as a permission error, not dialed.
+    #[tokio::test]
+    async fn the_port_bound_and_the_format_hold_for_every_kind_of_address() {
+        let g = guard(&[], &[], &[5432]);
+        assert!(allowed("[2001:db8::1]:5432", &g).await.is_ok());
+        for address in ["[2001:db8::1]:5433", "10.0.0.1:22"] {
+            let err = allowed(address, &g).await.expect_err(address);
+            assert!(err.to_string().contains("port"), "{address}: {err}");
+        }
+        for address in ["2001:db8::1:5432", "db.internal:0"] {
+            let err = connect(address, Some(&g)).await.expect_err(address);
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{address}");
+            assert!(
+                err.to_string().contains("not host:port"),
+                "{address}: {err}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn no_guard_is_an_ordinary_connect() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
