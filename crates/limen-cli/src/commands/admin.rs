@@ -589,8 +589,15 @@ async fn run_locks(
     Ok(())
 }
 
+/// A token lifetime in whole seconds. Zero is refused: the API reads a TTL
+/// of 0 as "the default", so `--ttl 0s` would make a 15-minute token.
 fn parse_ttl(s: &str) -> anyhow::Result<Duration> {
-    limen_core::duration::parse_short(s).map_err(|e| anyhow::anyhow!("invalid ttl {s:?}: {e}"))
+    let ttl = limen_core::duration::parse_short(s)
+        .map_err(|e| anyhow::anyhow!("invalid ttl {s:?}: {e}"))?;
+    if ttl.as_secs() == 0 {
+        bail!("invalid ttl {s:?}: must be at least one second");
+    }
+    Ok(ttl)
 }
 
 /// Read YAML files, recursing into directories. Sorted for stable output.
@@ -657,5 +664,9 @@ mod tests {
         assert_eq!(super::parse_ttl("15m").expect("ok").as_secs(), 900);
         assert!(super::parse_ttl("15").is_err());
         assert!(super::parse_ttl("15d").is_err());
+        // The API reads 0 as its default, so zero would mean 15 minutes.
+        assert!(super::parse_ttl("0s").is_err());
+        assert!(super::parse_ttl("0m").is_err());
+        assert_eq!(super::parse_ttl("1s").expect("ok").as_secs(), 1);
     }
 }
