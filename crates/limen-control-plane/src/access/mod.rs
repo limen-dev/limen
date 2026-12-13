@@ -487,7 +487,17 @@ pub async fn decide(
         }
         approvers.push(approver);
     }
-    if i32::try_from(approvers.len()).unwrap_or(i32::MAX) >= req.approvals_required {
+    // As many approvals as the request was made with, or as today's policy
+    // asks, whichever is more: tightening a role binds the requests already
+    // waiting on it.
+    let required_now = policy
+        .role(&req.role)
+        .and_then(|r| r.spec.request.as_ref())
+        .map_or(0, |s| {
+            i32::try_from(s.approvals_required).unwrap_or(i32::MAX)
+        });
+    let required = req.approvals_required.max(required_now);
+    if i32::try_from(approvers.len()).unwrap_or(i32::MAX) >= required {
         // The grant never outlasts what the role allows *now*.
         let limit = policy
             .role(&req.role)
@@ -688,6 +698,14 @@ pub async fn list_requests(
             store::list_requests(&state.db, None, status, limit).await
         }
         "approvable" => {
+            // The queue holds pending requests only; any other status would
+            // be silently ignored and list pending ones under its name.
+            if status.is_some_and(|s| s != "pending") {
+                return Err(Status::invalid_argument(
+                    "the approvable scope lists pending requests only; \
+                     use scope all (or mine) to filter by another status",
+                ));
+            }
             let groups = store::user_groups(&state.db, who.username)
                 .await
                 .map_err(|e| internal("reading groups", e))?

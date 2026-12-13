@@ -239,8 +239,12 @@ pub fn verify_snapshot(
         PolicySnapshot::decode(payload).map_err(|e| SessionError::Malformed(e.to_string()))?;
     let docs: Vec<limen_policy::Document> = serde_json::from_str(&snapshot.documents_json)
         .map_err(|e| SessionError::Malformed(e.to_string()))?;
+    // Built as the control plane built it: from stored documents. Checks
+    // added after a rule was applied (a bot rule now refused) are for the next
+    // apply; running them here refused every snapshot of such a policy, and
+    // proxies and workers went stale and denied everything.
     let policy =
-        Policy::from_documents(docs).map_err(|e| SessionError::Malformed(e.to_string()))?;
+        Policy::from_stored_documents(docs).map_err(|e| SessionError::Malformed(e.to_string()))?;
     let issued_at = OffsetDateTime::from_unix_timestamp(snapshot.issued_at_unix)
         .map_err(|e| SessionError::Malformed(e.to_string()))?;
     Ok(Snapshot {
@@ -1065,6 +1069,29 @@ mod tests {
     /// refused, not read as an empty one (which would allow nothing but also
     /// carry no locks), and the cache keeps deciding from what it held:
     /// a lock already received stays in force, on disk too.
+    #[tokio::test]
+    async fn a_policy_the_control_plane_loads_from_storage_verifies_too() {
+        let (ca, cp, _) = setup().await;
+        // A gitlab `environment` rule without `environment_protected`: applied
+        // before that was refused, so stored, and still loaded by the control
+        // plane (with a warning).
+        let docs = Policy::parse_yaml_documents([(
+            "b.yaml",
+            "kind: role\nversion: v1\nmetadata: { name: r }\nspec:\n  allow:\n    - resources: { kind: [ssh], labels: { \"*\": [\"*\"] } }\n      ssh: { logins: [ubuntu] }\n---\nkind: bot\nversion: v1\nmetadata: { name: b }\nspec:\n  roles: [r]\n  join:\n    method: gitlab\n    match: { project_path: acme/infra, environment: prod }\n",
+        )])
+        .expect("parses");
+        assert!(
+            Policy::from_documents(docs.clone()).is_err(),
+            "refused on apply"
+        );
+        let stored = Policy::from_stored_documents(docs).expect("loads from storage");
+        let now = OffsetDateTime::now_utc();
+        let signed = sign(&cp, 7, &stored, &Restrictions::default(), now).expect("sign");
+        let snapshot = verify_snapshot(&signed, ca.cert_der()).expect("proxies take it too");
+        assert_eq!(snapshot.version, 7);
+        assert!(snapshot.policy.role("r").is_some());
+    }
+
     #[tokio::test]
     async fn a_signed_snapshot_without_a_usable_policy_is_refused_and_changes_nothing() {
         let (ca, cp, _) = setup().await;
