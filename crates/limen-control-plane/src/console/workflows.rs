@@ -1057,7 +1057,14 @@ pub async fn discovered_review(
     if let Err(r) = auth.check_post(console, &headers, &f.csrf) {
         return r;
     }
-    let accept = f.decision == "accept";
+    // A missing or mangled value is refused, not read as a reject: rejecting
+    // an accepted resource takes it out of the policy.
+    let Some(accept) = decision(&f.decision, "accept", "reject") else {
+        return back_with_error(
+            "/console/discovered",
+            &tonic::Status::invalid_argument("unknown decision"),
+        );
+    };
     match crate::discovery::review(
         &state,
         &auth.username,

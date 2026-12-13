@@ -20,7 +20,8 @@ use tokio::sync::watch;
 const RING_BYTES: usize = 16 * 1024;
 /// The most output waiting to be shipped; past it the oldest is dropped.
 const PENDING_BYTES: usize = 256 * 1024;
-/// The largest piece sent in one call.
+/// The largest piece sent in one call, in input bytes and in text bytes.
+/// Kept under the control plane's 64 KiB per-call limit.
 const CHUNK_BYTES: usize = 32 * 1024;
 const FLUSH_EVERY: Duration = Duration::from_millis(300);
 const POLL_EVERY: Duration = Duration::from_secs(2);
@@ -131,22 +132,43 @@ impl Hub {
     }
 }
 
-/// The text of the longest valid UTF-8 prefix of `bytes`; the rest (a
-/// character cut in half) is returned to wait for its other half.
-fn split_utf8(bytes: &[u8]) -> (String, usize) {
-    match std::str::from_utf8(bytes) {
-        Ok(s) => (s.to_owned(), bytes.len()),
-        Err(e) => {
-            let valid = e.valid_up_to();
-            // An incomplete character at the very end waits; bytes that can
-            // never be valid are replaced and skipped.
-            if e.error_len().is_none() {
-                (String::from_utf8_lossy(&bytes[..valid]).into_owned(), valid)
-            } else {
-                (String::from_utf8_lossy(bytes).into_owned(), bytes.len())
+/// Text for the start of `bytes`, at most `max_text` bytes long, and how many
+/// of `bytes` it used. A character cut in half at the very end waits for its
+/// other half; bytes that can never be text become U+FFFD and are skipped.
+/// The cap is on the text, not the input: each bad byte grows to three, so 32
+/// KiB of binary output would otherwise be ~96 KiB of text, past what the
+/// control plane accepts in one call.
+fn split_utf8(bytes: &[u8], max_text: usize) -> (String, usize) {
+    let mut text = String::new();
+    let mut used = 0;
+    for chunk in bytes.utf8_chunks() {
+        let valid = chunk.valid();
+        let room = max_text - text.len();
+        if valid.len() > room {
+            let mut end = room;
+            while !valid.is_char_boundary(end) {
+                end -= 1;
             }
+            text.push_str(&valid[..end]);
+            used += end;
+            return (text, used);
         }
+        text.push_str(valid);
+        used += valid.len();
+        let invalid = chunk.invalid();
+        if invalid.is_empty() {
+            continue;
+        }
+        let at_end = used + invalid.len() == bytes.len();
+        let incomplete = std::str::from_utf8(invalid).is_err_and(|e| e.error_len().is_none());
+        if (at_end && incomplete) || max_text - text.len() < char::REPLACEMENT_CHARACTER.len_utf8()
+        {
+            break;
+        }
+        text.push(char::REPLACEMENT_CHARACTER);
+        used += invalid.len();
     }
+    (text, used)
 }
 
 /// Serve the taps: ask who is being watched, and ship their output.
@@ -218,7 +240,7 @@ pub async fn run(
                         break;
                     }
                     let take = s.pending.len().min(CHUNK_BYTES);
-                    let (text, used) = split_utf8(&s.pending[..take]);
+                    let (text, used) = split_utf8(&s.pending[..take], CHUNK_BYTES);
                     if used == 0 {
                         break;
                     }
@@ -275,14 +297,33 @@ mod tests {
     fn a_character_cut_in_half_waits_for_its_other_half() {
         let s = "héllo".as_bytes();
         // 'é' is two bytes: cutting after its first leaves it behind.
-        let (text, used) = split_utf8(&s[..2]);
+        let (text, used) = split_utf8(&s[..2], CHUNK_BYTES);
         assert_eq!((text.as_str(), used), ("h", 1));
-        let (text, used) = split_utf8(s);
+        let (text, used) = split_utf8(s, CHUNK_BYTES);
         assert_eq!((text.as_str(), used), ("héllo", s.len()));
         // Bytes that can never be text are replaced, not stuck on.
-        let (text, used) = split_utf8(&[b'a', 0xff, b'b']);
+        let (text, used) = split_utf8(&[b'a', 0xff, b'b'], CHUNK_BYTES);
         assert_eq!(used, 3);
-        assert!(text.starts_with('a') && text.ends_with('b'));
+        assert_eq!(text, "a\u{fffd}b");
+        // A bad byte before a cut character neither hides nor mangles it.
+        let (text, used) = split_utf8(&[0xff, b'h', 0xc3], CHUNK_BYTES);
+        assert_eq!((text.as_str(), used), ("\u{fffd}h", 2));
+    }
+
+    #[test]
+    fn binary_output_stays_within_the_control_planes_limit() {
+        // Every byte invalid: each becomes three bytes of text.
+        let bytes = vec![0xffu8; CHUNK_BYTES];
+        let (text, used) = split_utf8(&bytes, CHUNK_BYTES);
+        assert!(text.len() <= CHUNK_BYTES, "{}", text.len());
+        assert_eq!(used, CHUNK_BYTES / 3, "the rest waits for the next call");
+        assert!(text.len() <= 64 * 1024);
+        // The cap never splits a character either.
+        let (text, used) = split_utf8("ééé".as_bytes(), 5);
+        assert_eq!((text.as_str(), used), ("éé", 4));
+        // Plain text fills the cap exactly.
+        let (text, used) = split_utf8(&[b'x'; 10], 4);
+        assert_eq!((text.len(), used), (4, 4));
     }
 
     #[test]

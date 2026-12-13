@@ -53,13 +53,59 @@ fn query_flag(query: &str, name: &str) -> bool {
     query_value(query, name).is_some_and(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
 }
 
-/// The first value of the query parameter `name`, form-decoded.
+/// The first value of the query parameter `name`, as the API server reads it
+/// (see [`query_pairs`]).
 fn query_value(query: &str, name: &str) -> Option<String> {
-    query.split('&').find_map(|pair| {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        (percent_decode(&key.replace('+', " ")) == name)
-            .then(|| percent_decode(&value.replace('+', " ")))
-    })
+    query_pairs(query)
+        .into_iter()
+        .find_map(|(key, value)| (key == name).then_some(value))
+}
+
+/// The query string parsed as the API server parses it (`Request.URL.Query()`,
+/// which is Go's `url.ParseQuery` with its error dropped): pairs split on `&`,
+/// `+` is a space, and a pair that has a `;`, or a bad `%` escape in its key
+/// or value, is left out rather than kept as text. Keeping such a pair would
+/// let `?command=echo;&command=rm` be audited as a command the server never
+/// ran.
+#[must_use]
+pub fn query_pairs(query: &str) -> Vec<(String, String)> {
+    query
+        .split('&')
+        .filter(|pair| !pair.is_empty() && !pair.contains(';'))
+        .filter_map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            Some((form_unescape(key)?, form_unescape(value)?))
+        })
+        .collect()
+}
+
+/// Go's `url.QueryUnescape`: `+` is a space and `%` must start two hex
+/// digits; anything else is an error (`None`).
+fn form_unescape(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                let hex = s.get(i + 1..i + 3)?;
+                if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    Some(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// The name a list or watch is narrowed to by `fieldSelector`, as the API
@@ -222,6 +268,45 @@ mod tests {
     fn a_signed_escape_is_not_decoded() {
         assert_eq!(percent_decode("a%+fb"), "a%+fb");
         assert_eq!(percent_decode("a%2Fb"), "a/b");
+    }
+
+    /// Pairs Go's `url.ParseQuery` drops (a `;`, a bad escape) are dropped
+    /// here too, so the next pair is the one the API server acts on.
+    #[test]
+    fn query_pairs_the_api_server_drops_are_dropped() {
+        let pairs = |q: &str| query_pairs(q);
+        assert_eq!(
+            pairs("command=echo;&command=rm&a=b+c&%63md=x"),
+            [
+                ("command".to_owned(), "rm".to_owned()),
+                ("a".to_owned(), "b c".to_owned()),
+                ("cmd".to_owned(), "x".to_owned()),
+            ]
+        );
+        assert_eq!(
+            pairs("a=%zz&b=%4&c=100%&d=%+f&e=ok"),
+            [("e".to_owned(), "ok".to_owned())]
+        );
+        assert_eq!(
+            pairs("&&flag&=v"),
+            [
+                ("flag".to_owned(), String::new()),
+                (String::new(), "v".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dropped_pair_does_not_name_or_flag_the_request() {
+        let i = parse(
+            "GET",
+            "/api/v1/namespaces/dev/pods?fieldSelector=metadata.name%3Dx;&fieldSelector=metadata.name%3Dsecret",
+        );
+        assert_eq!((i.verb.as_str(), i.name.as_str()), ("list", "secret"));
+        let i = parse("GET", "/api/v1/pods?watch=%zz&watch=false");
+        assert_eq!(i.verb, "list");
+        let i = parse("GET", "/api/v1/pods?watch=1;&watch=0");
+        assert_eq!(i.verb, "list");
     }
 
     use super::*;
