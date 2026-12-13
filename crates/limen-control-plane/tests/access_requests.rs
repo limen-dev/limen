@@ -202,6 +202,38 @@ impl Rig {
 }
 
 #[tokio::test]
+async fn the_approval_queue_refuses_a_status_it_cannot_filter_by() {
+    let Some(r) = Rig::start().await else { return };
+    r.request(&r.dev, "web-prod", "INC-123 disk full")
+        .await
+        .expect("ask");
+    let queue = |status: &'static str| {
+        let mut access = r.access();
+        let lead = r.lead.clone();
+        async move {
+            access
+                .list_access_requests(forwarded(
+                    ListAccessRequestsRequest {
+                        scope: "approvable".into(),
+                        status: status.into(),
+                        limit: 0,
+                    },
+                    Some(&lead),
+                ))
+                .await
+        }
+    };
+    // The queue holds pending requests only. Another status used to be
+    // ignored, so `--status denied` listed this pending request.
+    let refused = queue("denied").await.expect_err("not pending");
+    assert_eq!(refused.code(), Code::InvalidArgument);
+    for status in ["", "pending"] {
+        let listed = queue(status).await.expect("queue").into_inner().requests;
+        assert_eq!(listed.len(), 1, "status {status:?}");
+    }
+}
+
+#[tokio::test]
 async fn ask_approve_use_and_expire() {
     let Some(r) = Rig::start().await else { return };
 

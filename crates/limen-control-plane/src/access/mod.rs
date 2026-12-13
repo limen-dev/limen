@@ -698,6 +698,14 @@ pub async fn list_requests(
             store::list_requests(&state.db, None, status, limit).await
         }
         "approvable" => {
+            // The queue holds pending requests only; any other status would
+            // be silently ignored and list pending ones under its name.
+            if status.is_some_and(|s| s != "pending") {
+                return Err(Status::invalid_argument(
+                    "the approvable scope lists pending requests only; \
+                     use scope all (or mine) to filter by another status",
+                ));
+            }
             let groups = store::user_groups(&state.db, who.username)
                 .await
                 .map_err(|e| internal("reading groups", e))?
