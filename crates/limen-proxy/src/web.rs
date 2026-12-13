@@ -1031,10 +1031,16 @@ fn sanitize_request_headers(
 /// A header value for text that comes from the identity provider. A header
 /// can't carry control characters (a NUL, a line break, DEL), but a username
 /// (an email or `preferred_username`) may hold them, and the claim isn't
-/// validated. A value that doesn't fit is sent percent-encoded (UTF-8) instead
-/// of panicking in the request path; one that fits is sent as it is.
+/// validated. A value that doesn't fit, or that holds a `%`, is sent
+/// percent-encoded (UTF-8) instead of panicking in the request path; one that
+/// fits is sent as it is. Encoding every `%` keeps this one-to-one: otherwise
+/// a user literally named `a%00b` would get the same `X-Limen-User` as one
+/// named `a`, NUL, `b`.
 fn header_text(text: &str) -> HeaderValue {
-    HeaderValue::from_str(text).unwrap_or_else(|_| {
+    let fits = (!text.contains('%'))
+        .then(|| HeaderValue::from_str(text).ok())
+        .flatten();
+    fits.unwrap_or_else(|| {
         use std::fmt::Write as _;
         let mut out = String::with_capacity(text.len() * 3);
         for b in text.bytes() {
@@ -2149,6 +2155,14 @@ mod tests {
         assert_eq!(header_text("100%\u{7f}"), "100%25%7F");
         assert_eq!(header_text("a\r\nx-evil: 1"), "a%0D%0Ax-evil:%201");
         assert_eq!(header_text(""), "");
+        // `%` is always encoded, so no two names share a header value.
+        assert_eq!(header_text("100%"), "100%25");
+        assert_eq!(header_text("a%00b"), "a%2500b");
+        assert_ne!(
+            header_text("a%00b"),
+            header_text("a\0b"),
+            "a literal escape is not the name it spells"
+        );
     }
 
     use super::*;
