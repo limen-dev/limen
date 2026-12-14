@@ -28,7 +28,10 @@ pub enum StreamKind {
     PortForwardSpdyOverWebSocket,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Debug` gives an output chunk's length, never its bytes: it is what a
+/// container printed, which can be a secret, and belongs in the recording
+/// only, not in logs.
+#[derive(Clone, PartialEq, Eq)]
 pub enum Event {
     /// Bytes a container wrote to stdout or stderr.
     Output(Vec<u8>),
@@ -38,6 +41,21 @@ pub enum Event {
     Exit(u32),
     /// A port-forward carries traffic for this container port.
     Port(u16),
+}
+
+impl std::fmt::Debug for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Output(bytes) => write!(f, "Output({} bytes)", bytes.len()),
+            Self::Resize { cols, rows } => f
+                .debug_struct("Resize")
+                .field("cols", cols)
+                .field("rows", rows)
+                .finish(),
+            Self::Exit(code) => f.debug_tuple("Exit").field(code).finish(),
+            Self::Port(port) => f.debug_tuple("Port").field(port).finish(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -336,6 +354,18 @@ mod tests {
         let mut payload = vec![channel];
         payload.extend(body);
         ws::encode(Sender::Server, 0x2, &payload)
+    }
+
+    #[test]
+    fn debug_never_prints_what_a_container_wrote() {
+        let token = b"eyJhbGciOiJSUzI1NiJ9.secret-service-account-token".to_vec();
+        let shown = format!("{:?}", [Event::Output(token.clone()), Event::Exit(0)]);
+        assert_eq!(shown, format!("[Output({} bytes), Exit(0)]", token.len()));
+        assert!(!shown.contains("secret"));
+        assert_eq!(
+            format!("{:?}", Event::Resize { cols: 80, rows: 24 }),
+            "Resize { cols: 80, rows: 24 }"
+        );
     }
 
     #[test]
