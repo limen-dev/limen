@@ -789,6 +789,40 @@ mod tests {
         );
     }
 
+    /// Certificates are issued only for ECDSA P-256 keys: the proxy, the
+    /// verifier and the envelope code all assume that key type. A
+    /// well-formed, correctly self-signed CSR for any other key is refused.
+    #[tokio::test]
+    async fn a_csr_for_a_key_other_than_p256_is_refused() {
+        let users = ca(CaPurpose::UserX509).await;
+        let internal = ca(CaPurpose::Internal).await;
+        for (name, alg) in [
+            ("P-384", &rcgen::PKCS_ECDSA_P384_SHA384),
+            ("Ed25519", &rcgen::PKCS_ED25519),
+        ] {
+            let key = KeyPair::generate_for(alg).expect("key");
+            let der = CertificateParams::default()
+                .serialize_request(&key)
+                .expect("csr")
+                .der()
+                .to_vec();
+
+            let mut req = user("alice", Duration::from_secs(60));
+            req.csr_der.clone_from(&der);
+            match users.issue_user(req).await {
+                Err(CaError::InvalidCsr(why)) => assert!(why.contains("P-256"), "{name}: {why}"),
+                other => panic!("{name}: user CSR should be refused, got {other:?}"),
+            }
+
+            let mut req = component("p1", &[]);
+            req.csr_der = der;
+            match internal.issue_component(req).await {
+                Err(CaError::InvalidCsr(why)) => assert!(why.contains("P-256"), "{name}: {why}"),
+                other => panic!("{name}: component CSR should be refused, got {other:?}"),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn an_existing_ca_cert_must_match_its_key() {
         let a = ca(CaPurpose::UserX509).await;
