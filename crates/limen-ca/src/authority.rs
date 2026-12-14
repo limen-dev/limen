@@ -823,6 +823,36 @@ mod tests {
         }
     }
 
+    /// Role names and component ids are written into the certificate and
+    /// become the identity the proxy authorizes. Each is bounded like a user
+    /// name: never empty, no control characters, at most `MAX_NAME_LEN`.
+    #[tokio::test]
+    async fn role_names_and_component_ids_are_bounded() {
+        let users = ca(CaPurpose::UserX509).await;
+        let internal = ca(CaPurpose::Internal).await;
+        let long = "a".repeat(MAX_NAME_LEN + 1);
+        let at_limit = "a".repeat(MAX_NAME_LEN);
+        for bad in ["", "de\nv", "de\u{0}v", "de\u{7f}v", long.as_str()] {
+            let mut req = user("alice", Duration::from_secs(60));
+            req.roles = vec!["dev".into(), bad.to_owned()];
+            assert!(is_invalid(&users.issue_user(req).await), "role {bad:?}");
+            assert!(
+                is_invalid(&internal.issue_component(component(bad, &[])).await),
+                "component id {bad:?}"
+            );
+        }
+        let mut req = user("alice", Duration::from_secs(60));
+        req.roles = vec![at_limit.clone()];
+        assert!(users.issue_user(req).await.is_ok(), "role at the limit");
+        assert!(
+            internal
+                .issue_component(component(&at_limit, &[]))
+                .await
+                .is_ok(),
+            "component id at the limit"
+        );
+    }
+
     #[tokio::test]
     async fn an_existing_ca_cert_must_match_its_key() {
         let a = ca(CaPurpose::UserX509).await;
