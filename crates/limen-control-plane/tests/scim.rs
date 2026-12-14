@@ -655,6 +655,67 @@ async fn removal_from_the_only_pushed_group_ends_an_adopted_login() {
     assert!(ended, "the login that relied on the group ended");
 }
 
+/// A rename takes the old name away from everyone in the group. Their token
+/// still carries the old name, so the login that relied on it must end at
+/// once, not at the next IdP check.
+#[tokio::test]
+async fn renaming_a_group_ends_the_logins_that_relied_on_its_old_name() {
+    // No periodic check during the test: it would end the login on its own.
+    let Some(h) = start_checking_every(true, "1h").await else {
+        return;
+    };
+    h.set_policy(&[("m.yaml", MAPPING)]);
+    let (_, proxy) = h.enroll_proxy().await;
+    let who = "renamed@example.com";
+    let refresh = h.idp.issue_refresh_token(who, &["limen-engineering"]);
+    let (resp, cert) = h
+        .login_with_refresh(who, &["limen-engineering"], &refresh)
+        .await
+        .expect("login");
+    assert_eq!(resp.roles, ["dev"]);
+    let alive = || async {
+        ResourcesClient::new(h.channel(Some(proxy.clone())))
+            .list_resources(common::forwarded(
+                ListResourcesRequest::default(),
+                Some(&cert),
+            ))
+            .await
+            .is_ok()
+    };
+    assert!(alive().await);
+
+    let id = create_user(&h, who).await;
+    let (status, group) = scim(
+        &h,
+        "POST",
+        "/scim/v2/Groups",
+        Some(json!({ "displayName": "limen-engineering", "members": [{ "value": id }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{group}");
+    assert!(alive().await, "being added to a group ends nothing");
+
+    let gid = group["id"].as_str().expect("id");
+    let (status, renamed) = scim(
+        &h,
+        "PUT",
+        &format!("/scim/v2/Groups/{gid}"),
+        Some(json!({ "displayName": "limen-platform", "members": [{ "value": id }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+    assert_eq!(renamed["displayName"], "limen-platform");
+    let mut ended = false;
+    for _ in 0..40 {
+        if !alive().await {
+            ended = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(ended, "the login that relied on the old name ended");
+}
+
 #[tokio::test]
 async fn a_member_that_is_not_a_user_is_refused() {
     let Some(h) = start(true).await else { return };
