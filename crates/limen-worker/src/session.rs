@@ -386,6 +386,7 @@ async fn admit(worker: &Worker, signed: &Signed) -> Result<Admitted, Status> {
     if grant.worker_id != creds.id {
         return Err(Status::permission_denied("grant is for another worker"));
     }
+    check_session_id(&grant.session_id)?;
     if !worker
         .nonces
         .check_and_insert(&grant.nonce, grant.establish_by_unix)
@@ -1116,4 +1117,42 @@ async fn admit_ssh(
         host_key,
         host_cert,
     })
+}
+
+/// A grant's session id names the recording file (`<id>.cast`) and is parsed
+/// back as a UUID for audit events, so it must be one, in the form the proxy
+/// writes. Anything else (`../x`, an absolute path) is refused before it
+/// reaches a path or drops out of the audit trail.
+fn check_session_id(id: &str) -> Result<(), Status> {
+    match uuid::Uuid::parse_str(id) {
+        Ok(u) if u.hyphenated().to_string() == id => Ok(()),
+        _ => Err(Status::invalid_argument(
+            "the grant's session id is not a UUID",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_canonical_uuid_is_a_session_id() {
+        let id = uuid::Uuid::now_v7();
+        assert!(check_session_id(&id.to_string()).is_ok());
+        for bad in [
+            String::new(),
+            "s1".to_owned(),
+            "../../../../tmp/x".to_owned(),
+            "/var/lib/limen/x".to_owned(),
+            id.to_string().to_uppercase(),
+            id.simple().to_string(),
+            id.braced().to_string(),
+            id.urn().to_string(),
+            format!("{id}/../x"),
+        ] {
+            let err = check_session_id(&bad).expect_err(&bad);
+            assert_eq!(err.code(), tonic::Code::InvalidArgument, "{bad}");
+        }
+    }
 }
