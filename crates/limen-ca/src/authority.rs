@@ -760,6 +760,35 @@ mod tests {
         }
     }
 
+    /// The self-test's name (ADR-0053) is reserved. The verifier refuses it
+    /// too, but the user CA must never sign one in the first place, in any
+    /// letter case (the database compares user names with `lower()`).
+    #[tokio::test]
+    async fn the_selftest_prefix_is_never_given_a_user_certificate() {
+        let users = ca(CaPurpose::UserX509).await;
+        for name in [
+            "selftest:probe",
+            "SelfTest:probe",
+            "SELFTEST:x",
+            "selftest:",
+        ] {
+            let result = users.issue_user(user(name, Duration::from_secs(60))).await;
+            match result {
+                Err(CaError::InvalidRequest(why)) => {
+                    assert!(why.contains("selftest"), "{name:?}: {why}");
+                }
+                other => panic!("{name:?}: expected a refusal, got {other:?}"),
+            }
+        }
+        // A name that merely contains the word is an ordinary user.
+        assert!(
+            users
+                .issue_user(user("selftester", Duration::from_secs(60)))
+                .await
+                .is_ok()
+        );
+    }
+
     #[tokio::test]
     async fn an_existing_ca_cert_must_match_its_key() {
         let a = ca(CaPurpose::UserX509).await;
