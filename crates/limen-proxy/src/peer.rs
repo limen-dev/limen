@@ -215,16 +215,7 @@ pub(crate) async fn find(
     let tunnels = registry(proxy).await?;
     let candidates: Vec<&PeerTunnel> = tunnels
         .iter()
-        .filter(|t| {
-            !t.peer_address.is_empty()
-                && !exclude.contains(&t.worker_id)
-                && accept(
-                    &t.worker_labels
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect(),
-                )
-        })
+        .filter(|t| eligible(t, &accept, exclude, |id| is_revoked(proxy, id)))
         .collect();
     if candidates.is_empty() {
         return Ok(Err(NoWorker::None));
@@ -249,6 +240,27 @@ pub(crate) async fn find(
         proxy_id: pick.proxy_id.clone(),
         channel,
     }))
+}
+
+/// Whether a worker held by a peer may take this session. The registry list
+/// is cached for [`REGISTRY_CACHE`], so a worker revoked since then is still
+/// in it: the snapshot's revocations are checked here, before a grant is
+/// signed for it, not only by `must_end` once the session is open.
+fn eligible(
+    t: &PeerTunnel,
+    accept: impl Fn(&std::collections::BTreeMap<String, String>) -> bool,
+    exclude: &[String],
+    revoked: impl Fn(&str) -> bool,
+) -> bool {
+    !t.peer_address.is_empty()
+        && !exclude.contains(&t.worker_id)
+        && !revoked(&t.worker_id)
+        && accept(
+            &t.worker_labels
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        )
 }
 
 fn peer_load(t: &PeerTunnel) -> Load {
@@ -510,6 +522,35 @@ mod tests {
             check(&CertificateDer::from(vec![0x30, 0x03, 0x02, 0x01, 0x01])).is_err(),
             "garbage is refused"
         );
+    }
+
+    #[test]
+    fn a_revoked_worker_held_by_a_peer_is_never_chosen() {
+        let tunnel = |id: &str| PeerTunnel {
+            worker_id: id.into(),
+            proxy_id: "p1".into(),
+            peer_address: "10.0.0.1:3443".into(),
+            ..PeerTunnel::default()
+        };
+        let any = |_: &std::collections::BTreeMap<String, String>| true;
+        let none_revoked = |_: &str| false;
+        let w2_revoked = |id: &str| id == "w2";
+        assert!(eligible(&tunnel("w1"), any, &[], none_revoked));
+        assert!(eligible(&tunnel("w2"), any, &[], none_revoked));
+        assert!(eligible(&tunnel("w1"), any, &[], w2_revoked));
+        assert!(!eligible(&tunnel("w2"), any, &[], w2_revoked));
+        assert!(!eligible(&tunnel("w1"), any, &["w1".into()], none_revoked));
+        assert!(!eligible(
+            &tunnel("w1"),
+            |_: &std::collections::BTreeMap<String, String>| false,
+            &[],
+            none_revoked
+        ));
+        let unreachable = PeerTunnel {
+            peer_address: String::new(),
+            ..tunnel("w1")
+        };
+        assert!(!eligible(&unreachable, any, &[], none_revoked));
     }
 
     #[tokio::test]
