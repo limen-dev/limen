@@ -1,6 +1,28 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# A plain `cargo build` (the release workflow, the Dockerfile) builds these.
+# limen-e2e is left out: it turns on the `test-hooks` features of
+# limen-proxy and limen-tunnel, and Cargo would build the shipped binaries
+# with them (a proxy report interval of up to an hour, for one). `--workspace`
+# still selects every crate.
+default-members = [
+    "crates/limen-audit",
+    "crates/limen-ca",
+    "crates/limen-cli",
+    "crates/limen-component",
+    "crates/limen-control-plane",
+    "crates/limen-core",
+    "crates/limen-kube",
+    "crates/limen-policy",
+    "crates/limen-proto",
+    "crates/limen-proxy",
+    "crates/limen-session",
+    "crates/limen-testkit",
+    "crates/limen-tunnel",
+    "crates/limen-verify",
+    "crates/limen-worker",
+]
 
 [workspace.package]
 version = "0.1.0-rc.2"

@@ -328,6 +328,54 @@ fn requestable_resources_hint_names_and_kinds_only() {
     assert!(!names.contains(&"web-staging"));
 }
 
+/// A role that is granted joins the ones already held, and their deny rules
+/// still apply: a resource one of them denies is not offered.
+#[test]
+fn requestable_resources_respect_deny_rules_in_held_roles() {
+    let policy = with(
+        r"
+kind: role
+version: v1
+metadata: { name: no-prod-ssh }
+spec:
+  allow:
+    - resources: { kind: [ssh], labels: { env: [staging] } }
+      ssh: { logins: [ubuntu] }
+  deny:
+    - resources: { kind: [ssh], labels: { env: [prod] } }
+      ssh: { logins: [ubuntu] }
+---
+kind: role
+version: v1
+metadata: { name: prod-ssh }
+spec:
+  allow:
+    - resources: { kind: [ssh], labels: { env: [prod] } }
+      ssh: { logins: [ubuntu] }
+  request: { who: [developers], approvers: [sre-leads] }
+",
+    );
+    let held = strings(&["no-prod-ssh"]);
+    let eligible = strings(&["prod-ssh"]);
+    let req = AccessRequest {
+        roles: &held,
+        resource: "web-prod",
+        principal: Principal::SshLogin("ubuntu".into()),
+    };
+    assert!(matches!(
+        policy.evaluate_eligible(&req, &eligible),
+        Decision::Deny { .. }
+    ));
+    assert_eq!(policy.requestable_resources(&held, &eligible), []);
+    // Without the deny, the same role is offered.
+    let hints = policy.requestable_resources(&strings(&["dev"]), &eligible);
+    assert_eq!(hints.len(), 1);
+    assert_eq!(
+        (hints[0].name.as_str(), hints[0].roles.as_slice()),
+        ("web-prod", &strings(&["prod-ssh"])[..])
+    );
+}
+
 #[test]
 fn warnings_flag_overlap_and_tag_steering() {
     let policy = with(
