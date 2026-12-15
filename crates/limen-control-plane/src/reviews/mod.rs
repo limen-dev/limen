@@ -585,7 +585,8 @@ pub async fn decide(
             "INSERT INTO access_denies (id, username, role, reason, created_by, review_item_id, expires_at)
              VALUES ($1, $2, $3, $4, $5, $6, now() + make_interval(days => $7))
              ON CONFLICT (username, role) WHERE lifted_at IS NULL DO UPDATE
-               SET expires_at = excluded.expires_at, reason = excluded.reason,
+               SET expires_at = GREATEST(access_denies.expires_at, excluded.expires_at),
+                   reason = excluded.reason,
                    review_item_id = excluded.review_item_id",
         )
         .bind(Uuid::now_v7())
