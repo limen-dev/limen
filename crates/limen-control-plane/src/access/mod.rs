@@ -754,8 +754,10 @@ pub async fn list_requests(
     Ok(out)
 }
 
-/// One request, as the caller may see it: their own, one they may decide, or
-/// anyone's for an admin or auditor. Anything else reads as missing.
+/// One request, as the caller may see it: their own, one they may decide or
+/// have decided, or anyone's for an admin or auditor. Anything else reads as
+/// missing. Someone who approved or denied it keeps seeing it: the console
+/// sends them back to it to show what their decision did.
 pub async fn get_request(
     state: &AppState,
     who: &Who<'_>,
@@ -766,11 +768,18 @@ pub async fn get_request(
         .await
         .map_err(|e| internal("reading request", e))?
         .ok_or_else(|| Status::not_found("no such request"))?;
-    let info = info(state, &row, who).await?;
+    let approvals = store::approvals_of(&state.db, &[row.id])
+        .await
+        .map_err(|e| internal("reading approvals", e))?;
+    let decided = approvals
+        .iter()
+        .any(|a| limen_core::identity::same_username(&a.approver, who.username));
+    let info = build_info(state, &row, who, &approvals).await?;
     if row.requester.eq_ignore_ascii_case(who.username)
         || who.is_admin
         || who.is_auditor
         || info.can_decide
+        || decided
     {
         Ok(info)
     } else {

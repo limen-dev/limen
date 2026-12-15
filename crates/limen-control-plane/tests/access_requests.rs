@@ -466,6 +466,52 @@ async fn a_role_that_needs_two_approvers_gets_two_different_ones() {
     );
 }
 
+/// Someone who approved or denied a request can still open it: the console
+/// sends them back to it to show what their decision did. A person with no
+/// part in it still can't.
+#[tokio::test]
+async fn an_approver_still_sees_a_request_they_decided() {
+    fn as_user(username: &str) -> access::Who<'_> {
+        access::Who {
+            username,
+            is_admin: false,
+            is_auditor: false,
+            via: "console",
+        }
+    }
+    let Some(r) = Rig::start().await else { return };
+    let asked = r
+        .request(&r.dev, "orders-prod", "")
+        .await
+        .expect("no reason needed");
+    access::get_request(&r.h.state, &as_user(ONCALL), &asked.id)
+        .await
+        .expect("an approver sees what they may decide");
+    r.decide(&r.lead, &asked.id, true).await.expect("first");
+    let shouted = ONCALL.to_uppercase();
+    let seen = access::get_request(&r.h.state, &as_user(&shouted), &asked.id)
+        .await
+        .expect("an approver sees what they approved, under any case");
+    assert!(!seen.can_decide && seen.status == "pending");
+    let stranger = access::get_request(&r.h.state, &as_user(CONTRACTOR), &asked.id)
+        .await
+        .expect_err("not theirs");
+    assert_eq!(stranger.code(), Code::NotFound);
+
+    // A second approver denies it: both of them still see how it ended.
+    let (_, lead2) =
+        r.h.login("lead2@example.com", &["sre-leads"])
+            .await
+            .expect("second lead");
+    r.decide(&lead2, &asked.id, false).await.expect("deny");
+    for who in [ONCALL, "lead2@example.com"] {
+        let seen = access::get_request(&r.h.state, &as_user(who), &asked.id)
+            .await
+            .expect("an approver sees what they decided");
+        assert_eq!(seen.status, "denied", "{who}");
+    }
+}
+
 /// An earlier approval stops counting once its approver is locked or is no
 /// longer an approver: the grant needs approvals that still stand.
 #[tokio::test]
