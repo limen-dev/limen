@@ -66,10 +66,21 @@ pub fn is_reserved(username: &str) -> bool {
 /// `lower()` (locks, approvals), which folds more than ASCII, so this folds
 /// Unicode case too. Use it where a match takes access away (a lock, a deny,
 /// separation of duties): there, matching too little fails open.
+///
+/// `lower()` maps one character at a time, but `str::to_lowercase` looks at
+/// context: a word-final `Σ` becomes `ς`, so `ΣΑΣ` and `σασ` differ there
+/// while the database calls them one name. Both folds are tried, and either
+/// one matching is a match, because matching more fails closed.
 #[must_use]
 pub fn same_username(a: &str, b: &str) -> bool {
-    a.eq_ignore_ascii_case(b)
-        || (!(a.is_ascii() && b.is_ascii()) && a.to_lowercase() == b.to_lowercase())
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    if a.is_ascii() && b.is_ascii() {
+        return false;
+    }
+    let per_char = |s: &str| s.chars().flat_map(char::to_lowercase).collect::<String>();
+    a.to_lowercase() == b.to_lowercase() || per_char(a) == per_char(b)
 }
 
 /// `user` or `bot`: the `actor_type` audit events carry, so people and
@@ -247,6 +258,15 @@ mod tests {
         assert!(super::same_username("ΣΩ@x.gr", "σω@x.gr"));
         assert!(!super::same_username("jörg@x.de", "jorg@x.de"));
         assert!(!super::same_username("alice@x.com", "alice@x.co"));
+    }
+
+    #[test]
+    fn same_username_matches_the_database_on_a_final_sigma() {
+        // Postgres: lower('ΣΑΣ') = 'σασ'. Rust's context-aware fold gives 'σας'.
+        assert!(super::same_username("ΣΑΣ@x.gr", "σασ@x.gr"));
+        assert!(super::same_username("σασ@x.gr", "ΣΑΣ@x.gr"));
+        assert!(super::same_username("ΣΑΣ@x.gr", "σας@x.gr"));
+        assert!(!super::same_username("σασ@x.gr", "σαλ@x.gr"));
     }
 
     use super::*;
