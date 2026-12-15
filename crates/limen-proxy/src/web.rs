@@ -1438,6 +1438,20 @@ impl PreAuthDenials {
         }
         PreAuth::Skip
     }
+
+    /// Put back a count that [`Self::check`] handed out but that could not be
+    /// written, so the next summary for `source` still reports it.
+    fn restore(&self, source: IpAddr, suppressed: u64) {
+        let source = crate::source::source_key(source);
+        let mut counts = self
+            .suppressed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if counts.len() < MAX_TRACKED_SOURCES || counts.contains_key(&source) {
+            let count = counts.entry(source).or_insert(0);
+            *count = count.saturating_add(suppressed);
+        }
+    }
 }
 
 static PREAUTH_DENIALS: std::sync::LazyLock<PreAuthDenials> = std::sync::LazyLock::new(|| {
@@ -1471,6 +1485,7 @@ async fn preauth_allowed(proxy: &Proxy, source: IpAddr) -> Result<bool, Box<Prox
             .map(|_| true)
             .map_err(|e| {
                 tracing::error!(error = %e, "failed to audit suppressed web denials");
+                PREAUTH_DENIALS.restore(source, suppressed);
                 Box::new(plain(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "audit is unavailable",
@@ -2116,6 +2131,30 @@ mod tests {
         assert_eq!(limiter.check(b), PreAuth::Audit { suppressed: 0 });
         std::thread::sleep(std::time::Duration::from_millis(150));
         assert_eq!(limiter.check(a), PreAuth::Audit { suppressed: 2 });
+    }
+
+    /// A summary that could not be written is put back, so the count of
+    /// skipped denials isn't lost when the audit sink is briefly down.
+    #[test]
+    fn an_unwritten_preauth_summary_is_counted_again() {
+        use super::{PreAuth, PreAuthDenials};
+        use std::net::IpAddr;
+        use std::num::NonZeroU32;
+        let quota = governor::Quota::with_period(std::time::Duration::from_millis(100))
+            .expect("period")
+            .allow_burst(NonZeroU32::new(1).expect("burst"));
+        let limiter = PreAuthDenials::new(quota);
+        let a: IpAddr = "192.0.2.1".parse().expect("ip");
+        assert_eq!(limiter.check(a), PreAuth::Audit { suppressed: 0 });
+        assert_eq!(limiter.check(a), PreAuth::Skip);
+        assert_eq!(limiter.check(a), PreAuth::Skip);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert_eq!(limiter.check(a), PreAuth::Audit { suppressed: 2 });
+        // Writing that summary failed: the two skipped denials are put back.
+        limiter.restore(a, 2);
+        assert_eq!(limiter.check(a), PreAuth::Skip);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert_eq!(limiter.check(a), PreAuth::Audit { suppressed: 3 });
     }
 
     #[test]
