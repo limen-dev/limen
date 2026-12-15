@@ -115,6 +115,12 @@ pub fn shown_digest<'a>(
     digest(&json!([name, kind, labels, target]))
 }
 
+/// What `announced` holds once an admin rejects the change it was announced
+/// for, so the same change is not raised again on the next scan.
+fn rejected(digest: &str) -> String {
+    format!("rejected:{digest}")
+}
+
 fn digest(v: &Value) -> String {
     use std::fmt::Write as _;
     Sha256::digest(v.to_string().as_bytes())
@@ -491,6 +497,13 @@ async fn upsert(
                     ("accepted", false, None, None)
                 } else if auto_acceptable(doc, accepted, &proposal) {
                     ("accepted", false, None, Some(accepted_view(&proposal)))
+                } else if row.announced.as_deref()
+                    == Some(rejected(&digest(&proposal_json)).as_str())
+                {
+                    // An admin refused this very change: it stays refused,
+                    // as a rejected new resource does. A different change
+                    // has another digest and is raised again.
+                    ("accepted", false, row.announced.clone(), None)
                 } else {
                     let d = digest(&proposal_json);
                     if row.announced.as_deref() != Some(d.as_str()) {
@@ -724,6 +737,8 @@ pub async fn review(
         sqlx::query(
             "UPDATE discovered_resources SET
                state = CASE WHEN change_pending AND accepted IS NOT NULL THEN state ELSE 'rejected' END,
+               announced = CASE WHEN change_pending AND accepted IS NOT NULL AND announced IS NOT NULL
+                                THEN 'rejected:' || announced ELSE announced END,
                change_pending = false,
                reviewed_by = $2, reviewed_at = now(), review_note = $3 WHERE key = $1",
         )
