@@ -760,6 +760,99 @@ mod tests {
         }
     }
 
+    /// The self-test's name (ADR-0053) is reserved. The verifier refuses it
+    /// too, but the user CA must never sign one in the first place, in any
+    /// letter case (the database compares user names with `lower()`).
+    #[tokio::test]
+    async fn the_selftest_prefix_is_never_given_a_user_certificate() {
+        let users = ca(CaPurpose::UserX509).await;
+        for name in [
+            "selftest:probe",
+            "SelfTest:probe",
+            "SELFTEST:x",
+            "selftest:",
+        ] {
+            let result = users.issue_user(user(name, Duration::from_secs(60))).await;
+            match result {
+                Err(CaError::InvalidRequest(why)) => {
+                    assert!(why.contains("selftest"), "{name:?}: {why}");
+                }
+                other => panic!("{name:?}: expected a refusal, got {other:?}"),
+            }
+        }
+        // A name that merely contains the word is an ordinary user.
+        assert!(
+            users
+                .issue_user(user("selftester", Duration::from_secs(60)))
+                .await
+                .is_ok()
+        );
+    }
+
+    /// Certificates are issued only for ECDSA P-256 keys: the proxy, the
+    /// verifier and the envelope code all assume that key type. A
+    /// well-formed, correctly self-signed CSR for any other key is refused.
+    #[tokio::test]
+    async fn a_csr_for_a_key_other_than_p256_is_refused() {
+        let users = ca(CaPurpose::UserX509).await;
+        let internal = ca(CaPurpose::Internal).await;
+        for (name, alg) in [
+            ("P-384", &rcgen::PKCS_ECDSA_P384_SHA384),
+            ("Ed25519", &rcgen::PKCS_ED25519),
+        ] {
+            let key = KeyPair::generate_for(alg).expect("key");
+            let der = CertificateParams::default()
+                .serialize_request(&key)
+                .expect("csr")
+                .der()
+                .to_vec();
+
+            let mut req = user("alice", Duration::from_secs(60));
+            req.csr_der.clone_from(&der);
+            match users.issue_user(req).await {
+                Err(CaError::InvalidCsr(why)) => assert!(why.contains("P-256"), "{name}: {why}"),
+                other => panic!("{name}: user CSR should be refused, got {other:?}"),
+            }
+
+            let mut req = component("p1", &[]);
+            req.csr_der = der;
+            match internal.issue_component(req).await {
+                Err(CaError::InvalidCsr(why)) => assert!(why.contains("P-256"), "{name}: {why}"),
+                other => panic!("{name}: component CSR should be refused, got {other:?}"),
+            }
+        }
+    }
+
+    /// Role names and component ids are written into the certificate and
+    /// become the identity the proxy authorizes. Each is bounded like a user
+    /// name: never empty, no control characters, at most `MAX_NAME_LEN`.
+    #[tokio::test]
+    async fn role_names_and_component_ids_are_bounded() {
+        let users = ca(CaPurpose::UserX509).await;
+        let internal = ca(CaPurpose::Internal).await;
+        let long = "a".repeat(MAX_NAME_LEN + 1);
+        let at_limit = "a".repeat(MAX_NAME_LEN);
+        for bad in ["", "de\nv", "de\u{0}v", "de\u{7f}v", long.as_str()] {
+            let mut req = user("alice", Duration::from_secs(60));
+            req.roles = vec!["dev".into(), bad.to_owned()];
+            assert!(is_invalid(&users.issue_user(req).await), "role {bad:?}");
+            assert!(
+                is_invalid(&internal.issue_component(component(bad, &[])).await),
+                "component id {bad:?}"
+            );
+        }
+        let mut req = user("alice", Duration::from_secs(60));
+        req.roles = vec![at_limit.clone()];
+        assert!(users.issue_user(req).await.is_ok(), "role at the limit");
+        assert!(
+            internal
+                .issue_component(component(&at_limit, &[]))
+                .await
+                .is_ok(),
+            "component id at the limit"
+        );
+    }
+
     #[tokio::test]
     async fn an_existing_ca_cert_must_match_its_key() {
         let a = ca(CaPurpose::UserX509).await;

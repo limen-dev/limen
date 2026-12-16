@@ -337,6 +337,50 @@ async fn a_changed_label_waits_and_the_old_ones_stay_in_force() {
 }
 
 #[tokio::test]
+async fn a_rejected_change_stays_rejected_until_it_changes_again() {
+    let Some(r) = rig().await else { return };
+    let report = |env: &'static str| {
+        r.report(
+            vec![item(
+                "i-0aaa",
+                &[("Name", "Web 1"), ("env", env), ("team", "a")],
+                true,
+            )],
+            true,
+        )
+    };
+    let relabels = || async {
+        r.h.audit_events()
+            .await
+            .into_iter()
+            .filter(|e| e.kind == EventKind::ResourceRelabel)
+            .count()
+    };
+    report("prod").await.expect("report");
+    let key = r.list("").await[0].key.clone();
+    r.review(&key, true).await.expect("accept");
+
+    report("staging").await.expect("retag");
+    assert!(r.list("").await[0].change_pending);
+    let info = r.review(&key, false).await.expect("reject the change");
+    assert_eq!(info.state, "accepted", "the accepted version stays");
+    assert!(!info.change_pending);
+
+    // The next scan sees the same tags: the refused change is not back.
+    report("staging").await.expect("again");
+    let info = &r.list("").await[0];
+    assert_eq!(info.state, "accepted");
+    assert!(!info.change_pending, "a rejected change stays rejected");
+    assert_eq!(relabels().await, 1);
+    assert_eq!(r.visible_to_sre().await, ["web-1"], "still env=prod");
+
+    // A different change is raised and announced again.
+    report("dev").await.expect("another retag");
+    assert!(r.list("").await[0].change_pending);
+    assert_eq!(relabels().await, 2);
+}
+
+#[tokio::test]
 async fn only_keys_the_document_auto_accepts_change_without_an_admin() {
     let Some(r) = rig().await else { return };
     r.report(

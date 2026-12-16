@@ -592,4 +592,153 @@ mod tests {
         assert_eq!(h["upgrade"], "websocket");
         assert!(!h.contains_key("keep-alive"));
     }
+
+    /// `exec`, `attach` and `port-forward` take the upgrade branch. Keeping
+    /// `Connection` there must not keep anything else: an impersonation or
+    /// forwarding header on an upgrade would let the client pick who the API
+    /// server thinks it is, or where it came from.
+    #[test]
+    fn an_upgrade_still_loses_identity_and_hop_by_hop_headers() {
+        let mut h = HeaderMap::new();
+        for name in [
+            "authorization",
+            "impersonate-user",
+            "impersonate-group",
+            "impersonate-uid",
+            "x-limen-user",
+            "x-remote-group",
+            "x-forwarded-for",
+            "forwarded",
+            "via",
+            "x-real-ip",
+            "keep-alive",
+            "proxy-connection",
+            "transfer-encoding",
+            "te",
+            "trailer",
+        ] {
+            h.insert(
+                HeaderName::from_bytes(name.as_bytes()).expect("name"),
+                "x".parse().expect("v"),
+            );
+        }
+        h.insert("upgrade", "SPDY/3.1".parse().expect("v"));
+        h.insert("connection", "Upgrade, Keep-Alive".parse().expect("v"));
+        h.insert("x-stream-protocol-version", "v5".parse().expect("v"));
+        sanitize(&mut h, true);
+        let mut left: Vec<&str> = h.keys().map(HeaderName::as_str).collect();
+        left.sort_unstable();
+        assert_eq!(
+            left,
+            ["connection", "upgrade", "x-stream-protocol-version"],
+            "{h:?}"
+        );
+        assert_eq!(h["connection"], "Upgrade", "rewritten, not passed through");
+    }
+
+    /// Without an upgrade, `Connection` itself is hop-by-hop and goes too, as
+    /// do the framing headers a client could use to desync the worker hop.
+    #[test]
+    fn a_plain_request_loses_every_hop_by_hop_header() {
+        let mut h = HeaderMap::new();
+        for name in HOP_BY_HOP {
+            h.insert(HeaderName::from_static(name), "chunked".parse().expect("v"));
+        }
+        h.insert("accept", "application/json".parse().expect("v"));
+        sanitize(&mut h, false);
+        assert_eq!(h.len(), 1, "{h:?}");
+        assert!(h.contains_key("accept"));
+    }
+
+    /// A body whose inner stream never ends, like a `watch` the API server
+    /// holds open.
+    struct Endless;
+
+    impl http_body::Body for Endless {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    /// A `watch` or `logs -f` that outlives a lock, a kill or its grant must
+    /// end as an error, so kubectl reports it, and not as a clean end of the
+    /// stream that reads like the server closed the watch. Once it has fired
+    /// it stays ended.
+    #[tokio::test]
+    async fn a_revoked_response_body_fails_instead_of_ending_cleanly() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<&'static str>();
+        let mut body = Hold {
+            inner: Endless,
+            revoked: Some(Box::pin(async move { rx.await.unwrap_or("dropped") })),
+            _slot: None,
+        };
+        assert!(!http_body::Body::is_end_stream(&body));
+        // Not revoked: the inner body is polled and still pending.
+        let waiting = tokio::time::timeout(Duration::from_millis(50), body.frame()).await;
+        assert!(waiting.is_err(), "no frame while the session may continue");
+
+        tx.send("user locked").expect("send");
+        let ended = tokio::time::timeout(Duration::from_secs(2), body.frame())
+            .await
+            .expect("the revocation ends the body");
+        let err = ended
+            .expect("a frame, not a clean end")
+            .expect_err("an error, not data");
+        assert_eq!(err.to_string(), "session ended: user locked");
+        assert!(http_body::Body::is_end_stream(&body));
+        assert!(body.frame().await.is_none(), "nothing more after the error");
+    }
+
+    /// Hop-by-hop headers from the worker's response stop at the proxy:
+    /// `Transfer-Encoding` or `Connection` passed on would describe the
+    /// worker hop's framing, not the one hyper writes to the client.
+    #[tokio::test]
+    async fn a_worker_response_loses_its_hop_by_hop_headers() {
+        let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            let service = hyper::service::service_fn(|_req: Request<Incoming>| async {
+                let mut response =
+                    Response::new(http_body_util::Full::new(Bytes::from_static(b"{}")));
+                let h = response.headers_mut();
+                for name in ["keep-alive", "proxy-connection", "te", "trailer"] {
+                    h.insert(HeaderName::from_static(name), "x".parse().expect("v"));
+                }
+                h.insert("connection", "keep-alive".parse().expect("v"));
+                h.insert("content-type", "application/json".parse().expect("v"));
+                h.insert("audit-id", "abc".parse().expect("v"));
+                Ok::<_, std::convert::Infallible>(response)
+            });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(server_io), service)
+                .await;
+        });
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(client_io))
+            .await
+            .expect("handshake");
+        tokio::spawn(conn);
+        let request = Request::builder()
+            .uri("/api/v1/pods")
+            .body(http_body_util::Empty::<Bytes>::new())
+            .expect("request");
+        let response = sender.send_request(request).await.expect("response");
+        assert!(
+            response.headers().contains_key("keep-alive"),
+            "the worker sent hop-by-hop headers: {:?}",
+            response.headers()
+        );
+
+        let out = held(response, None, Box::pin(std::future::pending()));
+        assert_eq!(out.status(), StatusCode::OK);
+        let mut left: Vec<&str> = out.headers().keys().map(HeaderName::as_str).collect();
+        left.sort_unstable();
+        assert_eq!(left, ["audit-id", "content-length", "content-type", "date"]);
+        let body = out.into_body().collect().await.expect("body").to_bytes();
+        assert_eq!(&body[..], b"{}");
+    }
 }

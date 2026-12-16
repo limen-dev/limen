@@ -1031,10 +1031,16 @@ fn sanitize_request_headers(
 /// A header value for text that comes from the identity provider. A header
 /// can't carry control characters (a NUL, a line break, DEL), but a username
 /// (an email or `preferred_username`) may hold them, and the claim isn't
-/// validated. A value that doesn't fit is sent percent-encoded (UTF-8) instead
-/// of panicking in the request path; one that fits is sent as it is.
+/// validated. A value that doesn't fit, or that holds a `%`, is sent
+/// percent-encoded (UTF-8) instead of panicking in the request path; one that
+/// fits is sent as it is. Encoding every `%` keeps this one-to-one: otherwise
+/// a user literally named `a%00b` would get the same `X-Limen-User` as one
+/// named `a`, NUL, `b`.
 fn header_text(text: &str) -> HeaderValue {
-    HeaderValue::from_bytes(text.as_bytes()).unwrap_or_else(|_| {
+    let fits = (!text.contains('%'))
+        .then(|| HeaderValue::from_bytes(text.as_bytes()).ok())
+        .flatten();
+    fits.unwrap_or_else(|| {
         use std::fmt::Write as _;
         let mut out = String::with_capacity(text.len() * 3);
         for b in text.bytes() {
@@ -1432,6 +1438,20 @@ impl PreAuthDenials {
         }
         PreAuth::Skip
     }
+
+    /// Put back a count that [`Self::check`] handed out but that could not be
+    /// written, so the next summary for `source` still reports it.
+    fn restore(&self, source: IpAddr, suppressed: u64) {
+        let source = crate::source::source_key(source);
+        let mut counts = self
+            .suppressed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if counts.len() < MAX_TRACKED_SOURCES || counts.contains_key(&source) {
+            let count = counts.entry(source).or_insert(0);
+            *count = count.saturating_add(suppressed);
+        }
+    }
 }
 
 static PREAUTH_DENIALS: std::sync::LazyLock<PreAuthDenials> = std::sync::LazyLock::new(|| {
@@ -1465,6 +1485,7 @@ async fn preauth_allowed(proxy: &Proxy, source: IpAddr) -> Result<bool, Box<Prox
             .map(|_| true)
             .map_err(|e| {
                 tracing::error!(error = %e, "failed to audit suppressed web denials");
+                PREAUTH_DENIALS.restore(source, suppressed);
                 Box::new(plain(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "audit is unavailable",
@@ -2112,6 +2133,30 @@ mod tests {
         assert_eq!(limiter.check(a), PreAuth::Audit { suppressed: 2 });
     }
 
+    /// A summary that could not be written is put back, so the count of
+    /// skipped denials isn't lost when the audit sink is briefly down.
+    #[test]
+    fn an_unwritten_preauth_summary_is_counted_again() {
+        use super::{PreAuth, PreAuthDenials};
+        use std::net::IpAddr;
+        use std::num::NonZeroU32;
+        let quota = governor::Quota::with_period(std::time::Duration::from_millis(100))
+            .expect("period")
+            .allow_burst(NonZeroU32::new(1).expect("burst"));
+        let limiter = PreAuthDenials::new(quota);
+        let a: IpAddr = "192.0.2.1".parse().expect("ip");
+        assert_eq!(limiter.check(a), PreAuth::Audit { suppressed: 0 });
+        assert_eq!(limiter.check(a), PreAuth::Skip);
+        assert_eq!(limiter.check(a), PreAuth::Skip);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert_eq!(limiter.check(a), PreAuth::Audit { suppressed: 2 });
+        // Writing that summary failed: the two skipped denials are put back.
+        limiter.restore(a, 2);
+        assert_eq!(limiter.check(a), PreAuth::Skip);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert_eq!(limiter.check(a), PreAuth::Audit { suppressed: 3 });
+    }
+
     #[test]
     fn preauth_denials_share_a_bucket_across_an_ipv6_prefix() {
         use super::{PreAuth, PreAuthDenials};
@@ -2149,6 +2194,14 @@ mod tests {
         assert_eq!(header_text("100%\u{7f}"), "100%25%7F");
         assert_eq!(header_text("a\r\nx-evil: 1"), "a%0D%0Ax-evil:%201");
         assert_eq!(header_text(""), "");
+        // `%` is always encoded, so no two names share a header value.
+        assert_eq!(header_text("100%"), "100%25");
+        assert_eq!(header_text("a%00b"), "a%2500b");
+        assert_ne!(
+            header_text("a%00b"),
+            header_text("a\0b"),
+            "a literal escape is not the name it spells"
+        );
     }
 
     use super::*;

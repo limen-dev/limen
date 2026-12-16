@@ -7,7 +7,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -15,7 +15,9 @@ use serde_json::json;
 pub struct Recorder {
     path: PathBuf,
     file: std::io::BufWriter<std::fs::File>,
-    last: Instant,
+    start: Instant,
+    /// Milliseconds since `start` that the intervals written so far add up to.
+    written_ms: u128,
     /// Bytes of an incomplete UTF-8 sequence carried over to the next chunk.
     pending: Vec<u8>,
     bytes: u64,
@@ -52,19 +54,30 @@ impl Recorder {
         Ok(Self {
             path: path.to_owned(),
             file,
-            last: Instant::now(),
+            start: Instant::now(),
+            written_ms: 0,
             pending: Vec::new(),
             bytes: 0,
         })
     }
 
     fn event(&mut self, code: &str, data: &str) -> std::io::Result<()> {
-        let now = Instant::now();
-        let interval = now.duration_since(self.last).as_secs_f64();
-        self.last = now;
-        // Millisecond precision, as the asciinema CLI writes.
-        let line = json!([(interval * 1000.0).round() / 1000.0, code, data]);
+        let interval = self.interval(self.start.elapsed());
+        let line = json!([interval, code, data]);
         writeln!(self.file, "{line}")
+    }
+
+    /// Seconds since the previous event, at millisecond precision as the
+    /// asciinema CLI writes. Rounded against the total since the start, not
+    /// per interval: rounding each on its own let the errors add up, so a
+    /// burst of sub-millisecond output (each written as 0) drifted the whole
+    /// timeline early.
+    #[allow(clippy::cast_precision_loss)] // a session's milliseconds fit in f64
+    fn interval(&mut self, elapsed: Duration) -> f64 {
+        let total_ms = (elapsed.as_micros() + 500) / 1000;
+        let ms = total_ms.saturating_sub(self.written_ms);
+        self.written_ms = self.written_ms.max(total_ms);
+        ms as f64 / 1000.0
     }
 
     /// Terminal output. Splits are handled: an incomplete UTF-8 sequence at
@@ -133,6 +146,25 @@ pub(crate) fn sha256_file(path: &Path) -> std::io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intervals_add_up_to_the_elapsed_time() {
+        let dir = std::env::temp_dir().join(format!("limen-rec-{}", uuid::Uuid::now_v7()));
+        let path = dir.join("s.cast");
+        let mut rec = Recorder::create(&path, 80, 24, "test").expect("create");
+        // 10,000 events 0.4 ms apart: 4 s in all. Rounded one by one, each
+        // came out as 0 and the recording lost the 4 s.
+        let mut sum = 0.0;
+        for i in 1..=10_000u64 {
+            sum += rec.interval(Duration::from_micros(i * 400));
+        }
+        assert!((sum - 4.0).abs() < 1e-6, "{sum}");
+        // Each interval is still whole milliseconds.
+        let next = rec.interval(Duration::from_micros(4_001_600));
+        assert!((next - 0.002).abs() < 1e-9, "{next}");
+        drop(rec);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn writes_v3_and_reassembles_split_utf8() {

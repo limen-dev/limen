@@ -786,7 +786,12 @@ async fn set_members(
 /// counts for the person. Everyone here was just changed by SCIM, so there is
 /// no "never touched by SCIM" case: someone removed from their only pushed
 /// group gets their token groups minus the pushed names, not NULL.
-async fn enforce(state: &AppState, people: &BTreeSet<Uuid>) {
+///
+/// `gone` is a group's name before a rename. Their token still carries it
+/// until they next sign in, and once the rename is committed it is no longer
+/// a pushed name, so `scim_effective_groups` would hand it back to them. It is
+/// taken out here, or the rename would end nobody's logins.
+async fn enforce(state: &AppState, people: &BTreeSet<Uuid>, gone: Option<&str>) {
     if people.is_empty() {
         return;
     }
@@ -810,12 +815,13 @@ async fn enforce(state: &AppState, people: &BTreeSet<Uuid>) {
         }
     };
     for r in &rows {
-        let (Ok(name), Ok(Some(groups))) = (
+        let (Ok(name), Ok(Some(mut groups))) = (
             r.try_get::<String, _>("username"),
             r.try_get::<Option<Vec<String>>, _>("groups"),
         ) else {
             continue;
         };
+        without_gone(&mut groups, gone);
         crate::idp_check::end_logins_of(
             state,
             &name,
@@ -823,6 +829,15 @@ async fn enforce(state: &AppState, people: &BTreeSet<Uuid>) {
             "the identity provider changed their groups",
         )
         .await;
+    }
+}
+
+/// Drop a renamed group's old name. The match is exact, like the `EXCEPT` in
+/// `scim_effective_groups`, so a rename that only changes case keeps the new
+/// spelling.
+fn without_gone(groups: &mut Vec<String>, gone: Option<&str>) {
+    if let Some(gone) = gone {
+        groups.retain(|g| g != gone);
     }
 }
 
@@ -847,6 +862,8 @@ struct Change<'a> {
     /// People whose access may have shrunk: those removed, and everyone in a
     /// group that was renamed or deleted.
     enforce: BTreeSet<Uuid>,
+    /// The group's name before a rename, which nobody keeps.
+    gone: Option<&'a str>,
 }
 
 /// Audit a group change inside its transaction, then commit and enforce.
@@ -870,7 +887,7 @@ async fn finish_group_change(
     tx.commit()
         .await
         .map_err(|e| server_error("changing a group", &e))?;
-    enforce(state, &change.enforce).await;
+    enforce(state, &change.enforce, change.gone).await;
     Ok(())
 }
 
@@ -936,6 +953,7 @@ async fn create_group(State(state): State<AppState>, body: Bytes) -> Reply {
             added: wanted,
             removed: BTreeSet::new(),
             enforce: BTreeSet::new(),
+            gone: None,
         },
     )
     .await?;
@@ -1037,6 +1055,7 @@ async fn apply_group(
             added,
             removed,
             enforce,
+            gone: (name != current).then_some(current.as_str()),
         },
     )
     .await?;
@@ -1151,6 +1170,7 @@ async fn delete_group(State(state): State<AppState>, Path(id): Path<String>) -> 
             added: BTreeSet::new(),
             removed: before.clone(),
             enforce: before,
+            gone: None,
         },
     )
     .await?;
@@ -1160,6 +1180,23 @@ async fn delete_group(State(state): State<AppState>, Path(id): Path<String>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_renamed_group_s_old_name_is_dropped_exactly() {
+        let mut groups = vec!["eng".to_owned(), "ENG".to_owned(), "ops".to_owned()];
+        without_gone(&mut groups, None);
+        assert_eq!(
+            groups,
+            ["eng", "ENG", "ops"],
+            "nothing renamed, nothing dropped"
+        );
+        without_gone(&mut groups, Some("eng"));
+        assert_eq!(
+            groups,
+            ["ENG", "ops"],
+            "a case-only rename keeps the new spelling"
+        );
+    }
 
     #[test]
     fn the_only_filter_is_an_equality_on_the_named_attribute() {
