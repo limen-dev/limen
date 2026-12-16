@@ -1038,7 +1038,7 @@ fn sanitize_request_headers(
 /// named `a`, NUL, `b`.
 fn header_text(text: &str) -> HeaderValue {
     let fits = (!text.contains('%'))
-        .then(|| HeaderValue::from_str(text).ok())
+        .then(|| HeaderValue::from_bytes(text.as_bytes()).ok())
         .flatten();
     fits.unwrap_or_else(|| {
         use std::fmt::Write as _;
