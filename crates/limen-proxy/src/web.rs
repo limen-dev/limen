@@ -1034,7 +1034,7 @@ fn sanitize_request_headers(
 /// validated. A value that doesn't fit is sent percent-encoded (UTF-8) instead
 /// of panicking in the request path; one that fits is sent as it is.
 fn header_text(text: &str) -> HeaderValue {
-    HeaderValue::from_str(text).unwrap_or_else(|_| {
+    HeaderValue::from_bytes(text.as_bytes()).unwrap_or_else(|_| {
         use std::fmt::Write as _;
         let mut out = String::with_capacity(text.len() * 3);
         for b in text.bytes() {
