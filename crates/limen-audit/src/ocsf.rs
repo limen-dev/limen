@@ -322,6 +322,8 @@ fn classify(kind: EventKind, data: &Value) -> Mapped {
         K::IdpCheckFailed => Mapped::new(BASE, OTHER)
             .detail("idp check failed")
             .severity(MEDIUM),
+        K::ResourceCreated => Mapped::new(ENTITY_MANAGEMENT, act(1, "Create")),
+        K::ResourceDeleted => Mapped::new(ENTITY_MANAGEMENT, act(4, "Delete")),
         K::ResourceDiscovered | K::ResourceRelabel => {
             Mapped::new(ENTITY_MANAGEMENT, act(1, "Create"))
         }
@@ -678,6 +680,8 @@ const ALL_KINDS: &[EventKind] = &[
     EventKind::AccessCancel,
     EventKind::AuditSearch,
     EventKind::AuditVerifyAccess,
+    EventKind::ResourceCreated,
+    EventKind::ResourceDeleted,
     EventKind::ResourceDiscovered,
     EventKind::ResourceRelabel,
     EventKind::ResourceReview,
@@ -734,7 +738,7 @@ mod tests {
         // `EventKind` is `Copy` and has no iterator; this count is what the
         // enum had when the mapping was written. A new kind must be added to
         // `ALL_KINDS` and to `classify` (which will not compile otherwise).
-        assert_eq!(before, 64);
+        assert_eq!(before, 66);
     }
 
     #[test]

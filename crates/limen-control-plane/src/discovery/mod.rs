@@ -348,7 +348,7 @@ pub async fn report(
                     state,
                     EventKind::ResourceStale,
                     None,
-                    json!({ "key": row.key, "resource": name, "document": doc.metadata.name, "missed_cycles": missed, "was": row.state }),
+                    json!({ "key": row.key, "resource": name, "document": doc.metadata.name, "origin": "discovered", "missed_cycles": missed, "was": row.state }),
                 )
                 .await?;
             }
@@ -472,7 +472,7 @@ async fn upsert(
             EventKind::ResourceDiscovered,
             None,
             json!({
-                "key": key, "resource": proposal.name, "document": doc.metadata.name,
+                "key": key, "resource": proposal.name, "document": doc.metadata.name, "origin": "discovered",
                 "source": found.source.as_str(), "kind": proposal.kind.as_str(),
                 "labels": proposal.labels, "worker_id": worker_id,
                 "blockers": proposal.blockers,
@@ -487,50 +487,50 @@ async fn upsert(
     let proposal_json = serde_json::to_value(&proposal).map_err(|e| internal("encoding", e))?;
 
     // Which state it is in after this sighting.
-    let (state_now, change_pending, announced, auto_apply) =
-        match (row.state.as_str(), &row.accepted) {
-            ("rejected", _) => ("rejected", false, row.announced.clone(), None),
-            ("pending", _) | ("stale", None) => ("pending", false, row.announced.clone(), None),
-            (_, Some(accepted)) => {
-                let diff = changes(accepted, &proposal);
-                if diff.is_empty() {
-                    ("accepted", false, None, None)
-                } else if auto_acceptable(doc, accepted, &proposal) {
-                    ("accepted", false, None, Some(accepted_view(&proposal)))
-                } else if row.announced.as_deref()
-                    == Some(rejected(&digest(&proposal_json)).as_str())
-                {
-                    // An admin refused this very change: it stays refused,
-                    // as a rejected new resource does. A different change
-                    // has another digest and is raised again.
-                    ("accepted", false, row.announced.clone(), None)
-                } else {
-                    let d = digest(&proposal_json);
-                    if row.announced.as_deref() != Some(d.as_str()) {
-                        audit(
+    let (state_now, change_pending, announced, auto_apply) = match (
+        row.state.as_str(),
+        &row.accepted,
+    ) {
+        ("rejected", _) => ("rejected", false, row.announced.clone(), None),
+        ("pending", _) | ("stale", None) => ("pending", false, row.announced.clone(), None),
+        (_, Some(accepted)) => {
+            let diff = changes(accepted, &proposal);
+            if diff.is_empty() {
+                ("accepted", false, None, None)
+            } else if auto_acceptable(doc, accepted, &proposal) {
+                ("accepted", false, None, Some(accepted_view(&proposal)))
+            } else if row.announced.as_deref() == Some(rejected(&digest(&proposal_json)).as_str()) {
+                // An admin refused this very change: it stays refused,
+                // as a rejected new resource does. A different change
+                // has another digest and is raised again.
+                ("accepted", false, row.announced.clone(), None)
+            } else {
+                let d = digest(&proposal_json);
+                if row.announced.as_deref() != Some(d.as_str()) {
+                    audit(
                         state,
                         EventKind::ResourceRelabel,
                         None,
                         json!({
-                            "key": key, "resource": accepted["name"], "document": doc.metadata.name,
+                            "key": key, "resource": accepted["name"], "document": doc.metadata.name, "origin": "discovered",
                             "changes": diff, "auto": false, "worker_id": worker_id,
                         }),
                     )
                     .await?;
-                        metrics::counter!("limen_discovered_resources_changes_total").increment(1);
-                    }
-                    ("accepted", true, Some(d), None)
+                    metrics::counter!("limen_discovered_resources_changes_total").increment(1);
                 }
+                ("accepted", true, Some(d), None)
             }
-            _ => ("pending", false, row.announced.clone(), None),
-        };
+        }
+        _ => ("pending", false, row.announced.clone(), None),
+    };
     if let (Some(_), Some(old)) = (&auto_apply, &row.accepted) {
         audit(
             state,
             EventKind::ResourceRelabel,
             None,
             json!({
-                "key": key, "resource": old["name"], "document": doc.metadata.name,
+                "key": key, "resource": old["name"], "document": doc.metadata.name, "origin": "discovered",
                 "changes": changes(old, &proposal), "auto": true, "worker_id": worker_id,
             }),
         )
@@ -754,7 +754,7 @@ pub async fn review(
         EventKind::ResourceReview,
         Some(admin),
         json!({
-            "key": key, "resource": proposal.name, "document": row.document,
+            "key": key, "resource": proposal.name, "document": row.document, "origin": "discovered",
             "action": if accept { "accept" } else { "reject" },
             "was": row.state, "change": row.change_pending, "note": note, "via": via,
         }),
@@ -871,9 +871,20 @@ pub async fn sweep(state: &AppState) -> Result<(), Status> {
             state,
             EventKind::ResourceStale,
             None,
-            json!({ "key": row.key, "resource": name, "document": row.document, "removed": true }),
+            json!({ "key": row.key, "resource": name, "document": row.document, "origin": "discovered", "removed": true }),
         )
         .await?;
+        // ADR-0056: an accepted resource that is gone for good is a deletion
+        // in the change history. One that was never accepted never existed.
+        if row.accepted.is_some() {
+            audit(
+                state,
+                EventKind::ResourceDeleted,
+                None,
+                json!({ "key": row.key, "resource": name, "document": row.document, "origin": "discovered" }),
+            )
+            .await?;
+        }
         sqlx::query("DELETE FROM discovered_resources WHERE key = $1 AND state = 'stale'")
             .bind(&row.key)
             .execute(&state.db)

@@ -1284,6 +1284,9 @@ pub async fn resource_detail(
             audit_href: auth
                 .reads_record()
                 .then(|| format!("/console/audit?q={}", encoded(&name))),
+            history_href: auth
+                .reads_record()
+                .then(|| format!("/console/audit?kind=resource.*&q={}", encoded(&name))),
         }
         .render(),
     )

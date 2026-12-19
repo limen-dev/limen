@@ -168,7 +168,7 @@ pub const CATEGORIES: [Category; 10] = [
         label: "Admin",
         icon: "shield-check",
         kclass: "k-admin",
-        kinds: "policy.*,component.*,join_token.*,worker.*,user.*",
+        kinds: "policy.*,resource.*,component.*,join_token.*,worker.*,user.*",
     },
 ];
 
@@ -1739,6 +1739,8 @@ pub struct ResourcePage {
     pub live: Vec<LiveSession>,
     pub sessions_href: String,
     pub audit_href: Option<String>,
+    /// Created, deleted, relabelled and reviewed events for this resource.
+    pub history_href: Option<String>,
     /// The viewer marked this resource as a favourite.
     pub starred: bool,
     /// Where to come back to after changing a favourite.
@@ -1912,6 +1914,8 @@ mod category_tests {
             ("web.websocket", "Web"),
             ("kube.request", "Kubernetes"),
             ("policy.change", "Admin"),
+            ("resource.created", "Admin"),
+            ("resource.stale", "Admin"),
             ("user.lock", "Admin"),
             ("worker.enroll", "Admin"),
         ] {

@@ -255,6 +255,15 @@ async fn a_new_resource_waits_for_an_admin_and_reaches_nobody_until_accepted() {
     let kinds = r.h.audit_kinds().await;
     assert!(kinds.contains(&EventKind::ResourceDiscovered), "{kinds:?}");
     assert!(kinds.contains(&EventKind::ResourceReview));
+    // ADR-0056: every resource event says where the resource came from.
+    for e in r.h.audit_events().await {
+        if matches!(
+            e.kind,
+            EventKind::ResourceDiscovered | EventKind::ResourceReview
+        ) {
+            assert_eq!(e.data["origin"], "discovered", "{:?}", e.kind);
+        }
+    }
 }
 
 #[tokio::test]
@@ -684,8 +693,50 @@ async fn what_stops_being_seen_goes_stale_fails_closed_and_is_removed_after_a_wh
         .execute(&r.h.state.db)
         .await
         .expect("end it");
+    assert!(
+        !r.h.audit_kinds()
+            .await
+            .contains(&EventKind::ResourceDeleted),
+        "nothing is deleted while a session is open"
+    );
     discovery::sweep(&r.h.state).await.expect("sweep");
     assert!(r.list("").await.is_empty());
+
+    // ADR-0056: the removal is in the change history, with its origin.
+    let deleted: Vec<_> =
+        r.h.audit_events()
+            .await
+            .into_iter()
+            .filter(|e| e.kind == EventKind::ResourceDeleted)
+            .collect();
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    assert_eq!(deleted[0].data["resource"], "web-1");
+    assert_eq!(deleted[0].data["origin"], "discovered");
+}
+
+#[tokio::test]
+async fn a_never_accepted_resource_that_goes_away_is_not_a_deletion() {
+    let Some(r) = rig().await else { return };
+    r.report(
+        vec![item("i-0bbb", &[("Name", "Web 2"), ("env", "prod")], true)],
+        true,
+    )
+    .await
+    .expect("report");
+    // Never accepted: pending. Make it stale and old by hand, then sweep.
+    sqlx::query(
+        "UPDATE discovered_resources SET state = 'stale', stale_since = now() - interval '8 days'",
+    )
+    .execute(&r.h.state.db)
+    .await
+    .expect("age it");
+    discovery::sweep(&r.h.state).await.expect("sweep");
+    assert!(r.list("").await.is_empty());
+    assert!(
+        !r.h.audit_kinds()
+            .await
+            .contains(&EventKind::ResourceDeleted)
+    );
 }
 
 #[tokio::test]
