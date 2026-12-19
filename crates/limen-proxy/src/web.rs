@@ -1038,7 +1038,9 @@ fn sanitize_request_headers(
 /// named `a`, NUL, `b`.
 fn header_text(text: &str) -> HeaderValue {
     let fits = (!text.contains('%'))
-        .then(|| HeaderValue::from_str(text).ok())
+        // `from_bytes`, not `from_str`: `http` 1.6 made `from_str` reject
+        // non-ASCII text, which `from_bytes` still carries as it is.
+        .then(|| HeaderValue::from_bytes(text.as_bytes()).ok())
         .flatten();
     fits.unwrap_or_else(|| {
         use std::fmt::Write as _;
