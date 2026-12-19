@@ -464,3 +464,49 @@ async fn a_short_manifest_is_refused_and_the_old_policy_kept() {
     assert_eq!(b.state.policy.base().version, first.version);
     assert_eq!(b.state.policy.base().digest, kept.digest);
 }
+
+/// A write that adds or removes resource documents leaves one
+/// `resource.created` or `resource.deleted` event per resource (ADR-0056).
+#[tokio::test]
+async fn adding_and_removing_resources_is_audited_per_resource() {
+    let Some((a, _b, admin)) = Box::pin(pair()).await else {
+        eprintln!("SKIPPED: set LIMEN_TEST_DATABASE_URL");
+        return;
+    };
+    apply(&a, &admin, small()).await;
+    let added = apply(&a, &admin, large()).await.diff.expect("diff").added;
+    let removed = apply(&a, &admin, small()).await.diff.expect("diff").removed;
+    let names = |list: &[String]| -> Vec<String> {
+        let mut v: Vec<String> = list
+            .iter()
+            .filter_map(|k| k.strip_prefix("resource/").map(str::to_owned))
+            .collect();
+        v.sort();
+        v
+    };
+    let events = a.audit_events().await;
+    let of = |kind: EventKind| -> Vec<String> {
+        let mut v: Vec<String> = events
+            .iter()
+            .filter(|e| e.kind == kind)
+            .map(|e| e.data["resource"].as_str().expect("resource").to_owned())
+            .collect();
+        v.sort();
+        v
+    };
+    assert!(
+        !names(&added).is_empty(),
+        "the database stack adds resources"
+    );
+    let created = of(EventKind::ResourceCreated);
+    for name in names(&added) {
+        assert!(created.contains(&name), "no resource.created for {name}");
+    }
+    assert_eq!(of(EventKind::ResourceDeleted), names(&removed));
+    assert!(
+        events
+            .iter()
+            .filter(|e| e.kind == EventKind::ResourceDeleted)
+            .all(|e| e.data["origin"] == "static")
+    );
+}

@@ -101,6 +101,8 @@ An *Other* activity carries a readable `activity_name` (for example `access appr
 | `access.cancel` | Entity Management (3004) | access cancel (99) | Informational |
 | `audit.search` | API Activity (6003) | Read (2) | Informational |
 | `audit.verify_access` | API Activity (6003) | Read (2) | Informational |
+| `resource.created` | Entity Management (3004) | Create (1) | Informational |
+| `resource.deleted` | Entity Management (3004) | Delete (4) | Informational |
 | `resource.discovered` | Entity Management (3004) | Create (1) | Informational |
 | `resource.relabel` | Entity Management (3004) | Create (1) | Informational |
 | `resource.review` | Entity Management (3004) | Other (99) | Informational |

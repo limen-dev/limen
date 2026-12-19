@@ -20,7 +20,7 @@
   <div><span class="muted">Last used</span>{% if let Some(t) = last_used %}<time datetime="{{ t.iso }}" title="{{ t.text }}">{{ t.text }}</time>{% else %}<span class="muted">never</span>{% endif %}</div>
   {% if chrome.is_admin %}<div><span class="muted">Errors, 24 h</span>{% if errors.is_empty() %}<span>none</span>{% else %}<span>{% for e in errors %}<a href="{{ e.href }}">{{ e.count }} {{ e.label }}</a>{% if !loop.last %}, {% endif %}{% endfor %}</span>{% endif %}</div>{% endif %}
   {% if chrome.reads_record %}<div><span class="muted">Open now</span>{% if live.is_empty() %}<span>nobody</span>{% else %}<span class="pill live">{{ live.len() }} live</span>{% endif %}</div>{% endif %}
-  <div class="strip-links"><a href="{{ sessions_href }}">{% if chrome.reads_record %}All sessions{% else %}Your sessions{% endif %}</a>{% if let Some(a) = audit_href %}<a href="{{ a }}">Audit trail</a>{% endif %}</div>
+  <div class="strip-links"><a href="{{ sessions_href }}">{% if chrome.reads_record %}All sessions{% else %}Your sessions{% endif %}</a>{% if let Some(a) = audit_href %}<a href="{{ a }}">Audit trail</a>{% endif %}{% if let Some(h) = history_href %}<a href="{{ h }}">Change history</a>{% endif %}</div>
 </div>
 
 <h2>Connect</h2>
