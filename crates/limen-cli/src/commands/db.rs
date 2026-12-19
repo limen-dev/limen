@@ -382,7 +382,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777))
             .expect("chmod");
-        let tls = rustls::ClientConfig::builder()
+        let tls = rustls::ClientConfig::builder_with_provider(limen_tunnel::tls::provider())
+            .with_safe_default_protocol_versions()
+            .expect("protocol versions")
             .with_root_certificates(rustls::RootCertStore::empty())
             .with_no_client_auth();
         let session = std::sync::Arc::new(super::Session {

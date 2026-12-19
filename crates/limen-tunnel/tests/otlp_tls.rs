@@ -40,7 +40,9 @@ async fn exports_to_an_https_collector_on_a_private_ca() {
     let ca_file = std::env::temp_dir().join(format!("limen-otlp-ca-{}.pem", std::process::id()));
     std::fs::write(&ca_file, ca.pem()).expect("write ca");
 
-    let config = ServerConfig::builder()
+    let config = ServerConfig::builder_with_provider(limen_tunnel::tls::provider())
+        .with_safe_default_protocol_versions()
+        .expect("protocol versions")
         .with_no_client_auth()
         .with_single_cert(
             vec![CertificateDer::from(leaf.der().to_vec())],
