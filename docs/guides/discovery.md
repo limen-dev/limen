@@ -78,7 +78,7 @@ Grant only the sources your `match` list uses, on resource `*` (describe calls c
 
 - CLI: `limen admin discovery status [--state pending|accepted|stale|changed]`, `accept`, `reject`.
 - Events: `resource.discovered`, `resource.relabel`, `resource.review`, `resource.stale`. Each has `origin: discovered`.
-- Resources written in policy leave `resource.created` and `resource.deleted` (`origin: static`), so one search shows both kinds appearing and going. A resource's page links to this history; on the CLI, `limen audit search` with a `resource.*` kind shows it (ADR-0056).
+- Resources written in policy leave `resource.created` and `resource.deleted` (`origin: static`), so one search shows both kinds appearing and going. A resource's page links to this history; on the CLI, `limen audit search 'kind:resource.created'` and `'kind:resource.deleted'` show it (kinds are exact there, no `*`). A discovered resource that an admin had accepted also leaves `resource.deleted` when the stale sweep removes it (ADR-0056).
 - Metrics: `limen_discovery_scans_total`, `limen_discovered_resources{state}`, `limen_discovered_resources_new_total`.
 - Worker flags: `--discovery`; `--discovery-endpoint-url` for a stand-in in development.
 

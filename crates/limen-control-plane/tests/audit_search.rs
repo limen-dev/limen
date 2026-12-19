@@ -198,6 +198,70 @@ async fn filters_narrow_the_search() {
     assert_eq!(r.texts("after:2020-01-01 kind:auth.denied").await.len(), 1);
 }
 
+/// ADR-0056: a resource's history is found by the CLI's search (exact kinds)
+/// and by the console's filter behind the resource page's history link.
+#[tokio::test]
+async fn resource_history_is_found_by_search_and_by_the_console_filter() {
+    use limen_control_plane::console::store::{EventFilter, list_events};
+    let Some(r) = rig(&[]).await else { return };
+    let events = vec![
+        event(
+            EventKind::ResourceCreated,
+            ADMIN,
+            None,
+            json!({ "resource": "orders-prod", "origin": "static", "version": 2 }),
+        ),
+        event(
+            EventKind::ResourceDeleted,
+            ADMIN,
+            None,
+            json!({ "resource": "orders-prod", "origin": "static", "version": 3 }),
+        ),
+        event(
+            EventKind::ResourceDeleted,
+            "",
+            None,
+            json!({ "resource": "web-1", "origin": "discovered", "key": "k" }),
+        ),
+        event(
+            EventKind::DbQuery,
+            DEVELOPER,
+            None,
+            json!({ "resource": "orders-prod", "statement": "SELECT 1", "phase": "forwarded" }),
+        ),
+    ];
+    project_events(&r.h.state.db, &events)
+        .await
+        .expect("project");
+
+    // The CLI's search: exact kinds. A `*` is refused, so the docs must not offer it.
+    assert_eq!(r.texts("kind:resource.deleted").await.len(), 2);
+    assert_eq!(r.texts("kind:resource.created").await.len(), 1);
+    assert_eq!(
+        r.texts("kind:resource.deleted resource:web-1").await.len(),
+        1
+    );
+    assert!(r.find(&r.auditor, "kind:resource.*").await.is_err());
+
+    // The console filter the history link uses: `resource.*` and the name.
+    let history = |text: &str| EventFilter {
+        kind: Some("resource.*".to_owned()),
+        text: Some(text.to_owned()),
+        ..EventFilter::default()
+    };
+    let rows = list_events(&r.h.state.db, &history("orders-prod"), 50, 0)
+        .await
+        .expect("list");
+    let kinds: Vec<_> = rows.iter().map(|e| e.kind.as_str()).collect();
+    assert_eq!(rows.len(), 2, "{kinds:?}: the query is not history");
+    assert!(kinds.contains(&"resource.created") && kinds.contains(&"resource.deleted"));
+    // A removed resource's history is still there (its page is not needed).
+    let gone = list_events(&r.h.state.db, &history("web-1"), 50, 0)
+        .await
+        .expect("list");
+    assert_eq!(gone.len(), 1);
+}
+
 #[tokio::test]
 async fn secrets_are_masked_before_they_are_indexed() {
     let Some(r) = rig(&[]).await else { return };

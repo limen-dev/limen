@@ -874,6 +874,17 @@ pub async fn sweep(state: &AppState) -> Result<(), Status> {
             json!({ "key": row.key, "resource": name, "document": row.document, "origin": "discovered", "removed": true }),
         )
         .await?;
+        // ADR-0056: an accepted resource that is gone for good is a deletion
+        // in the change history. One that was never accepted never existed.
+        if row.accepted.is_some() {
+            audit(
+                state,
+                EventKind::ResourceDeleted,
+                None,
+                json!({ "key": row.key, "resource": name, "document": row.document, "origin": "discovered" }),
+            )
+            .await?;
+        }
         sqlx::query("DELETE FROM discovered_resources WHERE key = $1 AND state = 'stale'")
             .bind(&row.key)
             .execute(&state.db)

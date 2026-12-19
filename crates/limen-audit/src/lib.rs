@@ -201,7 +201,9 @@ pub enum EventKind {
     /// `data.origin` (`static`) and the policy `version`.
     #[serde(rename = "resource.created")]
     ResourceCreated,
-    /// A policy write removed a resource document (ADR-0056).
+    /// A policy write removed a resource document, or a discovered resource
+    /// that an admin had accepted was removed after its stale period
+    /// (ADR-0056). `data.origin` says which.
     #[serde(rename = "resource.deleted")]
     ResourceDeleted,
     /// A worker reported a resource no policy document names (ADR-0027).
