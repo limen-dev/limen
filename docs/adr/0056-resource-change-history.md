@@ -1,6 +1,6 @@
 # ADR-0056: Resource change history
 
-- Status: Proposed (issue #75; the owner approved building it on 2026-12-19)
+- Status: Accepted and built (issue #75). The owner approved building it and accepted it on 2026-12-19.
 
 ## Context
 Discovered resources already leave `resource.discovered`, `resource.relabel`, `resource.review` and `resource.stale` events (ADR-0027). A resource written in policy, by hand or through the management API, leaves only `policy.change`, whose `diff` lists `resource/<name>` among other documents. Nobody can answer "what appeared or went away this week?" without reading policy diffs.
