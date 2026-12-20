@@ -250,14 +250,22 @@ pub enum Source {
     CloudSql,
     /// `AlloyDB` instances (Google Cloud), as PostgreSQL.
     Alloydb,
+    /// Memorystore for Valkey and for Redis (Google Cloud).
+    Memorystore,
+    /// Managed Service for Apache Kafka (Google Cloud).
+    ManagedKafka,
     /// AKS clusters (Azure).
     Aks,
     /// PostgreSQL and MySQL flexible servers (Azure).
     AzureDatabase,
+    /// Azure Managed Redis and Azure Cache for Redis.
+    AzureRedis,
+    /// Event Hubs namespaces, through their Kafka endpoint (Azure).
+    EventHubs,
 }
 
 impl Source {
-    pub const ALL: [Source; 10] = [
+    pub const ALL: [Source; 14] = [
         Source::Ec2,
         Source::Rds,
         Source::Redshift,
@@ -266,8 +274,12 @@ impl Source {
         Source::Gke,
         Source::CloudSql,
         Source::Alloydb,
+        Source::Memorystore,
+        Source::ManagedKafka,
         Source::Aks,
         Source::AzureDatabase,
+        Source::AzureRedis,
+        Source::EventHubs,
     ];
 
     #[must_use]
@@ -283,6 +295,10 @@ impl Source {
             "alloydb" => Source::Alloydb,
             "aks" => Source::Aks,
             "azure_database" => Source::AzureDatabase,
+            "memorystore" => Source::Memorystore,
+            "managed_kafka" => Source::ManagedKafka,
+            "azure_redis" => Source::AzureRedis,
+            "event_hubs" => Source::EventHubs,
             _ => return None,
         })
     }
@@ -300,6 +316,10 @@ impl Source {
             Source::Alloydb => "alloydb",
             Source::Aks => "aks",
             Source::AzureDatabase => "azure_database",
+            Source::Memorystore => "memorystore",
+            Source::ManagedKafka => "managed_kafka",
+            Source::AzureRedis => "azure_redis",
+            Source::EventHubs => "event_hubs",
         }
     }
 
@@ -312,6 +332,15 @@ impl Source {
         )
     }
 
+    /// Caches and brokers that need an identity for each user.
+    #[must_use]
+    pub fn is_cloud_server(self) -> bool {
+        matches!(
+            self,
+            Source::Memorystore | Source::ManagedKafka | Source::AzureRedis | Source::EventHubs
+        )
+    }
+
     /// The cloud this source belongs to.
     #[must_use]
     pub fn provider(self) -> Provider {
@@ -319,8 +348,14 @@ impl Source {
             Source::Ec2 | Source::Rds | Source::Redshift | Source::Elasticache | Source::Eks => {
                 Provider::Aws
             }
-            Source::Gke | Source::CloudSql | Source::Alloydb => Provider::Gcp,
-            Source::Aks | Source::AzureDatabase => Provider::Azure,
+            Source::Gke
+            | Source::CloudSql
+            | Source::Alloydb
+            | Source::Memorystore
+            | Source::ManagedKafka => Provider::Gcp,
+            Source::Aks | Source::AzureDatabase | Source::AzureRedis | Source::EventHubs => {
+                Provider::Azure
+            }
         }
     }
 }
@@ -442,18 +477,7 @@ fn validate_match(doc: &str, m: &DiscoveryMatch) -> Result<(), PolicyError> {
         ));
     }
     if let Some(login) = &m.login {
-        if !m.source.is_cloud_database() {
-            return Err(invalid(
-                "discovery",
-                doc,
-                "login applies to cloud_sql, alloydb and azure_database only",
-            ));
-        }
-        // Both engines' rules: one matcher finds both.
-        for mysql in [false, true] {
-            crate::cloud::check_database_identities(m.source.provider(), mysql, &login.identities)
-                .map_err(|e| invalid("discovery", doc, e))?;
-        }
+        validate_login(doc, m, login)?;
     }
     if let Some(ssh) = &m.ssh
         && ssh.port == 0
@@ -490,6 +514,35 @@ fn validate_match(doc: &str, m: &DiscoveryMatch) -> Result<(), PolicyError> {
     }
     if let Some(t) = &m.name_template {
         validate_template(doc, t)?;
+    }
+    Ok(())
+}
+
+fn validate_login(
+    doc: &str,
+    m: &DiscoveryMatch,
+    login: &DiscoveryLogin,
+) -> Result<(), PolicyError> {
+    let bad = |e: String| invalid("discovery", doc, e);
+    let cloud = m.source.provider();
+    if m.source.is_cloud_database() {
+        // Both engines' rules: one matcher finds both.
+        for mysql in [false, true] {
+            crate::cloud::check_database_identities(cloud, mysql, &login.identities)
+                .map_err(bad)?;
+        }
+    } else if m.source.is_cloud_server() {
+        crate::cloud::check_user_identities(cloud, &login.identities).map_err(bad)?;
+        if login.tls_ca_file.is_some() {
+            return Err(bad(
+                "login.tls_ca_file is for databases; a worker's --redis-ca-file and --broker-ca-file cover caches and brokers"
+                    .into(),
+            ));
+        }
+    } else {
+        return Err(bad(
+            "login applies to databases, caches and brokers on gcp and azure only".into(),
+        ));
     }
     Ok(())
 }
@@ -889,6 +942,8 @@ pub fn propose(doc: &DiscoveryDoc, matcher: usize, found: &Found) -> Result<Prop
         Source::CloudSql | Source::Alloydb | Source::AzureDatabase => {
             cloud_database(m, found, &mut blockers)
         }
+        Source::Memorystore | Source::AzureRedis => cloud_cache(m, found, &mut blockers),
+        Source::ManagedKafka | Source::EventHubs => cloud_broker(m, found, &mut blockers),
         Source::Redshift => (
             ResourceKind::Redshift,
             serde_json::json!({ "redshift": {
@@ -921,6 +976,73 @@ pub fn propose(doc: &DiscoveryDoc, matcher: usize, found: &Found) -> Result<Prop
         spec,
         blockers,
     })
+}
+
+const NO_IDENTITY: &str =
+    "no identity for any user: set login.identities on the matcher in the discovery document";
+
+/// A managed Redis or Valkey on Google Cloud or Azure.
+fn cloud_cache(
+    m: &DiscoveryMatch,
+    found: &Found,
+    blockers: &mut Vec<String>,
+) -> (ResourceKind, serde_json::Value) {
+    let fact = |k: &str| found.facts.get(k).map(String::as_str);
+    let login = m.login.clone().unwrap_or_default();
+    let iam = fact("auth") == Some("iam");
+    let tls = fact("tls") != Some("false");
+    if fact("clustered") == Some("true") {
+        blockers.push(
+            "it runs in cluster mode, which sends clients to other addresses; Limen doesn't support that"
+                .into(),
+        );
+    }
+    if fact("auth") == Some("none") {
+        blockers.push("it lets anyone in without signing in; turn authorization on".into());
+    }
+    if iam && login.identities.is_empty() {
+        blockers.push(NO_IDENTITY.into());
+    }
+    if iam && !tls {
+        blockers.push("it has no TLS, and a cloud token is only sent over TLS".into());
+    }
+    let mut spec = serde_json::json!({
+        "endpoint": found.target,
+        "region": found.region,
+        "cloud": m.source.provider().as_str(),
+        "iam_auth": iam,
+        "tls": tls,
+    });
+    if iam {
+        spec["identities"] = serde_json::json!(login.identities);
+    }
+    (ResourceKind::Redis, serde_json::json!({ "redis": spec }))
+}
+
+/// A managed Kafka on Google Cloud or Azure.
+fn cloud_broker(
+    m: &DiscoveryMatch,
+    found: &Found,
+    blockers: &mut Vec<String>,
+) -> (ResourceKind, serde_json::Value) {
+    let login = m.login.clone().unwrap_or_default();
+    if login.identities.is_empty() {
+        blockers.push(NO_IDENTITY.into());
+    }
+    if found.target.is_empty() {
+        blockers.push(
+            "the cloud's answer has no bootstrap address; write this resource by hand".into(),
+        );
+    }
+    (
+        ResourceKind::Kafka,
+        serde_json::json!({ "kafka": {
+            "endpoint": found.target,
+            "region": found.region,
+            "cloud": m.source.provider().as_str(),
+            "identities": login.identities,
+        }}),
+    )
 }
 
 /// A managed database on Google Cloud or Azure.

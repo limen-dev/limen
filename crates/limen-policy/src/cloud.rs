@@ -100,6 +100,76 @@ pub(crate) fn check_database_identities(
     Ok(())
 }
 
+/// Check the identities of a cache's or broker's users. Those names are the
+/// admin's own, so only the identities are checked.
+pub(crate) fn check_user_identities(
+    cloud: Provider,
+    identities: &BTreeMap<String, CloudIdentity>,
+) -> Result<(), String> {
+    let mut ids = BTreeSet::new();
+    for (user, id) in identities {
+        id.check(cloud)
+            .map_err(|e| format!("identities: {user}: {e}"))?;
+        if !ids.insert(id.service_account.as_ref().or(id.client_id.as_ref())) {
+            return Err(format!(
+                "identities: {user} has the same identity as another user"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Check the cloud settings of a cache or broker. `iam` says whether the
+/// resource logs in with an identity at all.
+pub(crate) fn check_server(
+    cloud: Provider,
+    iam: bool,
+    tls: bool,
+    identities: &BTreeMap<String, CloudIdentity>,
+) -> Result<(), String> {
+    if cloud == Provider::Aws || !iam {
+        return if identities.is_empty() {
+            Ok(())
+        } else {
+            Err("identities need cloud: gcp or azure, and identity sign-in".into())
+        };
+    }
+    if !tls {
+        return Err("a cloud token is only sent over verified TLS: tls must be on".into());
+    }
+    if identities.is_empty() {
+        return Err("identities must map each user to its cloud identity".into());
+    }
+    check_user_identities(cloud, identities)
+}
+
+/// Check a broker's cloud settings. An Event Hubs token is made for the
+/// namespace in the address, so it must be one.
+pub(crate) fn check_broker(t: &crate::model::BrokerTarget, kafka: bool) -> Result<(), String> {
+    let iam = t.cloud != Provider::Aws && t.sasl.is_none();
+    if t.cloud != Provider::Aws && (!kafka || t.aws) {
+        return Err("cloud applies to Kafka resources, and not together with aws: true".into());
+    }
+    check_server(t.cloud, iam, t.tls, &t.identities)?;
+    if t.cloud == Provider::Azure && iam && event_hubs_audience(&t.endpoint).is_none() {
+        return Err("an azure endpoint must be <namespace>.servicebus.windows.net:9093".into());
+    }
+    Ok(())
+}
+
+/// What a token for an Event Hubs namespace is asked for:
+/// `https://<namespace>.servicebus.windows.net`.
+#[must_use]
+pub fn event_hubs_audience(endpoint: &str) -> Option<String> {
+    let host = endpoint.rsplit_once(':')?.0;
+    let name = host.strip_suffix(".servicebus.windows.net")?;
+    let ok = !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    ok.then(|| format!("https://{host}"))
+}
+
 /// Check a database target's cloud settings.
 pub(crate) fn check_database(
     t: &crate::model::DbTarget,
@@ -239,5 +309,35 @@ mod tests {
         for k in ["cloud", "identities", "admin_identity"] {
             assert!(v.get(k).is_none(), "{k}");
         }
+    }
+
+    #[test]
+    fn caches_and_brokers_need_tls_and_an_identity_for_each_user() {
+        let user = json!({ "client_id": A, "object_id": B });
+        let redis = |tls: bool, ids: serde_json::Value| {
+            let t: crate::RedisTarget = serde_json::from_value(
+                json!({ "endpoint": "c:10000", "cloud": "azure", "tls": tls, "identities": ids }),
+            )
+            .expect("target");
+            check_server(t.cloud, t.iam_auth, t.tls, &t.identities)
+        };
+        redis(true, json!({ "read": user })).expect("valid");
+        assert!(redis(false, json!({ "read": user })).is_err(), "plain text");
+        assert!(redis(true, json!({})).is_err(), "nobody mapped");
+        assert!(
+            redis(true, json!({ "read": user, "write": user })).is_err(),
+            "shared"
+        );
+
+        let broker = |v: serde_json::Value, kafka: bool| {
+            check_broker(&serde_json::from_value(v).expect("target"), kafka)
+        };
+        let hub = |endpoint: &str| json!({ "endpoint": endpoint, "cloud": "azure", "identities": { "app": user } });
+        let good = hub("acme.servicebus.windows.net:9093");
+        broker(good.clone(), true).expect("valid");
+        assert!(broker(good, false).is_err(), "RabbitMQ has no such sign-in");
+        // The token would be made for a name someone else chose.
+        assert!(broker(hub("acme.example.com:9093"), true).is_err());
+        assert!(broker(hub("a.b/c.servicebus.windows.net:9093"), true).is_err());
     }
 }

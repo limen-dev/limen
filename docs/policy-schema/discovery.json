@@ -231,6 +231,16 @@
           "type": "string"
         },
         {
+          "const": "memorystore",
+          "description": "Memorystore for Valkey and for Redis (Google Cloud).",
+          "type": "string"
+        },
+        {
+          "const": "managed_kafka",
+          "description": "Managed Service for Apache Kafka (Google Cloud).",
+          "type": "string"
+        },
+        {
           "const": "aks",
           "description": "AKS clusters (Azure).",
           "type": "string"
@@ -238,6 +248,16 @@
         {
           "const": "azure_database",
           "description": "PostgreSQL and MySQL flexible servers (Azure).",
+          "type": "string"
+        },
+        {
+          "const": "azure_redis",
+          "description": "Azure Managed Redis and Azure Cache for Redis.",
+          "type": "string"
+        },
+        {
+          "const": "event_hubs",
+          "description": "Event Hubs namespaces, through their Kafka endpoint (Azure).",
           "type": "string"
         }
       ]

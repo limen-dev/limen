@@ -2245,6 +2245,22 @@ fn check_delegated(
     Ok(())
 }
 
+/// The cloud identities of a cache or broker.
+fn validate_login(resource: &ResourceDoc) -> Result<(), String> {
+    if let Some(t) = &resource.spec.redis {
+        cloud::check_server(t.cloud, t.iam_auth, t.tls, &t.identities)?;
+    }
+    for (target, kafka) in [
+        (&resource.spec.kafka, true),
+        (&resource.spec.rabbitmq, false),
+    ] {
+        if let Some(t) = target {
+            cloud::check_broker(t, kafka)?;
+        }
+    }
+    Ok(())
+}
+
 fn validate_db_target(name: &str, resource: &ResourceDoc) -> Result<(), PolicyError> {
     let db_target = resource
         .spec
@@ -2388,6 +2404,7 @@ fn validate_resource(resource: &ResourceDoc) -> Result<(), PolicyError> {
         ));
     }
     validate_db_target(name, resource)?;
+    validate_login(resource).map_err(|e| invalid("resource", name, e))?;
     if let Some(target) = &resource.spec.mongodb {
         validate_mongo_target(name, target)?;
     }

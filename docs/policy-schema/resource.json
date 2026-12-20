@@ -9,6 +9,10 @@
           "description": "Amazon MQ or `MSK`.",
           "type": "boolean"
         },
+        "cloud": {
+          "$ref": "#/$defs/Provider",
+          "description": "Where the server runs, which decides whose identities are used\n(ADR-0057). Left out of the snapshot when default, like `identities`."
+        },
         "endpoint": {
           "description": "`host:port` of one broker or bootstrap address.",
           "type": "string"
@@ -19,6 +23,13 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "identities": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CloudIdentity"
+          },
+          "description": "Google Cloud and Azure: the identity the worker logs in with for each\nKafka user a role names. One that isn't here is refused.",
+          "type": "object"
         },
         "region": {
           "type": [
@@ -484,12 +495,23 @@
             "null"
           ]
         },
+        "cloud": {
+          "$ref": "#/$defs/Provider",
+          "description": "Where the server runs, which decides whose identities are used\n(ADR-0057). Left out of the snapshot when default, like `identities`."
+        },
         "endpoint": {
           "type": "string"
         },
         "iam_auth": {
           "default": true,
           "type": "boolean"
+        },
+        "identities": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CloudIdentity"
+          },
+          "description": "Google Cloud and Azure: the identity the worker logs in with for each\nRedis user a role names. One that isn't here is refused.",
+          "type": "object"
         },
         "region": {
           "type": [

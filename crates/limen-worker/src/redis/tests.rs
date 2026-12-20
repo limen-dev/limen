@@ -570,3 +570,58 @@ async fn a_select_the_server_rejects_does_not_move_the_database() {
     let seen = rig.seen.lock().expect("lock").clone();
     assert!(!seen.iter().any(|w| w[0] == "GET"), "{seen:?}");
 }
+
+/// Azure drops a connection whose token expires, so the next login comes well
+/// before that, and never later than three minutes before.
+#[test]
+fn a_login_is_renewed_before_its_token_expires() {
+    let in_mins = |m: u64| std::time::Instant::now() + std::time::Duration::from_mins(m);
+    for (left, earliest, latest) in [(60, 44, 46), (20, 9, 11), (4, 1, 3)] {
+        let (after, deadline) = super::renewal(in_mins(left));
+        let mins = after.as_secs_f64() / 60.0;
+        assert!(
+            (f64::from(earliest)..=f64::from(latest)).contains(&mins),
+            "{left} left: {mins}"
+        );
+        assert!(deadline >= after);
+        assert!(deadline <= std::time::Duration::from_mins(left));
+    }
+}
+
+/// The identity mapped to the user is used, and no other.
+#[tokio::test]
+async fn a_cloud_cache_login_is_the_users_identity() {
+    use limen_testkit::fake_clouds::{World, start};
+    const CLIENT: &str = "0a1b2c3d-0000-1111-2222-333344445555";
+    const OBJECT: &str = "0a1b2c3d-0000-1111-2222-333344445556";
+    let (url, world) = start(World {
+        logins: [(CLIENT.to_owned(), "azure-read".to_owned())].into(),
+        ..World::default()
+    })
+    .await;
+    let logins = limen_cloud::Logins::new(Some(url));
+    let target = |tls: bool| -> RedisTarget {
+        serde_json::from_value(serde_json::json!({
+            "endpoint": "c.redis.azure.net:10000", "cloud": "azure", "tls": tls,
+            "identities": { "read": { "client_id": CLIENT, "object_id": OBJECT } },
+        }))
+        .expect("target")
+    };
+    let login = super::target::identity_login(&logins, &target(true), "read")
+        .await
+        .expect("login");
+    assert_eq!(
+        (login.user.as_str(), login.password.expose().as_str()),
+        (OBJECT, "azure-read")
+    );
+    assert!(login.expires.is_some(), "Azure's has to be renewed");
+    assert_eq!(
+        world.lock().expect("world").audiences,
+        ["https://redis.azure.com"]
+    );
+    for (tls, user) in [(true, "write"), (false, "read")] {
+        super::target::identity_login(&logins, &target(tls), user)
+            .await
+            .expect_err("not mapped, or plain text");
+    }
+}

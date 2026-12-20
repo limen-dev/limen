@@ -777,6 +777,14 @@ pub struct RedisTarget {
     pub region: Option<String>,
     #[serde(default = "yes")]
     pub iam_auth: bool,
+    /// Where the server runs, which decides whose identities are used
+    /// (ADR-0057). Left out of the snapshot when default, like `identities`.
+    #[serde(default, skip_serializing_if = "crate::discovery::Provider::is_aws")]
+    pub cloud: crate::discovery::Provider,
+    /// Google Cloud and Azure: the identity the worker logs in with for each
+    /// Redis user a role names. One that isn't here is refused.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub identities: BTreeMap<String, crate::cloud::CloudIdentity>,
     /// The `ElastiCache` replication group ID, which names the IAM token's host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_name: Option<String>,
@@ -964,6 +972,14 @@ pub struct BrokerTarget {
     /// Amazon MQ or `MSK`.
     #[serde(default)]
     pub aws: bool,
+    /// Where the server runs, which decides whose identities are used
+    /// (ADR-0057). Left out of the snapshot when default, like `identities`.
+    #[serde(default, skip_serializing_if = "crate::discovery::Provider::is_aws")]
+    pub cloud: crate::discovery::Provider,
+    /// Google Cloud and Azure: the identity the worker logs in with for each
+    /// Kafka user a role names. One that isn't here is refused.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub identities: BTreeMap<String, crate::cloud::CloudIdentity>,
     /// TLS toward the broker. On by default; `false` is for local brokers only.
     /// Left out of the snapshot when default, so components from before
     /// Phase 11 (which reject unknown fields) still read it during an upgrade.

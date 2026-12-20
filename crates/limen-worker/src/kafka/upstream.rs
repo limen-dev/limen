@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 use limen_core::secret::Secret;
+use limen_policy::discovery::Provider;
 use limen_policy::{BrokerTarget, KafkaSasl};
 use time::OffsetDateTime;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -97,13 +98,62 @@ pub fn mechanism(target: &BrokerTarget) -> KafkaSasl {
     })
 }
 
+/// Whether the worker logs in with the identity mapped to the user.
+#[must_use]
+pub fn uses_identity(target: &BrokerTarget) -> bool {
+    target.cloud != Provider::Aws && target.sasl.is_none()
+}
+
+/// The mechanism and message that log `user` in with its cloud identity.
+/// There is no fallback to the worker's own.
+async fn identity_login(
+    logins: &limen_cloud::Logins,
+    target: &BrokerTarget,
+    user: &str,
+) -> anyhow::Result<(&'static str, Secret<Vec<u8>>)> {
+    use limen_cloud::{Who, gcp};
+    const LEFT: Duration = Duration::from_mins(2);
+    if !target.tls {
+        bail!("a cloud token is only sent over TLS");
+    }
+    let identity = target
+        .identities
+        .get(user)
+        .with_context(|| format!("no cloud identity is mapped to {user:?}"))?;
+    match (&identity.service_account, &identity.client_id) {
+        (Some(sa), None) => {
+            // Google documents no narrower scope for Managed Kafka.
+            let login = logins
+                .get(Who::ServiceAccount(sa), gcp::SCOPE, LEFT)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            Ok(("PLAIN", Secret::new(auth::plain(sa, login.token.expose()))))
+        }
+        (None, Some(client)) => {
+            let audience = limen_policy::cloud::event_hubs_audience(&target.endpoint)
+                .context("the endpoint isn't an Event Hubs namespace")?;
+            let login = logins
+                .get(Who::ManagedIdentity(client), &audience, LEFT)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            Ok((
+                "OAUTHBEARER",
+                Secret::new(auth::oauth_bearer(login.token.expose())),
+            ))
+        }
+        _ => bail!("the identity is incomplete"),
+    }
+}
+
 /// Connect to `address` (`host:port`) and log in as `user`.
 ///
 /// # Errors
 /// If the broker can't be reached, doesn't support what the worker speaks, or
 /// refuses the login. The detail names the account; it is for the log, not the user.
+#[allow(clippy::too_many_arguments)]
 pub async fn connect(
     settings: &Settings,
+    logins: &limen_cloud::Logins,
     target: &BrokerTarget,
     credential: &Credential,
     address: &str,
@@ -125,12 +175,17 @@ pub async fn connect(
     })
     .await?;
     let mech = mechanism(target);
-    if mech != KafkaSasl::None {
+    let identity = if uses_identity(target) {
+        Some(identity_login(logins, target, user).await?)
+    } else {
+        None
+    };
+    if identity.is_some() || mech != KafkaSasl::None {
         login(
             &mut stream,
             &versions,
             mech,
-            settings,
+            identity,
             target,
             credential,
             address,
@@ -147,7 +202,7 @@ async fn login<S>(
     stream: &mut S,
     versions: &BTreeMap<i16, (i16, i16)>,
     mech: KafkaSasl,
-    settings: &Settings,
+    identity: Option<(&'static str, Secret<Vec<u8>>)>,
     target: &BrokerTarget,
     credential: &Credential,
     address: &str,
@@ -157,8 +212,8 @@ async fn login<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let _ = settings;
     let name = match mech {
+        _ if identity.is_some() => identity.as_ref().map_or("", |(name, _)| name),
         KafkaSasl::Plain => "PLAIN",
         KafkaSasl::ScramSha256 => ScramHash::Sha256.mechanism(),
         KafkaSasl::ScramSha512 => ScramHash::Sha512.mechanism(),
@@ -230,6 +285,13 @@ where
         })
         .await
     };
+    if let Some((_, message)) = identity {
+        // A refusal can come as a message instead of an error code.
+        if !authenticate(message.expose().clone()).await?.is_empty() {
+            bail!("the broker refused the identity's token");
+        }
+        return Ok(());
+    }
     let secret_of = || -> anyhow::Result<&Secret<String>> {
         credential
             .password
@@ -316,8 +378,10 @@ pub async fn brokers_of(up: &mut Upstream) -> anyhow::Result<Vec<Broker>> {
 ///
 /// # Errors
 /// If the bootstrap broker can't be reached or logged in to.
+#[allow(clippy::too_many_arguments)]
 pub async fn cluster_brokers(
     settings: &Settings,
+    logins: &limen_cloud::Logins,
     resource: &str,
     user: &str,
     target: &BrokerTarget,
@@ -336,7 +400,16 @@ pub async fn cluster_brokers(
             })
             .collect());
     }
-    let mut up = connect(settings, target, credential, &target.endpoint, user, guard).await?;
+    let mut up = connect(
+        settings,
+        logins,
+        target,
+        credential,
+        &target.endpoint,
+        user,
+        guard,
+    )
+    .await?;
     let brokers = brokers_of(&mut up).await?;
     settings.cache_brokers(
         key,

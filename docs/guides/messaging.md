@@ -56,6 +56,24 @@ Use `127.0.0.1:51234` as the bootstrap server with `security.protocol=PLAINTEXT`
 - **API versions** are pinned to what the worker reads (non-flexible encodings): Produce 3–8, Fetch 4–11, Metadata 1–8, plus the group, offset and topic APIs in the ADR. The worker answers `ApiVersions` itself so clients negotiate down; the Java and librdkafka clients do this unaided. **Transactions, ACL and config changes, partition reassignment and other administration APIs are unavailable.**
 - The worker logs in with SASL `PLAIN`, `SCRAM-SHA-256`, `SCRAM-SHA-512`, `AWS_MSK_IAM` (**unverified** against MSK), or nothing (mutual TLS or an open listener). Set `sasl:` on the resource.
 
+### Managed Kafka and Event Hubs
+
+Set `cloud` and map each Kafka user your roles name to its own identity (**unverified** against both services). A user that isn't mapped is refused; the worker's own identity is never used instead.
+
+```yaml
+  kafka:
+    endpoint: "acme-events.servicebus.windows.net:9093"
+    region: westeurope
+    cloud: azure                    # or gcp
+    identities:                     # gcp: { service_account: events-app@acme-prod.iam.gserviceaccount.com }
+      consumer: { client_id: 0a1b2c3d-0000-1111-2222-333344445555, object_id: 0a1b2c3d-0000-1111-2222-333344445556 }
+```
+
+- **Google Cloud**: grant the service account `roles/managedkafka.client`, and the worker `roles/iam.serviceAccountTokenCreator` on it. Managed Kafka's own ACLs still apply.
+- **Azure**: give the managed identity `Azure Event Hubs Data Receiver` or `Data Sender` on the namespace, and assign it to the worker. The `endpoint` must be a namespace's own address. The Basic tier has no Kafka endpoint.
+- Leave `sasl` out: setting it turns identity sign-in off. `tls` must be on.
+- The worker logs in once per connection. If the server closes one when its token expires, the client reconnects and the worker logs in again.
+
 ## Configuring the worker
 
 ```sh

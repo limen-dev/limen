@@ -107,12 +107,15 @@ pub struct Connected {
     pub stream: BoxedStream,
     /// The raw reply to `COMMAND INFO`, parsed.
     pub command_info: Value,
+    /// When the server drops the login unless it is renewed, if it said so.
+    pub expires: Option<std::time::Instant>,
 }
 
 /// Open the connection, log in, and name it after the Limen session.
 pub async fn connect(
     settings: &Settings,
     resource: &str,
+    logins: &limen_cloud::Logins,
     target: &RedisTarget,
     redis_user: &str,
     session_id: &str,
@@ -152,22 +155,26 @@ pub async fn connect(
         Box::new(tcp)
     };
 
-    let password = if target.iam_auth {
-        iam_token(target, redis_user).await?
+    let login = if target.iam_auth {
+        identity_login(logins, target, redis_user).await?
     } else {
-        settings
-            .password(resource, redis_user)
-            .with_context(|| {
-                format!("the worker has no password for {redis_user:?} on {resource:?} (--redis-credentials-file)")
-            })?
-            .clone()
+        Login {
+            user: redis_user.to_owned(),
+            password: settings
+                .password(resource, redis_user)
+                .with_context(|| {
+                    format!("the worker has no password for {redis_user:?} on {resource:?} (--redis-credentials-file)")
+                })?
+                .clone(),
+            expires: None,
+        }
     };
     let mut buf = Vec::new();
     // The password goes straight from the secret into the request.
     let auth = encode_command(&[
         b"AUTH".as_slice(),
-        redis_user.as_bytes(),
-        password.expose().as_bytes(),
+        login.user.as_bytes(),
+        login.password.expose().as_bytes(),
     ]);
     if let Value::Error(e) = round_trip(&mut stream, &mut buf, &auth).await? {
         bail!("the Redis server refused the login: {e}");
@@ -199,6 +206,7 @@ pub async fn connect(
     Ok(Connected {
         stream,
         command_info,
+        expires: login.expires,
     })
 }
 
@@ -230,6 +238,74 @@ async fn round_trip(
             bail!("the Redis server closed the connection");
         }
         buf.extend_from_slice(&chunk[..n]);
+    }
+}
+
+/// How long a token must still be good for when a connection opens with it.
+const TOKEN_LEFT: Duration = Duration::from_mins(20);
+
+/// What the worker sends in `AUTH`.
+#[derive(Debug)]
+pub struct Login {
+    pub user: String,
+    pub password: Secret<String>,
+    /// Set where the server drops the connection once the token expires.
+    pub expires: Option<std::time::Instant>,
+}
+
+/// Log in as the identity of `redis_user`. On Google Cloud and Azure that is
+/// the one mapped to it; there is no fallback to the worker's own.
+pub async fn identity_login(
+    logins: &limen_cloud::Logins,
+    target: &RedisTarget,
+    redis_user: &str,
+) -> anyhow::Result<Login> {
+    use limen_cloud::{Who, azure, gcp};
+    use limen_policy::discovery::Provider;
+    if target.cloud == Provider::Aws {
+        return Ok(Login {
+            user: redis_user.to_owned(),
+            password: iam_token(target, redis_user).await?,
+            expires: None,
+        });
+    }
+    if !target.tls {
+        bail!("a cloud token is only sent over TLS");
+    }
+    let identity = target
+        .identities
+        .get(redis_user)
+        .with_context(|| format!("no cloud identity is mapped to {redis_user:?}"))?;
+    match (
+        &identity.service_account,
+        &identity.client_id,
+        &identity.object_id,
+    ) {
+        (Some(sa), None, None) => {
+            // Memorystore documents no narrower scope, and an open connection
+            // outlives its token.
+            let login = logins
+                .get(Who::ServiceAccount(sa), gcp::SCOPE, Duration::from_mins(2))
+                .await
+                .map_err(anyhow::Error::msg)?;
+            Ok(Login {
+                user: "default".into(),
+                password: login.token,
+                expires: None,
+            })
+        }
+        (None, Some(client), Some(object)) => {
+            let login = logins
+                .get(Who::ManagedIdentity(client), azure::REDIS, TOKEN_LEFT)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            Ok(Login {
+                user: object.clone(),
+                password: login.token,
+                expires: Some(login.expires),
+            })
+        }
+        _ => bail!("the identity is incomplete"),
     }
 }
 

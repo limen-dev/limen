@@ -65,6 +65,24 @@ spec:
 
 **IAM (ElastiCache)** needs Redis OSS 7.0+ or Valkey 7.2+ with in-transit encryption; a user created with `authentication-mode Type=iam` whose name equals its ID, in the replication group's user group; and an IAM policy on the worker's role allowing `elasticache:Connect` on the replication group and the user. The worker signs a 15-minute token with its AWS credentials (the SDK's usual chain) and logs in again at 11 hours, because ElastiCache drops IAM connections after 12. Limen doesn't create ElastiCache users; create them in Terraform, since their ACL is your first control.
 
+**Google Cloud and Azure (unverified).** Set `cloud` and map each Redis user your roles name to its own identity. A user that isn't mapped is refused; the worker's own identity is never used instead.
+
+```yaml
+  redis:
+    endpoint: "cache-prod.westeurope.redis.azure.net:10000"
+    region: westeurope
+    cloud: azure                    # or gcp
+    identities:                     # gcp: { service_account: cache-read@acme-prod.iam.gserviceaccount.com }
+      read: { client_id: 0a1b2c3d-0000-1111-2222-333344445555, object_id: 0a1b2c3d-0000-1111-2222-333344445556 }
+```
+
+| | Server | What to grant |
+|---|---|---|
+| Google Cloud | Memorystore for Valkey with IAM authorization. Memorystore for Redis has no IAM sign-in: use `iam_auth: false` and the credentials file, with the user `default` | `roles/memorystore.dbConnectionUser` to the mapped service account, and `roles/iam.serviceAccountTokenCreator` on that account to the worker |
+| Azure | Azure Managed Redis, or Azure Cache for Redis with Entra on | an access policy for the managed identity's object id, and the identity assigned to the worker |
+
+**On Google Cloud every identity logs in as the same Redis user**, so the server can't tell a reader from a writer: there, Limen's `deny_commands` and `keys` are the only limits. Azure tokens expire, so the worker logs in again at least three minutes before. `tls` must be on, and `--redis-ca-file` must hold the CA that signs the server's certificate.
+
 **Self-hosted.** Create one ACL user per Redis user your roles name (`user read on >... ~* +@read +@connection +command`) and list their passwords in the credentials file. `+command` is needed (the worker reads `COMMAND INFO` once per session), as is `+@connection` (`HELLO`, `CLIENT SETNAME`). The dev stack's ACL is `deploy/compose/config/targets/redis/users.acl` (default user off; ACL files take no comments): `read` is read-only, `write` has everything except the admin and dangerous categories.
 
 The server sees the Redis user, not the person. The worker names each connection `limen:<session id>`, so `CLIENT LIST` and the slow log join to Limen's audit.

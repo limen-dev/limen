@@ -101,6 +101,15 @@ Stages 1 to 3 let someone run Limen on GKE or AKS with no AWS account.
 - Sources `cloud_sql`, `alloydb` (added to the plan) and `azure_database`. A partial answer fails the scan.
 - Tested with a stand-in for the clouds and a real PostgreSQL for bootstrap. **Unverified against the real services**; the MySQL statements for Azure come from a 2022 Microsoft blog post, as no reference page gives them.
 
+## As built (Redis and Kafka)
+- `cloud` and `identities` on `redis` and `kafka` targets, keyed by the user a role names, left out when default.
+- Memorystore takes every identity as the user `default`, so the server can't separate readers from writers; Limen's command and key rules do. Azure's user is the identity's object id.
+- Azure logins are renewed 15 minutes before the token expires. Google documents that open Valkey connections outlive their token, so those aren't.
+- Managed Kafka uses SASL `PLAIN` with the account's email and a token, Event Hubs `OAUTHBEARER`. An Event Hubs token is made for the namespace in `endpoint`, so that must be one.
+- Sources `memorystore`, `managed_kafka` (added to the plan), `azure_redis` and `event_hubs` (added to the plan). Cluster mode is a blocker, as Limen doesn't support it.
+- Google's reference doesn't list a bootstrap address on a Managed Kafka cluster; discovery reads `bootstrapAddress`, the name `gcloud` prints, and blocks when it is absent.
+- Tested with a stand-in only. **Unverified against the real services.**
+
 ## Not included
 - Joining components with a cloud identity. ADR-0044 is still proposed for AWS; GKE and AKS service account tokens are a better fit for a general OIDC join, decided there.
 - Sovereign clouds (Azure Government, Azure China, Google Distributed Cloud).

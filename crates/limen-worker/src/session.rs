@@ -660,6 +660,7 @@ fn admit_kafka(
         slot,
     );
     config.guard = delegated(checked);
+    config.logins = std::sync::Arc::clone(&worker.logins);
     kafka::prepare(&worker.broker, grants, config).map_err(|e| {
         // The detail names the account: it stays in the log.
         tracing::warn!(error = %e, resource = %grant.resource, "couldn't prepare the Kafka session");
@@ -729,6 +730,7 @@ async fn admit_redis(worker: &Worker, checked: &Checked) -> Result<redis::Prepar
         target,
     );
     config.guard = delegated(checked);
+    config.logins = std::sync::Arc::clone(&worker.logins);
     // Connect, TLS, login, and the command table each have their own limit;
     // this one bounds them together so the proxy isn't kept waiting.
     tokio::time::timeout(

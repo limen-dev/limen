@@ -32,6 +32,9 @@ pub struct Gcp {
     container: String,
     sql: String,
     alloydb: String,
+    memorystore: String,
+    redis: String,
+    kafka: String,
 }
 
 impl Gcp {
@@ -46,6 +49,9 @@ impl Gcp {
             container: at("https://container.googleapis.com"),
             sql: at("https://sqladmin.googleapis.com"),
             alloydb: at("https://alloydb.googleapis.com"),
+            memorystore: at("https://memorystore.googleapis.com"),
+            redis: at("https://redis.googleapis.com"),
+            kafka: at("https://managedkafka.googleapis.com"),
         })
     }
 
@@ -339,6 +345,168 @@ fn parse_alloydb(i: &Value) -> Option<Database> {
         iam: Some(i["databaseFlags"]["alloydb.iam_authentication"].as_str() == Some("on")),
         // Not documented; a connection checks it and fails closed.
         named_certificate: true,
+        labels: super::string_map(&i["labels"]),
+    })
+}
+
+/// A managed Redis or Valkey that accepts connections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cache {
+    pub id: String,
+    pub region: String,
+    /// `host:port`.
+    pub endpoint: String,
+    /// `iam`, `password` or `none`.
+    pub auth: &'static str,
+    pub tls: bool,
+    /// Whether the keys are spread over several addresses, which clients have
+    /// to follow.
+    pub clustered: bool,
+    pub labels: std::collections::BTreeMap<String, String>,
+}
+
+/// A managed Kafka cluster.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Broker {
+    pub id: String,
+    pub region: String,
+    /// The bootstrap address; empty if the answer has none.
+    pub endpoint: String,
+    pub labels: std::collections::BTreeMap<String, String>,
+}
+
+/// The region and last part of `projects/<p>/locations/<region>/<kind>/<id>`.
+fn placed(item: &Value) -> Option<(&str, &str)> {
+    let name: Vec<&str> = item["name"].as_str()?.split('/').collect();
+    let [_, _, _, region, _, id] = name[..] else {
+        return None;
+    };
+    Some((region, id))
+}
+
+impl Gcp {
+    /// Memorystore for Valkey, and Memorystore for Redis instances.
+    pub async fn caches(
+        &self,
+        token: &Secret<String>,
+        project: &str,
+        region: Option<&str>,
+    ) -> Result<Vec<Cache>, String> {
+        let path = format!(
+            "v1/projects/{project}/locations/{}/instances",
+            region.unwrap_or("-")
+        );
+        let url = format!("{}/{path}", self.memorystore);
+        let valkey = self
+            .pages(token, &url, "Memorystore instances.list")
+            .await?;
+        let url = format!("{}/{path}", self.redis);
+        let redis = self.pages(token, &url, "Redis instances.list").await?;
+        Ok(each(&valkey, "instances")
+            .filter_map(parse_valkey)
+            .chain(each(&redis, "instances").filter_map(parse_redis))
+            .collect())
+    }
+
+    /// Managed Service for Apache Kafka. It documents no way to list every
+    /// region at once, so each is asked.
+    pub async fn kafka(
+        &self,
+        token: &Secret<String>,
+        project: &str,
+        region: Option<&str>,
+    ) -> Result<Vec<Broker>, String> {
+        const WHAT: &str = "Managed Kafka clusters.list";
+        let base = format!("{}/v1/projects/{project}/locations", self.kafka);
+        let regions = match region {
+            Some(r) => vec![r.to_owned()],
+            None => each(
+                &self
+                    .pages(token, &base, "Managed Kafka locations.list")
+                    .await?,
+                "locations",
+            )
+            .filter_map(|l| l["locationId"].as_str().map(str::to_owned))
+            .collect(),
+        };
+        let mut out = Vec::new();
+        for r in regions {
+            let pages = self
+                .pages(token, &format!("{base}/{r}/clusters"), WHAT)
+                .await?;
+            out.extend(each(&pages, "clusters").filter_map(|c| {
+                let (region, id) = placed(c)?;
+                matches!(c["state"].as_str(), Some("ACTIVE" | "UPDATING")).then(|| Broker {
+                    id: format!("{region}/{id}"),
+                    region: region.to_owned(),
+                    endpoint: c["bootstrapAddress"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    labels: super::string_map(&c["labels"]),
+                })
+            }));
+        }
+        Ok(out)
+    }
+}
+
+fn parse_valkey(i: &Value) -> Option<Cache> {
+    let (region, id) = placed(i)?;
+    if !matches!(i["state"].as_str(), Some("ACTIVE" | "UPDATING")) {
+        return None;
+    }
+    let clustered = i["mode"].as_str() == Some("CLUSTER");
+    let wanted = if clustered {
+        "CONNECTION_TYPE_DISCOVERY"
+    } else {
+        "CONNECTION_TYPE_PRIMARY"
+    };
+    let connection = i["endpoints"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|e| e["connections"].as_array().into_iter().flatten())
+        .flat_map(|c| [&c["pscAutoConnection"], &c["pscConnection"]])
+        .find(|c| c["connectionType"].as_str() == Some(wanted))?;
+    Some(Cache {
+        id: format!("{region}/{id}"),
+        region: region.to_owned(),
+        endpoint: format!(
+            "{}:{}",
+            connection["ipAddress"].as_str()?,
+            connection["port"].as_u64().unwrap_or(6379)
+        ),
+        auth: match i["authorizationMode"].as_str() {
+            Some("IAM_AUTH") => "iam",
+            Some("TOKEN_AUTH") => "password",
+            _ => "none",
+        },
+        tls: i["transitEncryptionMode"].as_str() == Some("SERVER_AUTHENTICATION"),
+        clustered,
+        labels: super::string_map(&i["labels"]),
+    })
+}
+
+fn parse_redis(i: &Value) -> Option<Cache> {
+    let (region, id) = placed(i)?;
+    let serves = matches!(
+        i["state"].as_str(),
+        Some("READY" | "UPDATING" | "MAINTENANCE" | "FAILING_OVER")
+    );
+    let host = i["host"].as_str().filter(|h| !h.is_empty())?;
+    serves.then(|| Cache {
+        id: format!("redis/{region}/{id}"),
+        region: region.to_owned(),
+        endpoint: format!("{host}:{}", i["port"].as_u64().unwrap_or(6379)),
+        // It has no IAM sign-in.
+        auth: if i["authEnabled"].as_bool() == Some(true) {
+            "password"
+        } else {
+            "none"
+        },
+        tls: i["transitEncryptionMode"].as_str() == Some("SERVER_AUTHENTICATION"),
+        clustered: false,
         labels: super::string_map(&i["labels"]),
     })
 }

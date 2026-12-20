@@ -1,4 +1,5 @@
-//! Discovery on Google Cloud and Azure (ADR-0057): clusters and databases. The
+//! Discovery on Google Cloud and Azure (ADR-0057): clusters, databases,
+//! caches and brokers. The
 //! calls are read-only lists, made with the worker's own identity or, on
 //! Google Cloud, a service account it may impersonate.
 
@@ -112,6 +113,37 @@ impl Scope {
                     found(m, account, &d.region, &d.id, d.endpoint, &d.tags, &facts)
                 })
                 .collect()),
+            (Client::Gcp(gcp), Source::Memorystore) => Ok(gcp
+                .caches(&self.token, account, region)
+                .await?
+                .into_iter()
+                .filter_map(|c| {
+                    let facts = cache_facts(c.auth, c.tls, c.clustered);
+                    found(m, account, &c.region, &c.id, c.endpoint, &c.labels, &facts)
+                })
+                .collect()),
+            (Client::Gcp(gcp), Source::ManagedKafka) => Ok(gcp
+                .kafka(&self.token, account, region)
+                .await?
+                .into_iter()
+                .filter_map(|b| found(m, account, &b.region, &b.id, b.endpoint, &b.labels, &[]))
+                .collect()),
+            (Client::Azure(azure), Source::AzureRedis) => Ok(azure
+                .caches(&self.token, account, region)
+                .await?
+                .into_iter()
+                .filter_map(|c| {
+                    let auth = if c.iam { "iam" } else { "password" };
+                    let facts = cache_facts(auth, c.tls, c.clustered);
+                    found(m, account, &c.region, &c.id, c.endpoint, &c.tags, &facts)
+                })
+                .collect()),
+            (Client::Azure(azure), Source::EventHubs) => Ok(azure
+                .event_hubs(&self.token, account, region)
+                .await?
+                .into_iter()
+                .filter_map(|b| found(m, account, &b.region, &b.id, b.endpoint, &b.tags, &[]))
+                .collect()),
             (_, source) => Err(format!(
                 "{} is not a source of this provider",
                 source.as_str()
@@ -133,4 +165,12 @@ fn database_facts(
         facts.push(("iam_auth", iam.to_string()));
     }
     facts
+}
+
+fn cache_facts(auth: &str, tls: bool, clustered: bool) -> [(&'static str, String); 3] {
+    [
+        ("auth", auth.to_owned()),
+        ("tls", tls.to_string()),
+        ("clustered", clustered.to_string()),
+    ]
 }

@@ -206,19 +206,7 @@ async fn databases_are_found_and_wait_for_their_identities() {
         ["one", "two", "europe-west1/main/primary"],
         "every page"
     );
-    let propose = |d: &DiscoveryDoc, i: usize| {
-        let item = &scan.items[i];
-        let found = limen_policy::discovery::Found {
-            source: limen_policy::discovery::Source::parse(&item.source).expect("source"),
-            account: item.account.clone(),
-            region: item.region.clone(),
-            provider_id: item.provider_id.clone(),
-            target: item.target.clone(),
-            tags: item.tags.clone().into_iter().collect(),
-            facts: item.facts.clone().into_iter().collect(),
-        };
-        limen_policy::discovery::propose(d, item.matcher as usize, &found).expect("proposal")
-    };
+    let propose = |d: &DiscoveryDoc, i: usize| proposed(d, &scan, i);
     assert_eq!(propose(&bare, 0).blockers.len(), 2, "identities and a CA");
     let ready = doc(&text(
         ", login: { tls_ca_file: /etc/limen/ca.pem, identities: { limen_ro: { service_account: limen-ro@acme-prod.iam.gserviceaccount.com } } }",
@@ -295,4 +283,147 @@ async fn azure_databases_of_both_engines_are_found() {
             ("mysql/blue/my", "my.mysql.database.azure.com:3306", None),
         ]
     );
+}
+
+/// A found item as the control plane would propose it.
+fn proposed(d: &DiscoveryDoc, scan: &super::Scan, i: usize) -> limen_policy::discovery::Proposal {
+    let item = &scan.items[i];
+    let found = limen_policy::discovery::Found {
+        source: limen_policy::discovery::Source::parse(&item.source).expect("source"),
+        account: item.account.clone(),
+        region: item.region.clone(),
+        provider_id: item.provider_id.clone(),
+        target: item.target.clone(),
+        tags: item.tags.clone().into_iter().collect(),
+        facts: item.facts.clone().into_iter().collect(),
+    };
+    limen_policy::discovery::propose(d, item.matcher as usize, &found).expect("proposal")
+}
+
+#[tokio::test]
+async fn caches_and_brokers_are_found_on_google_cloud() {
+    let valkey = |name: &str, mode: &str, kind: &str, auth: &str| {
+        json!({
+            "name": format!("projects/p/locations/europe-west1/instances/{name}"), "state": "ACTIVE", "mode": mode,
+            "authorizationMode": auth, "transitEncryptionMode": "SERVER_AUTHENTICATION",
+            "endpoints": [{ "connections": [{ "pscAutoConnection": { "ipAddress": "10.0.0.5", "port": 6379, "connectionType": kind } }] }],
+        })
+    };
+    let old = json!({
+        "name": "projects/p/locations/europe-west1/instances/old", "state": "READY",
+        "host": "10.0.0.9", "port": 6378, "authEnabled": true, "transitEncryptionMode": "SERVER_AUTHENTICATION",
+    });
+    let (url, _) = fake_clouds::start(World {
+        service_account: "reader@acme-prod.iam.gserviceaccount.com".into(),
+        lists: [
+            // Both services answer at this path; each reads only its own shape.
+            ("/locations/-/instances".to_owned(), vec![json!({ "instances": [
+                valkey("one", "CLUSTER_DISABLED", "CONNECTION_TYPE_PRIMARY", "IAM_AUTH"),
+                valkey("wide", "CLUSTER", "CONNECTION_TYPE_DISCOVERY", "IAM_AUTH"),
+                old,
+            ]})]),
+            ("/locations".to_owned(), vec![json!({ "locations": [{ "locationId": "europe-west1" }, { "locationId": "us-east1" }] })]),
+            ("/locations/europe-west1/clusters".to_owned(), vec![json!({ "clusters": [
+                { "name": "projects/1/locations/europe-west1/clusters/events", "state": "ACTIVE", "bootstrapAddress": "bootstrap.events.example:9092" },
+                { "name": "projects/1/locations/europe-west1/clusters/silent", "state": "ACTIVE" },
+            ]})]),
+            ("/locations/us-east1/clusters".to_owned(), vec![json!({})]),
+        ]
+        .into(),
+        ..World::default()
+    })
+    .await;
+    let login = "login: { identities: { app: { service_account: events-app@acme-prod.iam.gserviceaccount.com } } }";
+    let d = doc(&format!(
+        "  provider: gcp\n  accounts: [{{ project: acme-prod, service_account: reader@acme-prod.iam.gserviceaccount.com }}]\n  regions: [all]\n  match: [{{ type: memorystore, {login} }}, {{ type: managed_kafka, {login} }}]\n"
+    ));
+    let scan = scan_cloud(Some(&url), &d).await;
+    assert_eq!(scan.errors, vec![]);
+    let ids: Vec<&str> = scan.items.iter().map(|i| i.provider_id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "europe-west1/one",
+            "europe-west1/wide",
+            "redis/europe-west1/old",
+            "europe-west1/events",
+            "europe-west1/silent"
+        ]
+    );
+    for (i, blocker) in [
+        (0, None),
+        (1, Some("cluster mode")),
+        (2, None),
+        (3, None),
+        (4, Some("bootstrap")),
+    ] {
+        let p = proposed(&d, &scan, i);
+        match blocker {
+            Some(b) => assert!(
+                p.blockers.len() == 1 && p.blockers[0].contains(b),
+                "{:?}",
+                p.blockers
+            ),
+            None => {
+                assert_eq!(p.blockers, Vec::<String>::new());
+                limen_policy::discovery::resource_doc(
+                    &p.name,
+                    &p.labels,
+                    &p.spec,
+                    &d.spec.worker_selector,
+                )
+                .expect("a valid resource");
+            }
+        }
+    }
+    assert_eq!(proposed(&d, &scan, 2).spec["redis"]["iam_auth"], false);
+}
+
+#[tokio::test]
+async fn caches_and_event_hubs_are_found_on_azure() {
+    let id = |kind: &str, name: &str| {
+        format!("/subscriptions/{SUBSCRIPTION}/resourceGroups/Blue/providers/{kind}/{name}")
+    };
+    let hub = |name: &str, sku: &str| json!({ "id": id("Microsoft.EventHub/namespaces", name), "name": name, "location": "westeurope", "sku": { "name": sku }, "properties": { "status": "Active" } });
+    let (url, _) = fake_clouds::start(World {
+        lists: [
+            ("/providers/Microsoft.Cache/redis".to_owned(), vec![json!({ "value": [{
+                "id": id("Microsoft.Cache/Redis", "classic"), "name": "classic", "location": "West Europe",
+                "properties": { "provisioningState": "Succeeded", "hostName": "classic.redis.cache.windows.net", "sslPort": 6380, "redisConfiguration": { "aad-enabled": "true" } },
+            }]})]),
+            ("/providers/Microsoft.Cache/redisEnterprise".to_owned(), vec![json!({ "value": [{
+                "id": id("Microsoft.Cache/redisEnterprise", "new"), "name": "new", "location": "West Europe",
+                "properties": { "provisioningState": "Succeeded", "hostName": "new.westeurope.redis.azure.net" },
+            }]})]),
+            ("/resourceGroups/blue/providers/Microsoft.Cache/redisEnterprise/new/databases".to_owned(), vec![json!({ "value": [
+                { "name": "default", "properties": { "port": 10000, "clientProtocol": "Encrypted", "clusteringPolicy": "OSSCluster" } },
+            ]})]),
+            ("/providers/Microsoft.EventHub/namespaces".to_owned(), vec![json!({ "value": [hub("Events", "Standard"), hub("small", "Basic")] })]),
+        ]
+        .into(),
+        ..World::default()
+    })
+    .await;
+    let login = format!(
+        "login: {{ identities: {{ app: {{ client_id: {SUBSCRIPTION}, object_id: {SUBSCRIPTION} }} }} }}"
+    );
+    let d = doc(&format!(
+        "  provider: azure\n  accounts: [{{ subscription: {SUBSCRIPTION} }}]\n  regions: [westeurope]\n  match: [{{ type: azure_redis, {login} }}, {{ type: event_hubs, {login} }}]\n"
+    ));
+    let scan = scan_cloud(Some(&url), &d).await;
+    assert_eq!(scan.errors, vec![]);
+    let targets: Vec<&str> = scan.items.iter().map(|i| i.target.as_str()).collect();
+    assert_eq!(
+        targets,
+        [
+            "classic.redis.cache.windows.net:6380",
+            "new.westeurope.redis.azure.net:10000",
+            "events.servicebus.windows.net:9093"
+        ]
+    );
+    assert_eq!(proposed(&d, &scan, 0).blockers, Vec::<String>::new());
+    assert!(proposed(&d, &scan, 1).blockers[0].contains("cluster mode"));
+    let p = proposed(&d, &scan, 2);
+    limen_policy::discovery::resource_doc(&p.name, &p.labels, &p.spec, &d.spec.worker_selector)
+        .expect("a valid resource");
 }

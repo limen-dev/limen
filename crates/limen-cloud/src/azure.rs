@@ -18,6 +18,8 @@ pub const STORAGE: &str = "https://storage.azure.com";
 pub const VAULT: &str = "https://vault.azure.net";
 /// Logging in to a PostgreSQL or MySQL flexible server.
 pub const DATABASE: &str = "https://ossrdbms-aad.database.windows.net";
+/// Logging in to a Redis.
+pub const REDIS: &str = "https://redis.azure.com";
 const AKS_API_VERSION: &str = "2024-09-01";
 
 /// What the AKS workload identity webhook puts in a pod.
@@ -333,6 +335,172 @@ fn parse_database(s: &Value, engine: &'static str, port: u16) -> Option<Database
             .then(|| p["authConfig"]["activeDirectoryAuth"].as_str() == Some("Enabled")),
         tags: super::string_map(&s["tags"]),
     })
+}
+
+/// An Azure Managed Redis or Azure Cache for Redis that accepts connections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cache {
+    pub id: String,
+    pub region: String,
+    /// `host:port`.
+    pub endpoint: String,
+    /// Whether Entra sign-in is on.
+    pub iam: bool,
+    pub tls: bool,
+    /// Whether the keys are spread over several addresses, which clients have
+    /// to follow.
+    pub clustered: bool,
+    pub tags: BTreeMap<String, String>,
+}
+
+/// An Event Hubs namespace with the Kafka endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Broker {
+    pub id: String,
+    pub region: String,
+    /// `<namespace>.servicebus.windows.net:9093`.
+    pub endpoint: String,
+    pub tags: BTreeMap<String, String>,
+}
+
+impl Azure {
+    pub async fn caches(
+        &self,
+        token: &Secret<String>,
+        subscription: &str,
+        region: Option<&str>,
+    ) -> Result<Vec<Cache>, String> {
+        const MANAGED: &str = "Microsoft.Cache/redisEnterprise";
+        const VERSION: &str = "2025-07-01";
+        let wanted = |v: &Value| region.is_none_or(|r| location(v).as_deref() == Some(r));
+        let mut out: Vec<Cache> = self
+            .list(token, subscription, "Microsoft.Cache/redis", "2024-11-01")
+            .await?
+            .iter()
+            .filter(|c| wanted(c))
+            .filter_map(parse_cache)
+            .collect();
+        let clusters = self.list(token, subscription, MANAGED, VERSION).await?;
+        for c in clusters.iter().filter(|c| wanted(c)) {
+            // The port and the way in are the database's, one call for each.
+            let (Some(group), Some(name)) = (
+                c["id"].as_str().and_then(resource_group),
+                c["name"].as_str(),
+            ) else {
+                continue;
+            };
+            let mut url = parse(&self.management)?;
+            url.path_segments_mut()
+                .map_err(|()| "bad Azure address")?
+                .extend(["subscriptions", subscription, "resourceGroups", &group])
+                .extend(["providers", "Microsoft.Cache", "redisEnterprise", name])
+                .push("databases");
+            url.query_pairs_mut().append_pair("api-version", VERSION);
+            let v = super::get(&self.api, url, token, "redisEnterprise databases").await?;
+            out.extend(
+                v["value"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|d| parse_managed(c, &group, d)),
+            );
+        }
+        Ok(out)
+    }
+
+    pub async fn event_hubs(
+        &self,
+        token: &Secret<String>,
+        subscription: &str,
+        region: Option<&str>,
+    ) -> Result<Vec<Broker>, String> {
+        let items = self
+            .list(
+                token,
+                subscription,
+                "Microsoft.EventHub/namespaces",
+                "2024-01-01",
+            )
+            .await?;
+        Ok(items
+            .iter()
+            .filter_map(parse_event_hubs)
+            .filter(|b| region.is_none_or(|r| r == b.region))
+            .collect())
+    }
+}
+
+fn parse_cache(c: &Value) -> Option<Cache> {
+    let p = &c["properties"];
+    if !matches!(
+        p["provisioningState"].as_str(),
+        Some("Succeeded" | "Updating" | "Scaling" | "Linking" | "Unlinking" | "ConfiguringAAD")
+    ) {
+        return None;
+    }
+    let iam = p["redisConfiguration"]["aad-enabled"]
+        .as_str()
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    Some(Cache {
+        id: format!(
+            "redis/{}/{}",
+            resource_group(c["id"].as_str()?)?,
+            c["name"].as_str()?
+        ),
+        region: location(c)?,
+        endpoint: format!("{}:{}", p["hostName"].as_str()?, p["sslPort"].as_u64()?),
+        iam,
+        tls: true,
+        clustered: p["shardCount"].as_u64().is_some_and(|n| n > 0),
+        tags: super::string_map(&c["tags"]),
+    })
+}
+
+fn parse_managed(cluster: &Value, group: &str, db: &Value) -> Option<Cache> {
+    let (c, d) = (&cluster["properties"], &db["properties"]);
+    if !matches!(
+        c["provisioningState"].as_str(),
+        Some("Succeeded" | "Updating")
+    ) {
+        return None;
+    }
+    Some(Cache {
+        id: format!(
+            "managed/{group}/{}/{}",
+            cluster["name"].as_str()?,
+            db["name"].as_str()?.rsplit('/').next()?
+        ),
+        region: location(cluster)?,
+        endpoint: format!("{}:{}", c["hostName"].as_str()?, d["port"].as_u64()?),
+        // Entra sign-in is always on here.
+        iam: true,
+        tls: d["clientProtocol"].as_str() != Some("Plaintext"),
+        clustered: !matches!(
+            d["clusteringPolicy"].as_str(),
+            Some("EnterpriseCluster" | "NoCluster")
+        ),
+        tags: super::string_map(&cluster["tags"]),
+    })
+}
+
+fn parse_event_hubs(n: &Value) -> Option<Broker> {
+    let p = &n["properties"];
+    // The Basic tier has no Kafka endpoint.
+    let kafka =
+        p["kafkaEnabled"].as_bool() != Some(false) && n["sku"]["name"].as_str() != Some("Basic");
+    let serves = !matches!(
+        p["status"].as_str(),
+        Some("Creating" | "Disabled" | "Disabling" | "Removing" | "Removed" | "Failed")
+    );
+    let name = n["name"].as_str()?;
+    (kafka && serves).then(|| {
+        Some(Broker {
+            id: format!("{}/{name}", resource_group(n["id"].as_str()?)?),
+            region: location(n)?,
+            endpoint: format!("{}.servicebus.windows.net:9093", name.to_lowercase()),
+            tags: super::string_map(&n["tags"]),
+        })
+    })?
 }
 
 #[cfg(test)]

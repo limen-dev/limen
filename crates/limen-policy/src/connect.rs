@@ -268,6 +268,10 @@ resource "google_project_iam_custom_role" "discovery" {{
     "alloydb.instances.list",
     "cloudsql.instances.list",
     "container.clusters.list",
+    "managedkafka.clusters.list",
+    "managedkafka.locations.list",
+    "memorystore.instances.list",
+    "redis.instances.list",
   ]
 }}
 
@@ -324,9 +328,13 @@ resource "azurerm_role_definition" "discovery" {{
   assignable_scopes = ["/subscriptions/{subscription}"]
   permissions {{
     actions = [
+      "Microsoft.Cache/redis/read",
+      "Microsoft.Cache/redisEnterprise/databases/read",
+      "Microsoft.Cache/redisEnterprise/read",
       "Microsoft.ContainerService/managedClusters/read",
       "Microsoft.DBforMySQL/flexibleServers/read",
       "Microsoft.DBforPostgreSQL/flexibleServers/read",
+      "Microsoft.EventHub/namespaces/read",
     ]
   }}
 }}

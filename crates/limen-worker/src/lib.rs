@@ -282,7 +282,7 @@ pub struct Worker {
     pub(crate) db_registry: Arc<db::Registry>,
     aws: Arc<tokio::sync::OnceCell<Result<db::iam::CredentialSource, String>>>,
     /// Tokens of the roles' identities on Google Cloud and Azure.
-    logins: Arc<limen_cloud::Logins>,
+    pub(crate) logins: Arc<limen_cloud::Logins>,
     /// The cluster this worker serves, if it is a kube worker (ADR-0038).
     pub(crate) kube: Option<Arc<kube::Upstream>>,
     audit_spool: limen_audit::spool::Spool,
