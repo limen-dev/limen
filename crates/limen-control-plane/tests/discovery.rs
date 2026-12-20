@@ -23,6 +23,7 @@ use limen_testkit::users::{ADMIN, ONCALL};
 use limen_tunnel::connect::TracedChannel as Channel;
 use limen_tunnel::tls::Identity;
 use rustls_pki_types::CertificateDer;
+use sqlx::Connection as _;
 use tonic::Code;
 
 const WORKER_TOKEN: &str = "static-worker-token-0123456789abcdef0123456789";
@@ -891,4 +892,11 @@ async fn an_admin_sees_why_a_scan_failed() {
     // The next good scan replaces it.
     report(vec![]).await;
     assert!(scans().await[0].errors.is_empty());
+    // A worker the document no longer selects says nothing about the account.
+    let mut db = sqlx::PgConnection::connect(&r.h.db_url).await.expect("db");
+    sqlx::query("UPDATE components SET labels = '{\"pool\": \"other\"}' WHERE kind = 'worker'")
+        .execute(&mut db)
+        .await
+        .expect("relabel");
+    assert!(scans().await.is_empty());
 }

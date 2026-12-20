@@ -415,10 +415,13 @@ async fn record_scan(
     .map_err(|e| internal("recording a scan", e))
 }
 
-/// The last scan of each document in policy, by each worker that ran it.
+/// The last scan of each document in policy, by each worker that still runs
+/// it: one its selector no longer picks says nothing about the account now.
 pub async fn scans(state: &AppState) -> Result<Vec<ScanStatus>, Status> {
     let rows = sqlx::query(
-        "SELECT document, worker, scanned_at, found, errors FROM discovery_scans ORDER BY document, worker",
+        "SELECT s.document, s.worker, s.scanned_at, s.found, s.errors, c.labels
+           FROM discovery_scans s LEFT JOIN components c ON c.id = s.worker
+          ORDER BY s.document, s.worker",
     )
     .fetch_all(&state.db)
     .await
@@ -448,11 +451,15 @@ pub async fn scans(state: &AppState) -> Result<Vec<ScanStatus>, Status> {
             })
         };
         let s = read().map_err(|e| internal("reading a scan", e))?;
-        if base
-            .policy
-            .discovery()
-            .any(|d| d.metadata.name == s.document)
-        {
+        // A worker no longer enrolled keeps its scan until the daily sweep.
+        let labels: Option<BTreeMap<String, String>> = r
+            .try_get::<Option<Value>, _>("labels")
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_value(v).ok());
+        if base.policy.discovery().any(|d| {
+            d.metadata.name == s.document && labels.as_ref().is_none_or(|l| d.spec.worker_runs(l))
+        }) {
             out.push(s);
         }
     }
