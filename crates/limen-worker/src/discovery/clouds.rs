@@ -8,7 +8,7 @@ use limen_cloud::gcp::{Gcp, SCOPE};
 use limen_core::secret::Secret;
 use limen_policy::discovery::{DiscoveryAccount, DiscoveryMatch, Found, Provider, Source};
 
-use super::sources::found;
+use super::sources::{MAX_CONSOLE_FETCHES, found};
 
 /// How long an impersonated token lasts: a scan, not a day.
 const TOKEN_LIFETIME: std::time::Duration = std::time::Duration::from_mins(15);
@@ -70,6 +70,43 @@ impl Scope {
         region: Option<&str>,
     ) -> Result<Vec<Found>, String> {
         match (&self.client, m.source) {
+            (Client::Gcp(gcp), Source::Gce) => {
+                let mut out = Vec::new();
+                for i in gcp.instances(&self.token, account, region).await? {
+                    let id = format!("{}/{}", i.zone, i.name);
+                    let target = ssh_target(m, &i.address);
+                    let Some(mut f) = found(m, account, &i.region, &id, target, &i.labels, &[])
+                    else {
+                        continue;
+                    };
+                    // One instance without a key is not a failed scan.
+                    if out.len() < MAX_CONSOLE_FETCHES
+                        && let Ok(Some(key)) = gcp.host_key(&self.token, account, &i).await
+                    {
+                        f.facts.insert("host_key".into(), key);
+                    }
+                    out.push(f);
+                }
+                Ok(out)
+            }
+            (Client::Azure(azure), Source::AzureVm) => {
+                let mut out = Vec::new();
+                for v in azure.machines(&self.token, account, region).await? {
+                    let id = format!("{}/{}", v.resource_group, v.name);
+                    let target = ssh_target(m, &v.address);
+                    let Some(mut f) = found(m, account, &v.region, &id, target, &v.tags, &[])
+                    else {
+                        continue;
+                    };
+                    if out.len() < MAX_CONSOLE_FETCHES
+                        && let Ok(Some(key)) = azure.host_key(&self.token, account, &v).await
+                    {
+                        f.facts.insert("host_key".into(), key);
+                    }
+                    out.push(f);
+                }
+                Ok(out)
+            }
             (Client::Gcp(gcp), Source::Gke) => Ok(gcp
                 .clusters(&self.token, account, region)
                 .await?
@@ -150,6 +187,10 @@ impl Scope {
             )),
         }
     }
+}
+
+fn ssh_target(m: &DiscoveryMatch, address: &str) -> String {
+    format!("{address}:{}", m.ssh.as_ref().map_or(22, |s| s.port))
 }
 
 fn database_facts(

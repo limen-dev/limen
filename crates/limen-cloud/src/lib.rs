@@ -226,6 +226,36 @@ async fn object(req: reqwest::RequestBuilder, what: &str, max: usize) -> Result<
     read(resp, what, max).await.map_err(GetError::Failed)
 }
 
+/// The best SSH host key in a machine's boot log: cloud-init prints the public
+/// keys between two marker lines.
+#[must_use]
+pub fn host_key_in_log(text: &str) -> Option<String> {
+    let block = text
+        .split("-----BEGIN SSH HOST KEY KEYS-----")
+        .nth(1)?
+        .split("-----END SSH HOST KEY KEYS-----")
+        .next()?;
+    best_host_key(block.lines().map(str::trim))
+}
+
+/// Ed25519 first, then ECDSA, then whatever else, as `type base64`.
+fn best_host_key<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String> {
+    let keys: Vec<&str> = lines
+        .filter(|l| l.starts_with("ssh-") || l.starts_with("ecdsa-"))
+        .collect();
+    let pick = ["ssh-ed25519 ", "ecdsa-sha2-nistp256 "]
+        .iter()
+        .find_map(|p| keys.iter().find(|k| k.starts_with(p)))
+        .or_else(|| keys.first())?;
+    // `type base64 comment` → `type base64`.
+    Some(
+        pick.split_whitespace()
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
 /// Object names go into request paths: one with an empty, `.` or `..` segment
 /// would name another object than the one asked for.
 fn check_key(key: &str) -> Result<(), String> {

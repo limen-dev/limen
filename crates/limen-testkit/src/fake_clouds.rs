@@ -25,6 +25,8 @@ pub struct World {
     /// Any other list, by the path after the project or subscription, such as
     /// `/instances`: its pages.
     pub lists: BTreeMap<String, Vec<Value>>,
+    /// The serial log of each Azure machine with boot diagnostics, by name.
+    pub serial_logs: BTreeMap<String, String>,
     /// Identities that may be used to log in (a service account's email or a
     /// managed identity's client id), and the token each gets.
     pub logins: BTreeMap<String, String>,
@@ -161,6 +163,12 @@ async fn handle(
             }
             v
         }
+        (_, p) if p.ends_with("/retrieveBootDiagnosticsData") || p.starts_with("/serial/") => {
+            let seen = format!("{method} {path}");
+            let answer = serial_log(&w, &base, &method, p, &query, &headers);
+            w.seen.push(seen);
+            return answer;
+        }
         (_, p) if p.contains("/cryptoKeyVersions/") || p.starts_with("/keys/") => {
             return key_service(&mut w, &method, &uri, &query, bearer, &body);
         }
@@ -198,6 +206,37 @@ async fn handle(
     };
     w.seen.push(format!("{method} {path}"));
     (StatusCode::OK, answer.to_string().into())
+}
+
+/// An Azure machine's serial log: a link for the caller's token, then the log
+/// for the link alone.
+fn serial_log(
+    w: &World,
+    base: &str,
+    method: &Method,
+    path: &str,
+    query: &BTreeMap<String, String>,
+    headers: &HeaderMap,
+) -> (StatusCode, Bytes) {
+    let token = headers.get("authorization").and_then(|v| v.to_str().ok());
+    if let Some(vm) = path.strip_prefix("/serial/") {
+        // The link carries its own right: a token here is one leaked.
+        if method != Method::GET || token.is_some() || !query.contains_key("sig") {
+            return refuse(StatusCode::FORBIDDEN, "wants the link alone");
+        }
+        let log = w.serial_logs.get(vm).cloned().unwrap_or_default();
+        return (StatusCode::OK, log.into());
+    }
+    let vm = path.rsplit('/').nth(1).unwrap_or_default();
+    if method != Method::POST || token != Some("Bearer azure") || !query.contains_key("api-version")
+    {
+        return refuse(StatusCode::UNAUTHORIZED, "no token or version");
+    }
+    if !w.serial_logs.contains_key(vm) {
+        return refuse(StatusCode::CONFLICT, "boot diagnostics are off");
+    }
+    let link = json!({ "serialConsoleLogBlobUri": format!("{base}/serial/{vm}?sig=s") });
+    (StatusCode::OK, link.to_string().into())
 }
 
 /// Cloud KMS (`/v1/projects/.../cryptoKeyVersions/N`) and Key Vault

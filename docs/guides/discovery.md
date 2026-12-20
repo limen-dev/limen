@@ -99,6 +99,19 @@ spec:
 
 **The cluster name is the full one.** GKE names are unique only within a location and AKS names within a resource group, so `kubernetes.cluster_name` is `<project>/<location>/<name>` or `<subscription>/<resource group>/<name>` (the group in lower case). Start the cluster's worker with exactly that `--kube-cluster`.
 
+## Virtual machines on Google Cloud and Azure
+
+`type: gce` finds running Compute Engine instances and `type: azure_vm` running Azure virtual machines. They become `ssh` resources at their primary private address (`ssh.port` changes the port; `private_dns` is for EC2 only), named `<zone>/<name>` or `<resource group>/<name>` unless `name_template` says otherwise.
+
+The worker refuses a host it can't verify, so a machine whose SSH host key isn't known **can't be accepted**, and the proposal says why. To make it known:
+
+| | Turn on | Where the key comes from |
+|---|---|---|
+| Google Cloud | the metadata `enable-guest-attributes=TRUE`, before the machine boots | the guest agent publishes it as a guest attribute |
+| Azure | boot diagnostics, on an image whose cloud-init prints the host keys (most Linux images) | the serial log |
+
+Anyone with root on a machine can change what it publishes there, as on EC2: the key proves the machine is the one discovery saw, not that it is healthy. A serial log can hold whatever the machine printed; the worker reads at most 4 MB, keeps only the key, and logs nothing else. Keys are read for the first 100 machines of each scan.
+
 ## Databases on Google Cloud and Azure
 
 `type: cloud_sql` and `alloydb` (Google Cloud) and `azure_database` (PostgreSQL and MySQL flexible servers) become `postgres` or `mysql` resources. The cloud can't say which identity each role uses or which CA to trust, so the matcher does, for everything it finds:
@@ -136,8 +149,8 @@ The worker uses the identity it runs as; key files are not supported.
 
 | | Where the token comes from | What to grant |
 |---|---|---|
-| Google Cloud | the metadata server: Compute Engine, or GKE with Workload Identity Federation | `container.clusters.list`, `cloudsql.instances.list`, `alloydb.instances.list`, `memorystore.instances.list`, `redis.instances.list`, `managedkafka.clusters.list` and `managedkafka.locations.list` on each project, for the sources you use, in a custom role (`roles/container.clusterViewer` has it too, but also lets the holder connect to clusters). With `service_account`, grant it to that account, and give the worker's identity `roles/iam.serviceAccountTokenCreator` on that account only |
-| Azure | AKS workload identity when the pod has it, else the VM's managed identity (`AZURE_CLIENT_ID` picks a user-assigned one) | `Microsoft.ContainerService/managedClusters/read`, `Microsoft.DBforPostgreSQL/flexibleServers/read`, `Microsoft.DBforMySQL/flexibleServers/read`, `Microsoft.Cache/redis/read`, `Microsoft.Cache/redisEnterprise/read`, `Microsoft.Cache/redisEnterprise/databases/read` and `Microsoft.EventHub/namespaces/read` on each subscription (a custom role, or `Reader`) |
+| Google Cloud | the metadata server: Compute Engine, or GKE with Workload Identity Federation | `compute.instances.list`, `compute.instances.getGuestAttributes`, `container.clusters.list`, `cloudsql.instances.list`, `alloydb.instances.list`, `memorystore.instances.list`, `redis.instances.list`, `managedkafka.clusters.list` and `managedkafka.locations.list` on each project, for the sources you use, in a custom role (`roles/container.clusterViewer` has it too, but also lets the holder connect to clusters). With `service_account`, grant it to that account, and give the worker's identity `roles/iam.serviceAccountTokenCreator` on that account only |
+| Azure | AKS workload identity when the pod has it, else the VM's managed identity (`AZURE_CLIENT_ID` picks a user-assigned one) | `Microsoft.Compute/virtualMachines/read`, `Microsoft.Compute/virtualMachines/retrieveBootDiagnosticsData/action`, `Microsoft.Network/networkInterfaces/read`, `Microsoft.ContainerService/managedClusters/read`, `Microsoft.DBforPostgreSQL/flexibleServers/read`, `Microsoft.DBforMySQL/flexibleServers/read`, `Microsoft.Cache/redis/read`, `Microsoft.Cache/redisEnterprise/read`, `Microsoft.Cache/redisEnterprise/databases/read` and `Microsoft.EventHub/namespaces/read` on each subscription (a custom role; `Reader` covers all but the boot diagnostics, so machines would have no host key) |
 
 In the Helm chart, set `discovery: true` on the worker group and annotate its `serviceAccount`: `iam.gke.io/gcp-service-account: <account>` on GKE, or `azure.workload.identity/client-id: <client id>` on AKS, which also needs `podLabels: { azure.workload.identity/use: "true" }`.
 

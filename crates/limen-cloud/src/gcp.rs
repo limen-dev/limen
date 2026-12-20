@@ -35,6 +35,7 @@ pub struct Gcp {
     memorystore: String,
     redis: String,
     kafka: String,
+    compute: String,
 }
 
 impl Gcp {
@@ -52,6 +53,7 @@ impl Gcp {
             memorystore: at("https://memorystore.googleapis.com"),
             redis: at("https://redis.googleapis.com"),
             kafka: at("https://managedkafka.googleapis.com"),
+            compute: at("https://compute.googleapis.com"),
         })
     }
 
@@ -507,6 +509,93 @@ fn parse_redis(i: &Value) -> Option<Cache> {
         },
         tls: i["transitEncryptionMode"].as_str() == Some("SERVER_AUTHENTICATION"),
         clustered: false,
+        labels: super::string_map(&i["labels"]),
+    })
+}
+
+/// A running Compute Engine instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Instance {
+    pub name: String,
+    pub zone: String,
+    pub region: String,
+    /// The private address of its first network interface.
+    pub address: String,
+    pub labels: std::collections::BTreeMap<String, String>,
+}
+
+impl Gcp {
+    pub async fn instances(
+        &self,
+        token: &Secret<String>,
+        project: &str,
+        region: Option<&str>,
+    ) -> Result<Vec<Instance>, String> {
+        const WHAT: &str = "Compute instances.aggregatedList";
+        // returnPartialSuccess stays off, its default: a zone that is down
+        // fails the call instead of leaving its instances out.
+        let url = format!(
+            "{}/compute/v1/projects/{project}/aggregated/instances",
+            self.compute
+        );
+        let mut out = Vec::new();
+        for page in self.pages(token, &url, WHAT).await? {
+            for (_, scope) in page["items"].as_object().into_iter().flatten() {
+                // Every empty zone has this one.
+                if scope["warning"]["code"]
+                    .as_str()
+                    .is_some_and(|c| c != "NO_RESULTS_ON_PAGE")
+                {
+                    return Err(format!("{WHAT}: the answer leaves out part of the project"));
+                }
+                out.extend(
+                    each(std::slice::from_ref(scope), "instances")
+                        .filter_map(parse_instance)
+                        .filter(|i| region.is_none_or(|r| r == i.region)),
+                );
+            }
+        }
+        Ok(out)
+    }
+
+    /// The SSH host key an instance published as a guest attribute. An error
+    /// is also how the API says there are none.
+    pub async fn host_key(
+        &self,
+        token: &Secret<String>,
+        project: &str,
+        instance: &Instance,
+    ) -> Result<Option<String>, String> {
+        let mut url = parse(&format!(
+            "{}/compute/v1/projects/{project}/zones/{}/instances/{}/getGuestAttributes",
+            self.compute, instance.zone, instance.name
+        ))?;
+        url.query_pairs_mut().append_pair("queryPath", "hostkeys/");
+        let v = super::get(&self.api, url, token, "Compute getGuestAttributes").await?;
+        // One attribute for each key: the type, and the key in base64.
+        let keys: Vec<String> = v["queryValue"]["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| {
+                let (kind, value) = (i["key"].as_str()?, i["value"].as_str()?.trim());
+                Some(format!("{kind} {value}"))
+            })
+            .collect();
+        Ok(super::best_host_key(keys.iter().map(String::as_str)))
+    }
+}
+
+fn parse_instance(i: &Value) -> Option<Instance> {
+    if i["status"].as_str() != Some("RUNNING") {
+        return None;
+    }
+    let zone = i["zone"].as_str()?.rsplit('/').next()?;
+    Some(Instance {
+        name: i["name"].as_str()?.to_owned(),
+        zone: zone.to_owned(),
+        region: zone.rsplit_once('-')?.0.to_owned(),
+        address: i["networkInterfaces"][0]["networkIP"].as_str()?.to_owned(),
         labels: super::string_map(&i["labels"]),
     })
 }

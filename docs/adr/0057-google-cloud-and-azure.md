@@ -110,6 +110,14 @@ Stages 1 to 3 let someone run Limen on GKE or AKS with no AWS account.
 - Google's reference doesn't list a bootstrap address on a Managed Kafka cluster; discovery reads `bootstrapAddress`, the name `gcloud` prints, and blocks when it is absent.
 - Tested with a stand-in only. **Unverified against the real services.**
 
+## As built (virtual machines)
+- Sources `gce` and `azure_vm`: running machines, as SSH resources at their private address.
+- The host key comes from guest attributes on Google Cloud, and from the serial log in boot diagnostics on Azure. Without one the machine waits with a blocker.
+- Azure's boot diagnostics right is an action, not a read, so `Reader` doesn't have it. The link it returns is a credential: it is followed only to Azure Storage, without the worker's token, and never logged.
+- A zone missing from Compute Engine's answer fails the scan.
+- No reference page we found gives the format of the host key attributes; the worker expects the key type as the name and its base64 as the value.
+- Tested with a stand-in only. **Unverified against the real services.**
+
 ## Not included
 - Joining components with a cloud identity. ADR-0044 is still proposed for AWS; GKE and AKS service account tokens are a better fit for a general OIDC join, decided there.
 - Sovereign clouds (Azure Government, Azure China, Google Distributed Cloud).

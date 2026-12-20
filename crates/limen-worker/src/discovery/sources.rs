@@ -15,7 +15,7 @@ use limen_cloud::xml::Node;
 /// Most pages of one listing: a bound, not an expectation.
 const MAX_PAGES: usize = 50;
 /// Most console-output fetches per scan.
-const MAX_CONSOLE_FETCHES: usize = 100;
+pub(super) const MAX_CONSOLE_FETCHES: usize = 100;
 
 /// Tags as a map, from `<Tag><Key/><Value/></Tag>` or `<item><key/><value/></item>`.
 fn tags_of(list: Option<&Node>, element: &str, key: &str, value: &str) -> BTreeMap<String, String> {
@@ -140,29 +140,7 @@ pub fn host_key_from_console(output_b64: &str) -> Option<String> {
     let raw = base64::engine::general_purpose::STANDARD
         .decode(output_b64.trim())
         .ok()?;
-    let text = String::from_utf8_lossy(&raw);
-    let block = text
-        .split("-----BEGIN SSH HOST KEY KEYS-----")
-        .nth(1)?
-        .split("-----END SSH HOST KEY KEYS-----")
-        .next()?;
-    let keys: Vec<&str> = block
-        .lines()
-        .map(str::trim)
-        .filter(|l| l.starts_with("ssh-") || l.starts_with("ecdsa-"))
-        .collect();
-    // Ed25519 first, then ECDSA, then whatever else.
-    let pick = ["ssh-ed25519", "ecdsa-sha2-nistp256"]
-        .iter()
-        .find_map(|p| keys.iter().find(|k| k.starts_with(p)))
-        .or_else(|| keys.first())?;
-    // `type base64 comment` → `type base64`.
-    Some(
-        pick.split_whitespace()
-            .take(2)
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
+    limen_cloud::host_key_in_log(&String::from_utf8_lossy(&raw))
 }
 
 async fn scan_ec2(
@@ -645,7 +623,9 @@ pub async fn scan(
         }
         Source::Elasticache => scan_elasticache(aws, creds, m, account, region).await,
         Source::Eks => scan_eks(aws, creds, m, account, region).await,
-        Source::Gke
+        Source::Gce
+        | Source::AzureVm
+        | Source::Gke
         | Source::CloudSql
         | Source::Alloydb
         | Source::Aks

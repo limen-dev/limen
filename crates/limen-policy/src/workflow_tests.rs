@@ -977,7 +977,7 @@ fn discovery_documents_refuse_what_a_tag_could_abuse() {
         (
             "    - type: rds\n      labels: { source: aws }",
             "    - type: rds\n      ssh: {}",
-            "ec2 matchers only",
+            "matchers only",
         ),
     ] {
         let yaml = DISCOVERY.replace(from, to);

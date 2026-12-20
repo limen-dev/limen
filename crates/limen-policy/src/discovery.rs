@@ -197,7 +197,7 @@ pub struct DiscoveryMatch {
     /// Labels added to everything this matcher finds.
     #[serde(default)]
     pub labels: Labels,
-    /// EC2 only: how to reach the instance.
+    /// Virtual machines only: how to reach them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<DiscoverySsh>,
     /// Google Cloud and Azure: what signing in needs that the cloud's answer
@@ -244,6 +244,10 @@ pub enum Source {
     Elasticache,
     /// EKS clusters.
     Eks,
+    /// Compute Engine instances, as SSH resources (Google Cloud).
+    Gce,
+    /// Azure virtual machines, as SSH resources.
+    AzureVm,
     /// GKE clusters (Google Cloud).
     Gke,
     /// Cloud SQL for PostgreSQL and MySQL (Google Cloud).
@@ -265,17 +269,19 @@ pub enum Source {
 }
 
 impl Source {
-    pub const ALL: [Source; 14] = [
+    pub const ALL: [Source; 16] = [
         Source::Ec2,
         Source::Rds,
         Source::Redshift,
         Source::Elasticache,
         Source::Eks,
+        Source::Gce,
         Source::Gke,
         Source::CloudSql,
         Source::Alloydb,
         Source::Memorystore,
         Source::ManagedKafka,
+        Source::AzureVm,
         Source::Aks,
         Source::AzureDatabase,
         Source::AzureRedis,
@@ -286,6 +292,8 @@ impl Source {
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "ec2" => Source::Ec2,
+            "gce" => Source::Gce,
+            "azure_vm" => Source::AzureVm,
             "rds" => Source::Rds,
             "redshift" => Source::Redshift,
             "elasticache" => Source::Elasticache,
@@ -307,6 +315,8 @@ impl Source {
     pub fn as_str(self) -> &'static str {
         match self {
             Source::Ec2 => "ec2",
+            Source::Gce => "gce",
+            Source::AzureVm => "azure_vm",
             Source::Rds => "rds",
             Source::Redshift => "redshift",
             Source::Elasticache => "elasticache",
@@ -332,6 +342,12 @@ impl Source {
         )
     }
 
+    /// Virtual machines, which become SSH resources.
+    #[must_use]
+    pub fn is_vm(self) -> bool {
+        matches!(self, Source::Ec2 | Source::Gce | Source::AzureVm)
+    }
+
     /// Caches and brokers that need an identity for each user.
     #[must_use]
     pub fn is_cloud_server(self) -> bool {
@@ -348,14 +364,17 @@ impl Source {
             Source::Ec2 | Source::Rds | Source::Redshift | Source::Elasticache | Source::Eks => {
                 Provider::Aws
             }
-            Source::Gke
+            Source::Gce
+            | Source::Gke
             | Source::CloudSql
             | Source::Alloydb
             | Source::Memorystore
             | Source::ManagedKafka => Provider::Gcp,
-            Source::Aks | Source::AzureDatabase | Source::AzureRedis | Source::EventHubs => {
-                Provider::Azure
-            }
+            Source::AzureVm
+            | Source::Aks
+            | Source::AzureDatabase
+            | Source::AzureRedis
+            | Source::EventHubs => Provider::Azure,
         }
     }
 }
@@ -469,12 +488,21 @@ pub(crate) fn validate_discovery(doc: &DiscoveryDoc) -> Result<(), PolicyError> 
 }
 
 fn validate_match(doc: &str, m: &DiscoveryMatch) -> Result<(), PolicyError> {
-    if m.ssh.is_some() && m.source != Source::Ec2 {
-        return Err(invalid(
-            "discovery",
-            doc,
-            "ssh applies to ec2 matchers only",
-        ));
+    if let Some(ssh) = &m.ssh {
+        if !m.source.is_vm() {
+            return Err(invalid(
+                "discovery",
+                doc,
+                "ssh applies to ec2, gce and azure_vm matchers only",
+            ));
+        }
+        if m.source != Source::Ec2 && ssh.address == SshAddress::PrivateDns {
+            return Err(invalid(
+                "discovery",
+                doc,
+                "ssh.address: private_dns applies to ec2 only; the other clouds' answers have no name",
+            ));
+        }
     }
     if let Some(login) = &m.login {
         validate_login(doc, m, login)?;
@@ -906,13 +934,17 @@ pub fn propose(doc: &DiscoveryDoc, matcher: usize, found: &Found) -> Result<Prop
     let fact = |k: &str| found.facts.get(k).map(String::as_str);
     let mut blockers = Vec::new();
     let (kind, spec) = match m.source {
-        Source::Ec2 => {
+        Source::Ec2 | Source::Gce | Source::AzureVm => {
             let host_key = fact("host_key").filter(|k| !k.is_empty());
             if host_key.is_none() {
-                blockers.push(
-                    "the instance's SSH host key is not known (its console output has none); the worker refuses unpinned hosts"
-                        .to_owned(),
-                );
+                let why = match m.source {
+                    Source::Gce => "guest attributes are off, or hold none",
+                    Source::AzureVm => "boot diagnostics are off, or its serial log has none",
+                    _ => "its console output has none",
+                };
+                blockers.push(format!(
+                    "the instance's SSH host key is not known ({why}); the worker refuses unpinned hosts"
+                ));
             }
             (
                 ResourceKind::Ssh,

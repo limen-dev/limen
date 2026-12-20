@@ -126,7 +126,7 @@
               "type": "null"
             }
           ],
-          "description": "EC2 only: how to reach the instance."
+          "description": "Virtual machines only: how to reach them."
         },
         "tags": {
           "additionalProperties": {
@@ -213,6 +213,16 @@
         {
           "const": "eks",
           "description": "EKS clusters.",
+          "type": "string"
+        },
+        {
+          "const": "gce",
+          "description": "Compute Engine instances, as SSH resources (Google Cloud).",
+          "type": "string"
+        },
+        {
+          "const": "azure_vm",
+          "description": "Azure virtual machines, as SSH resources.",
           "type": "string"
         },
         {

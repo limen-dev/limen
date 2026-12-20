@@ -267,6 +267,8 @@ resource "google_project_iam_custom_role" "discovery" {{
   permissions = [
     "alloydb.instances.list",
     "cloudsql.instances.list",
+    "compute.instances.getGuestAttributes",
+    "compute.instances.list",
     "container.clusters.list",
     "managedkafka.clusters.list",
     "managedkafka.locations.list",
@@ -331,10 +333,13 @@ resource "azurerm_role_definition" "discovery" {{
       "Microsoft.Cache/redis/read",
       "Microsoft.Cache/redisEnterprise/databases/read",
       "Microsoft.Cache/redisEnterprise/read",
+      "Microsoft.Compute/virtualMachines/read",
+      "Microsoft.Compute/virtualMachines/retrieveBootDiagnosticsData/action",
       "Microsoft.ContainerService/managedClusters/read",
       "Microsoft.DBforMySQL/flexibleServers/read",
       "Microsoft.DBforPostgreSQL/flexibleServers/read",
       "Microsoft.EventHub/namespaces/read",
+      "Microsoft.Network/networkInterfaces/read",
     ]
   }}
 }}

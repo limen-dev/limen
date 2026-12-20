@@ -503,6 +503,128 @@ fn parse_event_hubs(n: &Value) -> Option<Broker> {
     })?
 }
 
+/// A running virtual machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Machine {
+    pub name: String,
+    pub resource_group: String,
+    pub region: String,
+    /// The primary private address.
+    pub address: String,
+    pub tags: BTreeMap<String, String>,
+}
+
+const VM: &str = "Microsoft.Compute/virtualMachines";
+const VM_VERSION: &str = "2026-04-01";
+/// The most of a serial log that is read.
+const MAX_SERIAL_LOG: usize = 4 * 1024 * 1024;
+
+impl Azure {
+    /// Running machines. The list doesn't say what runs or where it listens,
+    /// so two more are read: run states and network interfaces.
+    pub async fn machines(
+        &self,
+        token: &Secret<String>,
+        subscription: &str,
+        region: Option<&str>,
+    ) -> Result<Vec<Machine>, String> {
+        const NIC: &str = "Microsoft.Network/networkInterfaces";
+        let machines = self.list(token, subscription, VM, VM_VERSION).await?;
+        let version = format!("{VM_VERSION}&statusOnly=true");
+        let states = self.list(token, subscription, VM, &version).await?;
+        let nics = self.list(token, subscription, NIC, "2026-03-01").await?;
+
+        let id = |v: &Value| v["id"].as_str().map(str::to_lowercase);
+        let running: std::collections::BTreeSet<String> = states
+            .iter()
+            .filter(|s| {
+                s["properties"]["instanceView"]["statuses"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|c| c["code"].as_str() == Some("PowerState/running"))
+            })
+            .filter_map(id)
+            .collect();
+        let mut addresses = BTreeMap::new();
+        for nic in &nics {
+            let p = &nic["properties"];
+            if let Some((vm, address)) = id(&p["virtualMachine"]).zip(private_address(p)) {
+                // A machine with several has one marked primary.
+                if p["primary"].as_bool() == Some(true) || !addresses.contains_key(&vm) {
+                    addresses.insert(vm, address);
+                }
+            }
+        }
+        Ok(machines
+            .iter()
+            .filter_map(|m| {
+                let id = id(m)?;
+                Some(Machine {
+                    name: m["name"].as_str()?.to_owned(),
+                    resource_group: resource_group(&id)?,
+                    region: location(m)?,
+                    address: running.get(&id).and_then(|id| addresses.get(id))?.clone(),
+                    tags: super::string_map(&m["tags"]),
+                })
+            })
+            .filter(|m| region.is_none_or(|r| r == m.region))
+            .collect())
+    }
+
+    /// The SSH host key in a machine's serial log, where cloud-init prints it.
+    /// An error is also how the API says boot diagnostics are off.
+    pub async fn host_key(
+        &self,
+        token: &Secret<String>,
+        subscription: &str,
+        machine: &Machine,
+    ) -> Result<Option<String>, String> {
+        const WHAT: &str = "retrieveBootDiagnosticsData";
+        let mut url = parse(&self.management)?;
+        url.path_segments_mut()
+            .map_err(|()| "bad Azure address")?
+            .extend(["subscriptions", subscription, "resourceGroups"])
+            .extend([&machine.resource_group, "providers", "Microsoft.Compute"])
+            .extend(["virtualMachines", &machine.name, WHAT]);
+        url.query_pairs_mut().append_pair("api-version", VM_VERSION);
+        let req = self
+            .api
+            .post(url.clone())
+            .bearer_auth(token.expose())
+            .header("content-length", "0");
+        let v = super::json(req, WHAT, super::MAX_TOKEN_RESPONSE).await?;
+        // The link is itself a credential: it is not logged, and gets no token.
+        let log = v["serialConsoleLogBlobUri"]
+            .as_str()
+            .ok_or("no serial log")?;
+        let log = parse(log)?;
+        if !is_storage(&log) && log.origin() != url.origin() {
+            return Err("the serial log is not on Azure Storage".into());
+        }
+        let body = super::object(self.api.get(log), "the serial log", MAX_SERIAL_LOG)
+            .await
+            .map_err(|_| "the serial log could not be read")?;
+        Ok(super::host_key_in_log(&String::from_utf8_lossy(&body)))
+    }
+}
+
+fn is_storage(url: &reqwest::Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str().is_some_and(|h| {
+            h.ends_with(".blob.core.windows.net") || h.ends_with(".blob.storage.azure.net")
+        })
+}
+
+fn private_address(nic: &Value) -> Option<String> {
+    let configs = nic["ipConfigurations"].as_array()?;
+    let primary = configs
+        .iter()
+        .find(|c| c["properties"]["primary"].as_bool() == Some(true));
+    let c = primary.or_else(|| configs.first())?;
+    Some(c["properties"]["privateIPAddress"].as_str()?.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

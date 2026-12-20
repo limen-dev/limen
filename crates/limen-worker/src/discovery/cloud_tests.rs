@@ -427,3 +427,100 @@ async fn caches_and_event_hubs_are_found_on_azure() {
     limen_policy::discovery::resource_doc(&p.name, &p.labels, &p.spec, &d.spec.worker_selector)
         .expect("a valid resource");
 }
+
+const LOG: &str = "boot\n-----BEGIN SSH HOST KEY KEYS-----\nssh-rsa AAAAB3 root@a\nssh-ed25519 AAAAC3 root@a\n-----END SSH HOST KEY KEYS-----\n";
+
+#[tokio::test]
+async fn compute_engine_instances_are_found_with_their_host_key() {
+    let vm = |name: &str, zone: &str, status: &str| json!({ "name": name, "status": status, "zone": format!("https://www.googleapis.com/compute/v1/projects/p/zones/{zone}"), "networkInterfaces": [{ "networkIP": "10.0.0.7" }], "labels": { "env": "prod" } });
+    let items = json!({ "items": {
+        "zones/europe-west1-b": { "instances": [vm("web", "europe-west1-b", "RUNNING"), vm("off", "europe-west1-b", "TERMINATED")] },
+        "zones/us-east1-c": { "instances": [vm("bare", "us-east1-c", "RUNNING")] },
+        "zones/us-east1-d": { "warning": { "code": "NO_RESULTS_ON_PAGE" } },
+    }});
+    let keys = json!({ "queryValue": { "items": [
+        { "namespace": "hostkeys", "key": "ssh-rsa", "value": "AAAAB3" },
+        { "namespace": "hostkeys", "key": "ssh-ed25519", "value": "AAAAC3" },
+    ]}});
+    let (url, world) = fake_clouds::start(World {
+        service_account: "reader@acme-prod.iam.gserviceaccount.com".into(),
+        lists: [
+            ("/aggregated/instances".to_owned(), vec![items]),
+            (
+                "/zones/europe-west1-b/instances/web/getGuestAttributes".to_owned(),
+                vec![keys],
+            ),
+        ]
+        .into(),
+        ..World::default()
+    })
+    .await;
+    let d = doc(
+        "  provider: gcp\n  accounts: [{ project: acme-prod, service_account: reader@acme-prod.iam.gserviceaccount.com }]\n  regions: [all]\n  match: [{ type: gce, ssh: { port: 2222 } }]\n",
+    );
+    let scan = scan_cloud(Some(&url), &d).await;
+    assert_eq!(scan.errors, vec![]);
+    let ids: Vec<&str> = scan.items.iter().map(|i| i.provider_id.as_str()).collect();
+    assert_eq!(ids, ["europe-west1-b/web", "us-east1-c/bare"]);
+    let p = proposed(&d, &scan, 0);
+    assert_eq!(p.blockers, Vec::<String>::new());
+    assert_eq!(p.spec["ssh"]["address"], "10.0.0.7:2222");
+    assert_eq!(p.spec["ssh"]["host_key"], "ssh-ed25519 AAAAC3");
+    let p = proposed(&d, &scan, 1);
+    assert!(
+        p.blockers[0].contains("guest attributes"),
+        "{:?}",
+        p.blockers
+    );
+
+    // A zone that is left out: nothing may be taken as gone.
+    world.lock().expect("world").lists.insert(
+        "/aggregated/instances".into(),
+        vec![json!({ "items": { "zones/a": { "warning": { "code": "UNREACHABLE" } } } })],
+    );
+    assert_eq!(scan_cloud(Some(&url), &d).await.errors.len(), 1);
+}
+
+#[tokio::test]
+async fn azure_machines_are_found_with_their_host_key() {
+    let id = |kind: &str, name: &str| {
+        format!("/subscriptions/{SUBSCRIPTION}/resourceGroups/Blue/providers/{kind}/{name}")
+    };
+    let vm = |name: &str, state: &str| {
+        json!({ "id": id("Microsoft.Compute/virtualMachines", name), "name": name, "location": "westeurope",
+                "properties": { "instanceView": { "statuses": [{ "code": state }] } } })
+    };
+    // Azure spells ids with either case.
+    let nic = |vm: &str, address: &str, primary: bool| {
+        json!({ "properties": { "primary": primary, "virtualMachine": { "id": id("Microsoft.Compute/virtualMachines", vm).to_uppercase() },
+                "ipConfigurations": [{ "properties": { "primary": true, "privateIPAddress": address } }] } })
+    };
+    let (url, _) = fake_clouds::start(World {
+        lists: [
+            (
+                "/providers/Microsoft.Compute/virtualMachines".to_owned(),
+                vec![json!({ "value": [vm("web", "PowerState/running"), vm("bare", "PowerState/running"), vm("off", "PowerState/deallocated")] })],
+            ),
+            (
+                "/providers/Microsoft.Network/networkInterfaces".to_owned(),
+                vec![json!({ "value": [nic("web", "10.0.0.8", false), nic("web", "10.0.0.7", true), nic("bare", "10.0.0.9", true), nic("off", "10.0.0.10", true)] })],
+            ),
+        ]
+        .into(),
+        serial_logs: [("web".to_owned(), LOG.to_owned())].into(),
+        ..World::default()
+    })
+    .await;
+    let d = doc(&format!(
+        "  provider: azure\n  accounts: [{{ subscription: {SUBSCRIPTION} }}]\n  regions: [westeurope]\n  match: [{{ type: azure_vm }}]\n"
+    ));
+    let scan = scan_cloud(Some(&url), &d).await;
+    assert_eq!(scan.errors, vec![]);
+    let ids: Vec<&str> = scan.items.iter().map(|i| i.provider_id.as_str()).collect();
+    assert_eq!(ids, ["blue/web", "blue/bare"]);
+    let p = proposed(&d, &scan, 0);
+    assert_eq!(p.blockers, Vec::<String>::new());
+    assert_eq!(p.spec["ssh"]["address"], "10.0.0.7:22");
+    assert_eq!(p.spec["ssh"]["host_key"], "ssh-ed25519 AAAAC3");
+    assert!(proposed(&d, &scan, 1).blockers[0].contains("boot diagnostics"));
+}
