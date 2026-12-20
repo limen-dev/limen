@@ -14,7 +14,6 @@
         <button type="submit" name="decision" value="certify"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#check"/></svg>Keep</button>
         <button type="submit" name="decision" value="flag" class="danger"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#x"/></svg>Remove</button>
       </div>
-      <p class="hint">Removing withholds the role from them at once and ends what they have open on it.</p>
     </form>
     {% else if i.own %}<div class="muted">This is your own access, so someone else has to review it. It is waiting for {{ i.reviewer }}.</div>
     {% else %}<div class="muted">Waiting for {{ i.reviewer }}.</div>{% endif %}

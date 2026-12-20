@@ -26,7 +26,7 @@ export const paletteFor = (base: string) => {
     { t: 'Offboarding and SCIM', h: docs('guides/offboarding/'), k: 'scim okta deactivate leaver joiner idp refresh token' },
     { t: 'Roll out to your organisation', h: docs('guides/rollout/'), k: 'rollout adopt identity provider developers certificate' },
     { t: 'Deploy on AWS or Kubernetes', h: docs('guides/deploy/'), k: 'helm terraform ecs ec2 eks aws production' },
-    { t: 'Use Limen from an AI assistant (MCP)', h: docs('guides/ai-agents/'), k: 'mcp model context protocol claude assistant read only' },
+    { t: 'AI agents', h: docs('guides/ai-agents/'), k: 'ai agent laptop ci server mcp model context protocol claude assistant read only' },
     { t: 'The web console', h: docs('guides/console/'), k: 'browser ui sessions replay dashboards audit trail' },
     { t: 'Verify the audit chain', h: docs('runbooks/audit-verify/'), k: 'hash signed prove limen audit verify' },
     { t: 'Architecture and design', h: docs('architecture/design/'), k: 'design adr' },

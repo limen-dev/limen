@@ -291,7 +291,7 @@ A static site, built and checked in CI (`website.yml`) and deployed to GitHub Pa
 |---|---|
 | T: a compromised npm package changes the site, or runs on a developer's machine | Exact versions and a lockfile, `npm ci`, Dependabot for `website/`, `npm audit` before each push (by hand). The site holds no secrets and is never deployed from a laptop: the deploy runs in Actions with only `pages: write` and `id-token: write`, from `main`, behind the same build checks |
 | I: the site tracks or leaks visitors to a third party | Fonts and scripts are self-hosted and `check-site.mjs` fails the build on any request to another origin. No analytics or cookies |
-| S: marketing says more than is true (a claim that misleads operators) | ADR-0031's "will not claim" list is enforced by `check-site.mjs`; the homepage and the status page say what is unverified |
+| S: marketing says more than is true (a claim that misleads operators) | ADR-0031's "will not claim" list is enforced by `check-site.mjs`; the homepage and the status page say what is unverified, and the homepage must label the agent features that are only planned |
 | T: a documentation page drifts from the repository | Pages are generated from `docs/` at build time, not copied |
 
 ### TB13: Management API and delegated writers (ADR-0042, Phase 14)

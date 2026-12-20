@@ -45,15 +45,15 @@
 <div class="card empty"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#search"/></svg><div>{% if total == 0 %}{% if chrome.is_admin %}The active policy defines no resources.{% else %}Your roles don't grant access to any resource.{% if chrome.sees_access %} <a href="/console/access">Ask for access</a>.{% endif %}{% endif %}{% else %}No resources match. <a href="/console/resources">Clear the filters</a>.{% endif %}</div></div>
 {% else %}
 <div class="table-wrap"><table>
-  <thead><tr><th>Resource</th><th>Labels</th>{% if chrome.is_admin %}<th>Roles with access</th><th>Status</th><th class="num wrap-head" title="In the last 24 hours">Errors <span class="nobr">24 h</span></th><th>Last used</th><th class="num">Sessions</th>{% else %}<th>Access as</th><th>Connect</th><th>Last used</th>{% endif %}<th class="actions"><span class="sr-only">Favourite</span></th></tr></thead>
+  <thead><tr><th>Resource</th><th>Labels</th>{% if chrome.is_admin %}<th>Roles with access</th><th>Status</th><th class="num" title="In the last 24 hours">Errors 24 h</th><th>Last used</th><th class="num">Sessions</th>{% else %}<th>Access as</th><th>Connect</th><th>Last used</th>{% endif %}<th class="actions"><span class="sr-only">Favourite</span></th></tr></thead>
   <tbody>
   {% for (r, labels) in rows %}
     <tr>
-      <td><div class="kind-cell"><span class="kind {{ r.kclass }}"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#{{ r.icon }}"/></svg></span><div><a class="cell-main" href="/console/resources/{{ r.path }}">{{ r.name }}</a><div class="cell-sub">{{ r.kind }}{% if chrome.is_admin %} · <span class="mono">{{ r.target }}</span>{% endif %}</div></div></div></div></td>
+      <td><div class="kind-cell"><span class="kind {{ r.kclass }}"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#{{ r.icon }}"/></svg></span><div><a class="cell-main" href="/console/resources/{{ r.path }}">{{ r.name }}</a><div class="cell-sub">{{ r.kind }}{% if chrome.is_admin %} · <span class="mono target" title="{{ r.target }}">{{ r.target }}</span>{% endif %}</div></div></div></div></td>
       <td><div class="chips">{% for l in labels %}<a class="chip" href="{{ l.href }}">{{ l.text }}</a>{% endfor %}</div></td>
       {% if chrome.is_admin %}
-      <td><div class="chips">{% for a in r.roles %}<span class="chip c{{ a.chip.c }}">{{ a.chip.text }}</span>{% endfor %}</div></td>
-      <td>{% if let Some(h) = r.health %}<span class="pill {{ h.pill() }}" title="{{ h.hint() }}">{{ h.label() }}</span>{% if r.workers > 0 %} <span class="cell-sub">{{ r.workers }} worker{% if r.workers != 1 %}s{% endif %}</span>{% endif %}{% endif %}</td>
+      <td><div class="chips one-line">{% for a in r.roles %}{% if loop.first %}<span class="chip c{{ a.chip.c }}">{{ a.chip.text }}</span>{% endif %}{% endfor %}{% if r.roles.len() > 1 %}<a class="more-link" href="/console/resources/{{ r.path }}?tab=access" title="{% for a in r.roles %}{{ a.chip.text }}{% if !loop.last %}, {% endif %}{% endfor %}" aria-label="+{{ r.roles.len() - 1 }} more roles that reach {{ r.name }}">+{{ r.roles.len() - 1 }}</a>{% endif %}</div></td>
+      <td>{% if let Some(h) = r.health %}<span class="pill {{ h.pill() }}" title="{{ h.hint() }}">{{ h.label() }}</span>{% if r.workers > 0 %}<div class="cell-sub">{{ r.workers }} worker{% if r.workers != 1 %}s{% endif %}</div>{% endif %}{% endif %}</td>
       <td class="num">{% if r.errors > 0 %}<span class="pill bad" title="{{ r.errors_text }}">{{ r.errors }}</span>{% else %}<span class="muted">0</span>{% endif %}</td>
       {% else %}
       <td><div class="chips">{% for p in r.principals %}<span class="chip">{{ p }}</span>{% endfor %}</div></td>

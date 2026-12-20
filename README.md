@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<p align="center"><b>Identity-aware access to your infrastructure. Short-lived, audited, self-hosted.</b></p>
+<p align="center"><b>Your engineers and their AI agents. One door, on the record.</b><br>Short-lived, recorded access to your infrastructure. Open source and self-hosted.</p>
 
 <p align="center">
   <a href="https://github.com/limen-dev/limen/actions/workflows/rust.yml"><img alt="CI" src="https://github.com/limen-dev/limen/actions/workflows/rust.yml/badge.svg?branch=main"></a>
@@ -24,24 +24,25 @@
 
 # Limen
 
-Limen decides who can reach your servers, databases and clusters, and keeps a record of what they did there.
+Limen is one access layer between your infrastructure and whoever works on it: people, AI agents and CI jobs. It follows zero trust: being on the network gets you nothing, and every session needs a live login and a policy that allows it. It keeps a record of what each login did.
 
-Engineers sign in through your company's identity provider. Limen checks a policy you keep in Git, then gives them a certificate that **expires in an hour** (or sooner: you choose per role). They connect with the tools they already use (`ssh`, `psql`, `kubectl`, `redis-cli`), and every session is recorded or audited into a **signed trail you can verify yourself**. CI jobs sign in the same way, with their own short-lived token, so your pipelines hold no long-lived secret either.
+Engineers sign in through your company's identity provider. Limen checks a policy you keep in Git, then gives them a certificate that **expires in an hour** (or sooner: you choose per role). CI jobs and other workloads sign in with the token their platform gives them, for 15 minutes by default. An AI agent uses the login of wherever it runs: yours on your laptop, the job's in CI, the workload's on a server. You never hand it a key. They connect with the tools they already use (`ssh`, `psql`, `kubectl`, `redis-cli`), and every session is recorded or audited into a **signed trail you can verify yourself**.
 
-It is open source (Apache-2.0), written in Rust, and you run it on your own infrastructure. It is not production-ready yet: only release candidates have been published, and nothing has been tried against real cloud services. [What is not verified yet](#what-is-not-verified-yet) has the details.
+It is open source (Apache-2.0), written in Rust, and you run it on your own infrastructure. It is not production-ready yet: only release candidates have been published, and nothing has been tried against real cloud services or a real AI agent runtime. [What is not verified yet](#what-is-not-verified-yet) has the details.
 
 ## Why you might want it
 
-Keys, passwords and tokens tend to outlive the reason they were handed out. Limen is built so that no person or pipeline holds one for long, and so that you can always answer two questions: who can get in right now, and what did they do?
+Keys, passwords and tokens tend to outlive the reason they were handed out. Limen is built so that no agent, person or pipeline holds one for long, and so that you can always answer two questions: who can get in right now, and what did they do?
 
 | | Without it | With Limen |
 |---|---|---|
+| **An AI agent needs production data** | Your own key or a database password, pasted into its environment | A login that expires, only what policy allows, and every statement on record |
 | **Getting onto a server** | An SSH key that stays valid until someone removes it | A certificate that expires in an hour, or sooner if you choose |
 | **Getting into a database** | A password that people copy and share | `limen db connect orders-prod`. Only Limen's worker holds the database credential; no person sees it |
 | **Someone leaves the team** | Find and remove every key and password they had | Deactivate them in your identity provider. At its next check (every 5 minutes by default) Limen ends their logins and open sessions, and with SCIM it happens within seconds (unverified with a real Okta). `limen admin lock` is still there when you can't wait |
 | **A CI job deploys** | A long-lived secret stored in the CI settings | The job's own OIDC token becomes a short, scoped login |
 | **The network** | Targets reachable from a bastion or a VPN | Limen's worker dials out from your network, so targets need no inbound port |
-| **"Who ran that `DELETE`?"** | Depends on what the database logs, and for how long | Every statement, tied to the person or CI job that ran it, in a hash-chained trail |
+| **"Who ran that `DELETE`?"** | Depends on what the database logs, and for how long | Every statement, tied to the person or CI job whose login ran it, in a hash-chained trail |
 
 ## What using it looks like
 
@@ -215,7 +216,7 @@ Traces carry only ids and outcomes, never user names, SQL statements or tokens. 
 
 ## What is not verified yet
 
-Limen is tested thoroughly, but only against local stand-ins: [Dex](https://dexidp.io) in place of a real identity provider, databases and brokers in containers, a local S3 and KMS, and a fake Datadog intake. **Nothing has been verified against real AWS, Google Cloud, Azure, Okta or Datadog yet.** The ⚠️ marks above say exactly which paths that affects, and each one has an issue in the [real-environment verification milestone](https://github.com/limen-dev/limen/milestone/21).
+Limen is tested thoroughly, but only against local stand-ins: [Dex](https://dexidp.io) in place of a real identity provider, databases and brokers in containers, a local S3 and KMS, and a fake Datadog intake. **Nothing has been verified against real AWS, Google Cloud, Azure, Okta or Datadog, or with a real AI agent runtime, yet.** The ⚠️ marks above say exactly which paths that affects, and each one has an issue in the [real-environment verification milestone](https://github.com/limen-dev/limen/milestone/21).
 
 The Helm chart and the Terraform modules have never been applied to a cloud account or a real cluster, no penetration test has been done, and only release candidates have been published. Until those are done, treat Limen as something to evaluate, not something to put in front of production systems.
 

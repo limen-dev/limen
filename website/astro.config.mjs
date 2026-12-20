@@ -32,13 +32,13 @@ export default defineConfig({
     starlight({
       title: 'Limen',
       description: 'Identity-aware access to SSH, databases, Kubernetes and internal apps. Short-lived, audited, self-hosted.',
-      logo: { light: './src/assets/mark-light.svg', dark: './src/assets/mark-dark.svg', alt: '' },
       favicon: '/favicon.svg',
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/limen-dev/limen' }],
       customCss: [
         '@fontsource-variable/geist/index.css',
         '@fontsource-variable/geist-mono/index.css',
         './src/styles/tokens.css',
+        './src/styles/nav.css',
         './src/styles/docs.css',
         './src/styles/transitions.css',
       ],
@@ -49,7 +49,11 @@ export default defineConfig({
         // Inline, so it is listening before the page is first drawn and costs no request.
         { tag: 'script', content: readFileSync(new URL('./src/scripts/page-transitions.js', import.meta.url), 'utf8') },
       ],
-      components: { Footer: './src/components/DocsFooter.astro' },
+      components: {
+        Header: './src/components/DocsHeader.astro',
+        ThemeSelect: './src/components/ThemeButton.astro',
+        Footer: './src/components/DocsFooter.astro',
+      },
       // Our own 404 page (src/pages/404.astro) replaces Starlight's.
       disable404Route: true,
       // Wrap long code lines instead of scrolling them sideways.
@@ -68,6 +72,10 @@ export default defineConfig({
           ],
         },
         {
+          label: 'AI agents and CI',
+          items: [{ slug: 'docs/guides/ai-agents' }, { slug: 'docs/guides/bots' }],
+        },
+        {
           label: 'Connect',
           items: [
             { slug: 'docs/guides/cli' },
@@ -79,7 +87,6 @@ export default defineConfig({
             { slug: 'docs/guides/kubernetes' },
             { slug: 'docs/guides/web-apps' },
             { slug: 'docs/guides/tcp' },
-            { slug: 'docs/guides/ai-agents' },
           ],
         },
         {
@@ -88,7 +95,6 @@ export default defineConfig({
             { slug: 'docs/guides/okta' },
             { slug: 'docs/guides/offboarding' },
             { slug: 'docs/guides/scim' },
-            { slug: 'docs/guides/bots' },
             { slug: 'docs/guides/management-api' },
             { slug: 'docs/guides/terraform' },
             { slug: 'docs/guides/access-requests' },

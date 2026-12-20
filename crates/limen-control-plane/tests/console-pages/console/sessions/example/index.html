@@ -6,66 +6,97 @@
 <meta name="color-scheme" content="light dark">
 <meta name="darkreader-lock">
 <title>Session · Limen</title>
-<link rel="icon" href="/console/static/logo-mark.svg?v=ee6acea41c22" type="image/svg+xml">
+<link rel="icon" href="/console/static/logo-mark.svg?v=1eeedaf059d6" type="image/svg+xml">
 <link rel="preload" href="/console/static/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/console/static/console.css?v=ee6acea41c22">
-<script src="/console/static/console.js?v=ee6acea41c22"></script>
-<link rel="stylesheet" href="/console/static/asciinema-player.css?v=ee6acea41c22">
+<link rel="stylesheet" href="/console/static/console.css?v=1eeedaf059d6">
+<script src="/console/static/console.js?v=1eeedaf059d6"></script>
+<link rel="stylesheet" href="/console/static/asciinema-player.css?v=1eeedaf059d6">
 </head>
 <body>
 <div class="shell">
   <aside class="sidebar">
-    <a class="brand" href="/console/">
-      <img class="logo-light" src="/console/static/logo-mark.svg?v=ee6acea41c22" alt="" width="26" height="26">
-      <img class="logo-dark" src="/console/static/logo-mark-dark.svg?v=ee6acea41c22" alt="" width="26" height="26">
-      <span>Limen</span>
-    </a>
-    <nav class="nav" aria-label="Main">
-      <a href="/console/"><svg class="i"><use href="/console/static/icons.svg?v=ee6acea41c22#layout-dashboard"/></svg><span>Overview</span></a>
-      <a href="/console/resources"><svg class="i"><use href="/console/static/icons.svg?v=ee6acea41c22#database"/></svg><span>Resources</span></a>
-      <a href="/console/sessions" aria-current="page"><svg class="i"><use href="/console/static/icons.svg?v=ee6acea41c22#terminal"/></svg><span>Sessions</span></a>
-      <a href="/console/access"><svg class="i"><use href="/console/static/icons.svg?v=ee6acea41c22#key-round"/></svg><span>Access</span></a>
-      <a href="/console/changes"><svg class="i"><use href="/console/static/icons.svg?v=ee6acea41c22#file-diff"/></svg><span>Policy changes</span></a>
-      <a href="/console/reviews"><svg class="i"><use href="/console/static/icons.svg?v=ee6acea41c22#shield-check"/></svg><span>Reviews</span></a>
+    <div class="sidebar-head">
+      <a class="brand" href="/console/">
+        <img class="logo-light" src="/console/static/logo-mark.svg?v=1eeedaf059d6" alt="" width="26" height="26">
+        <img class="logo-dark" src="/console/static/logo-mark-dark.svg?v=1eeedaf059d6" alt="" width="26" height="26">
+        <span>Limen</span>
+      </a>
+      <button type="button" class="sidebar-toggle" aria-controls="nav" aria-expanded="true" aria-label="Collapse the sidebar"><svg class="i ic-close"><use href="/console/static/icons.svg?v=1eeedaf059d6#panel-left-close"/></svg><svg class="i ic-open"><use href="/console/static/icons.svg?v=1eeedaf059d6#panel-left-open"/></svg></button>
+    </div>
+    <nav class="nav" id="nav" aria-label="Main">
+      <a href="/console/"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#layout-dashboard"/></svg><span>Overview</span></a>
+      <a href="/console/resources"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#database"/></svg><span>Resources</span></a>
+      <a href="/console/sessions" aria-current="page"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#terminal"/></svg><span>Sessions</span></a>
+      <a href="/console/access"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#key-round"/></svg><span>Access</span></a>
+      
+      <div class="nav-group" data-group="approvals">
+        <button type="button" class="nav-label nav-toggle" aria-expanded="true" aria-controls="nav-approvals"><span>Approvals</span><svg class="i chev"><use href="/console/static/icons.svg?v=1eeedaf059d6#chevron-right"/></svg></button>
+        <div class="nav-items" id="nav-approvals">
+          <a href="/console/changes"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#file-diff"/></svg><span>Policy changes</span></a>
+          <a href="/console/reviews"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#shield-check"/></svg><span>Reviews</span></a>
+        </div>
+      </div>
       
       
-      <div class="nav-label">Administration</div>
-      <a href="/console/users"><svg class="i"><use href="/console/static/icons.svg?v=ee6acea41c22#users"/></svg><span>Users</span></a>
-      <a href="/console/bots"><svg class="i"><use href="/console/static/icons.svg?v=ee6acea41c22#bot"/></svg><span>Bots</span></a>
-      <a href="/console/workers"><svg class="i"><use href="/console/static/icons.svg?v=ee6acea41c22#server"/></svg><span>Workers</span></a>
-      <a href="/console/audit"><svg class="i"><use href="/console/static/icons.svg?v=ee6acea41c22#activity"/></svg><span>Audit trail</span></a>
-      <a href="/console/policy"><svg class="i"><use href="/console/static/icons.svg?v=ee6acea41c22#scroll-text"/></svg><span>Policy</span></a>
-      <a href="/console/simulator"><svg class="i"><use href="/console/static/icons.svg?v=ee6acea41c22#play"/></svg><span>Access simulator</span></a>
-      <a href="/console/dashboards"><svg class="i"><use href="/console/static/icons.svg?v=ee6acea41c22#chart-column"/></svg><span>Dashboards</span></a>
-      <a href="/console/integrations"><svg class="i"><use href="/console/static/icons.svg?v=ee6acea41c22#plug"/></svg><span>Integrations</span></a>
+      <div class="nav-group" data-group="record">
+        <button type="button" class="nav-label nav-toggle" aria-expanded="true" aria-controls="nav-record"><span>Record</span><svg class="i chev"><use href="/console/static/icons.svg?v=1eeedaf059d6#chevron-right"/></svg></button>
+        <div class="nav-items" id="nav-record">
+          <a href="/console/audit"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#activity"/></svg><span>Audit trail</span></a>
+          <a href="/console/controls"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#shield-check"/></svg><span>Controls</span></a>
+          <a href="/console/dashboards"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#chart-column"/></svg><span>Dashboards</span></a>
+        </div>
+      </div>
+      
+      
+      <div class="nav-group" data-group="administration">
+        <button type="button" class="nav-label nav-toggle" aria-expanded="true" aria-controls="nav-administration"><span>Administration</span><svg class="i chev"><use href="/console/static/icons.svg?v=1eeedaf059d6#chevron-right"/></svg></button>
+        <div class="nav-items" id="nav-administration">
+          <a href="/console/users"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#users"/></svg><span>Users</span></a>
+          <a href="/console/bots"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#bot"/></svg><span>Bots</span></a>
+          <a href="/console/workers"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#server"/></svg><span>Workers</span></a>
+          <a href="/console/policy"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#scroll-text"/></svg><span>Policy</span></a>
+          <a href="/console/simulator"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#play"/></svg><span>Access simulator</span></a>
+          <a href="/console/integrations"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#plug"/></svg><span>Integrations</span></a>
+        </div>
+      </div>
       
     </nav>
     <div class="sidebar-foot">
+      <button type="button" class="secondary palette-open" data-palette-open aria-keyshortcuts="Control+K Meta+K" title="Jump to a page or a resource"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#search"/></svg><span>Jump to</span><kbd aria-hidden="true">Ctrl K</kbd></button>
       <div class="theme" role="group" aria-label="Theme">
-        <button type="button" class="secondary" data-theme-set="system" aria-pressed="false" title="Match the system"><svg class="i"><use href="/console/static/icons.svg?v=ee6acea41c22#monitor"/></svg></button>
-        <button type="button" class="secondary" data-theme-set="light" aria-pressed="false" title="Light"><svg class="i"><use href="/console/static/icons.svg?v=ee6acea41c22#sun"/></svg></button>
-        <button type="button" class="secondary" data-theme-set="dark" aria-pressed="false" title="Dark"><svg class="i"><use href="/console/static/icons.svg?v=ee6acea41c22#moon"/></svg></button>
+        <button type="button" class="secondary" data-theme-set="system" aria-pressed="false" title="Match the system"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#monitor"/></svg></button>
+        <button type="button" class="secondary" data-theme-set="light" aria-pressed="false" title="Light"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#sun"/></svg></button>
+        <button type="button" class="secondary" data-theme-set="dark" aria-pressed="false" title="Dark"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#moon"/></svg></button>
       </div>
       <form method="post" action="/console/logout" class="me">
         <span class="avatar av-4" aria-hidden="true">A</span>
         <span class="me-text"><span class="me-name" title="admin@example.com">admin@example.com</span><br><span class="me-role">Administrator</span></span>
         <input type="hidden" name="csrf" value="fixture">
-        <button type="submit" class="link" title="Sign out" aria-label="Sign out"><svg class="i"><use href="/console/static/icons.svg?v=ee6acea41c22#log-out"/></svg></button>
+        <button type="submit" class="link" title="Sign out" aria-label="Sign out"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#log-out"/></svg></button>
       </form>
     </div>
   </aside>
   <div class="main">
     <main>
 
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/console/sessions">Sessions</a><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#chevron-right"/></svg><span aria-current="page">web-staging-1</span></nav>
 <div class="page-head">
   <div>
-    <div class="title-row"><span class="kind lg k-ssh"><svg class="i"><use href="/console/static/icons.svg?v=ee6acea41c22#terminal"/></svg></span><div><h1>web-staging-1 <span class="pill  v-mid">ended</span></h1>
-    <p class="sub">developer@example.com as <span class="mono">ubuntu</span> · <span class="mono">01a1c755-fc0e-7263-a51a-898d82489fa1</span></p></div></div>
+    <div class="title-row"><span class="kind lg k-ssh"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#terminal"/></svg></span><div><h1>web-staging-1 <span class="pill  v-mid">ended</span></h1>
+    <p class="sub">bot:incident-agent as <span class="mono">ubuntu</span> · <span class="mono">01a29171-2a0d-74c7-87e4-86028a5c0dab</span></p></div></div>
   </div>
-  <a class="button secondary" href="/console/sessions"><svg class="i"><use href="/console/static/icons.svg?v=ee6acea41c22#arrow-left"/></svg>All sessions</a>
+  <a class="button secondary" href="/console/sessions"><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#arrow-left"/></svg>All sessions</a>
 </div>
 
 
+<div class="related" aria-label="Related">
+  <a href="/console/resources/web-staging-1">The resource</a>
+  <a href="/console/users/bot%3Aincident-agent">bot:incident-agent</a>
+  <a href="/console/sessions?user=bot%3Aincident-agent&amp;resource=web-staging-1">Similar sessions</a>
+  <a href="/console/audit?session=01a29171-2a0d-74c7-87e4-86028a5c0dab">Audit trail of this session</a>
+  <button type="button" class="secondary icon-text" data-copy-link><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#copy"/></svg>Copy link</button>
+  <button type="button" class="secondary icon-text" data-copy-moment><svg class="i"><use href="/console/static/icons.svg?v=1eeedaf059d6#clock"/></svg>Copy link to this moment</button>
+</div>
 
 
 
@@ -75,34 +106,47 @@
 
 <h2>Recording</h2>
 
-<div class="card player-card"><div id="player" data-src="/console/sessions/01a1c755-fc0e-7263-a51a-898d82489fa1/recording" data-start="0"></div></div>
-<p class="hint">SHA-256 <span class="mono">e4ea56d5648e181c9a0fb811047d98dbe4b4cd616f33b7fe36d811557d449f44</span>. The control plane checks this hash before it serves the recording.</p>
-<script src="/console/static/asciinema-player.min.js?v=ee6acea41c22"></script>
-<script src="/console/static/player-init.js?v=ee6acea41c22"></script>
+<div class="card player-card"><div id="player" data-src="/console/sessions/01a29171-2a0d-74c7-87e4-86028a5c0dab/recording" data-start="0"></div></div>
+<p class="hint">SHA-256 <span class="mono">f3e76a730429bc243582146d5caae7d85940c815388906a6790ae42a4f3f92ae</span>. The control plane checks this hash before it serves the recording.</p>
+<script src="/console/static/asciinema-player.min.js?v=1eeedaf059d6"></script>
+<script src="/console/static/player-init.js?v=1eeedaf059d6"></script>
 
 
 
+
+<h2>The CI run</h2>
+<div class="card facts-card"><table class="facts">
+  <tr><th>provider</th><td class="mono">github_actions</td></tr><tr><th>repository</th><td class="mono">acme/incident-agent</td></tr><tr><th>ref</th><td class="mono">refs/heads/main</td></tr><tr><th>environment</th><td class="mono">staging</td></tr><tr><th>workflow</th><td class="mono">deploy</td></tr><tr><th>run_id</th><td class="mono">518222</td></tr><tr><th>run_attempt</th><td class="mono">1</td></tr><tr><th>sha</th><td class="mono">0123456789ab</td></tr><tr><th>actor</th><td class="mono">octocat</td></tr><tr><th>event_name</th><td class="mono">push</td></tr><tr><th>ref_type</th><td class="mono">branch</td></tr><tr><th>repository_owner</th><td class="mono">acme</td></tr>
+  <tr><th>Run</th><td><a href="https://github.com/acme/incident-agent/actions/runs/518222" target="_blank" rel="noopener noreferrer">Open the run</a></td></tr>
+</table></div>
 
 
 <h2>Details</h2>
 <div class="card facts-card"><table class="facts">
-  <tr><th>User</th><td><a href="/console/users/developer%40example.com">developer@example.com</a></td></tr>
+  <tr><th>User</th><td><a href="/console/users/bot%3Aincident-agent">bot:incident-agent</a></td></tr>
   <tr><th>Resource</th><td>web-staging-1 <span class="muted">(ssh)</span></td></tr>
   <tr><th>Login</th><td class="mono">ubuntu</td></tr>
   <tr><th>Outcome</th><td><span class="muted">—</span></td></tr>
-  <tr><th>Started</th><td>2026-11-10 21:21:03 UTC</td></tr>
-  <tr><th>Ended</th><td>2026-11-10 21:21:03 UTC</td></tr>
-  <tr><th>Duration</th><td>234 ms</td></tr>
+  <tr><th>Started</th><td>2026-12-20 03:14:02 UTC</td></tr>
+  <tr><th>Ended</th><td>2026-12-20 03:18:02 UTC</td></tr>
+  <tr><th>Duration</th><td>4m 0s</td></tr>
   
-  <tr><th>Traffic</th><td>3.3 KiB in, 3.0 KiB out</td></tr>
+  <tr><th>Traffic</th><td>3.8 KiB in, 3.3 KiB out</td></tr>
   
-  <tr><th>Client address</th><td class="mono">192.168.107.1:43700</td></tr>
-  <tr><th>Proxy / worker</th><td class="mono">proxy-14391ed68edd / worker-9253bcd0c507</td></tr>
+  <tr><th>Client address</th><td class="mono">192.168.107.1:56332</td></tr>
+  <tr><th>Proxy / worker</th><td class="mono">proxy-3142212d803a / worker-88414b002ffe</td></tr>
   
 </table></div>
 
     </main>
-    <div class="foot">Limen 0.1.0-rc.2 · policy v1</div>
+    
+    <form method="post" action="/console/favourites" class="save-view" data-save-view hidden>
+      <input type="hidden" name="csrf" value="fixture"><input type="hidden" name="kind" value="view"><input type="hidden" name="action" value="add"><input type="hidden" name="target" value=""><input type="hidden" name="back" value="">
+      <label><span class="muted">Save this view as</span> <input type="text" name="label" maxlength="60" placeholder="A name"></label>
+      <button type="submit" class="secondary">Save view</button>
+    </form>
+    
+    <div class="foot">Limen 0.1.0-rc.2 · policy v2</div>
   </div>
 </div>
 </body>

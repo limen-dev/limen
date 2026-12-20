@@ -51,7 +51,7 @@
   }
   function start(src, markers) {
     player = window.AsciinemaPlayer.create(src, el, {
-      fit: 'width',
+      fit: 'both',
       idleTimeLimit: PLAYER_IDLE_LIMIT,
       preload: true,
       theme: 'asciinema',
@@ -63,7 +63,15 @@
 
   fetch(url, { credentials: 'same-origin' })
     .then(function (r) { if (!r.ok) throw new Error('recording'); return r.text(); })
-    .then(function (text) { start({ data: text, parser: 'asciicast' }, idleMarkers(text)); })
+    .then(function (text) {
+      // Only a header: the session printed nothing, and the player would show an error for it.
+      if (!text.split('\n').slice(1).some(function (l) { return l.trim(); })) {
+        el.className = 'player-empty';
+        el.textContent = 'Nothing was printed in this session, so there is nothing to play.';
+        return;
+      }
+      start({ data: text, parser: 'asciicast' }, idleMarkers(text));
+    })
     .catch(function () { start(url, []); });
 
   // "Copy link to this moment": the page's address with ?t= set to where the player is.

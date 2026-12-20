@@ -16,7 +16,7 @@
       <div class="int-head">
         <span class="kind lg {{ i.brand }}"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#{{ i.icon }}"/></svg></span>
         <div class="int-title"><b>{{ i.name }}</b><span class="mono where">{{ i.target }}</span></div>
-        <span class="pill {% if i.class.is_empty() %}ok{% else %}{{ i.class }}{% endif %}">{{ i.status }}</span>
+        <span class="pill {% if i.status == "off" %}{% else if i.class.is_empty() %}ok{% else %}{{ i.class }}{% endif %}">{{ i.status }}</span>
       </div>
       {% if !i.details.is_empty() %}<ul class="plain int-details">{% for d in i.details %}<li>{{ d }}</li>{% endfor %}</ul>{% endif %}
     </article>
@@ -50,7 +50,7 @@
       <div class="int-head">
         <span class="kind lg {{ i.brand }}"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#{{ i.icon }}"/></svg></span>
         <div class="int-title"><b>{{ i.name }}</b><span class="mono where">{{ i.target }}</span></div>
-        <span class="pill {% if i.class.is_empty() %}ok{% else %}{{ i.class }}{% endif %}">{{ i.status }}</span>
+        <span class="pill {% if i.status == "off" %}{% else if i.class.is_empty() %}ok{% else %}{{ i.class }}{% endif %}">{{ i.status }}</span>
       </div>
       {% if !i.details.is_empty() %}<ul class="plain int-details">{% for d in i.details %}<li>{{ d }}</li>{% endfor %}</ul>{% endif %}
     </article>
