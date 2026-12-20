@@ -31,7 +31,7 @@ limen admin connect gcp   --project acme-prod    --worker-service-account limen-
 limen admin connect azure --subscription 0a1b2c3d-0000-1111-2222-333344445555 --worker-principal 0a1b2c3d-0000-1111-2222-333344445556
 ```
 
-It calls nothing and writes two files: `main.tf`, the access for you to read and apply, and `discovery.yaml`, for your policy. In the console, **Administration → Cloud accounts → Connect an account** writes the same files, and **Add to policy** saves the document for you. If your policy lives in files, commit `discovery.yaml` with the rest, or apply it with a source of its own: `limen admin apply discovery.yaml --source aws-111122223333`. Applied alone without one, it would replace the rest of the policy you applied from files. What is found waits for an admin: see [discovering resources](discovery.md).
+It calls nothing and writes two files: `main.tf`, the access for you to read and apply, and `discovery.yaml`, for your policy. In the console, **Administration → Cloud accounts → Connect an account** writes the same files, to copy or download, and **Add to policy** saves the document for you. If your policy lives in files, commit `discovery.yaml` with the rest, or apply it with a source of its own: `limen admin apply discovery.yaml --source aws-111122223333`. Applied alone without one, it would replace the rest of the policy you applied from files. What is found waits for an admin: see [discovering resources](discovery.md).
 
 ## See where a resource is
 

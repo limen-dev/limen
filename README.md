@@ -180,6 +180,7 @@ Traces carry only ids and outcomes, never user names, SQL statements or tokens. 
         <li><b>Access:</b> ask for access, and approve or deny requests, seeing what the person did on that resource in the past 30 days</li>
         <li><b>Audit trail and dashboards:</b> search every event, jump from a statement to its session, and chart what happened</li>
         <li><b>Reviews and controls:</b> keep or remove each person's access and download a <b>signed evidence pack</b>; Limen's own self-test, with a signed report</li>
+        <li><b>Cloud accounts:</b> connect an AWS account, a Google Cloud project or an Azure subscription, and <b>accept</b> or <b>reject</b> what workers find in it: servers, databases, caches, brokers and Kubernetes clusters</li>
         <li><b>Users, bots and workers:</b> <b>disable</b> a user with a reason, issue <b>join tokens</b>, <b>revoke</b> a worker</li>
         <li><b>Policy and the access simulator:</b> the active policy with a <b>preview of what changes</b> before you apply it, and what any person or bot can reach</li>
         <li><b>Jump to</b> any page or resource with <code>Ctrl+K</code>; everyone except admins and auditors sees only their own resources and sessions</li>
@@ -197,7 +198,7 @@ Traces carry only ids and outcomes, never user names, SQL statements or tokens. 
         <li><b><code>limen request</code></b> asks for time-limited access; <b><code>limen requests approve</code></b> and <b><code>deny</code></b> answer one</li>
         <li><b><code>limen policy test</code></b>, <b><code>who-can</code></b>, <b><code>diff</code></b> (also <code>--replay</code> against recorded sessions) and <b><code>suggest</code></b> question a policy before it ships and trim it after</li>
         <li><b><code>limen audit search</code></b> and <b><code>limen audit verify</code></b> find an event and check that the trail was not changed; <b><code>limen review</code></b> answers an access review</li>
-        <li><b><code>limen admin</code></b> applies policy, locks users, ends sessions, manages workers and runs the self-test</li>
+        <li><b><code>limen admin</code></b> applies policy, locks users, ends sessions, manages workers and runs the self-test; <b><code>limen admin connect aws|gcp|azure</code></b> writes what it takes to find everything in a cloud account</li>
         <li><b><code>limen config mcp</code></b> sets up a read-only MCP server so an AI assistant can ask what you can reach</li>
       </ul>
     </td>

@@ -100,7 +100,7 @@ A resource seen, then missing from `stale_after_cycles` **complete** scans, beco
 
 ## SSH hosts need a host key
 
-The worker refuses hosts it can't verify, so a machine whose SSH host key isn't known shows *host key not known* and **can't be accepted**. Each cloud publishes the key differently: [EC2](cloud-aws.md#virtual-machines) in the console output, [Compute Engine](cloud-google.md#virtual-machines) as a guest attribute, [Azure](cloud-azure.md#virtual-machines) in the serial log.
+The worker refuses hosts it can't verify, so a machine whose SSH host key isn't known shows *host key not known* and **can't be accepted**: the console says so where Accept would be, with what to change in the cloud, and the next scan that reads the key makes it acceptable. Each cloud publishes the key differently: [EC2](cloud-aws.md#virtual-machines) in the console output, [Compute Engine](cloud-google.md#virtual-machines) as a guest attribute, [Azure](cloud-azure.md#virtual-machines) in the serial log.
 
 Anyone with root on a machine can change what it publishes there: the key proves the machine is the one discovery saw, not that it is healthy.
 
@@ -109,7 +109,8 @@ Anyone with root on a machine can change what it publishes there: the key proves
 - CLI: `limen admin discovery status [--state pending|accepted|stale|changed]`, `accept`, `reject`.
 - Both also show what the last scan **couldn't read** and why: a role that can't be assumed, a missing permission, an API that is off. Resources already known stay as they are until a scan works again.
 - Both name the provider and service of each resource.
-- Console: **Administration → Cloud accounts** lists each account with its last scan and how much waits for review. **Connect an account** gives the same two files as the CLI, and **Add to policy** saves the document, owned by the console. An account's page has what was found there; **Accept several new resources** reviews the ticked ones together.
+- Console: **Administration → Cloud accounts** lists each account with its last scan and how much waits for review. **Connect an account** asks for the account and your workers' identity, with where to find each, then gives the same two files as the CLI to copy or download, the matching `limen admin connect` command, and **Add to policy**, which saves the document, owned by the console.
+- An account's page has what was found there, in tabs: **To review** (new, and changes to accepted ones), **Accepted**, **Rejected** and **Gone from the cloud**. Only what waits has Accept and Reject; **Accept several new resources** reviews the ticked ones together. A rejected resource stays rejected through later scans, and its tab has **Accept instead** for a change of mind.
 - Events: `resource.discovered`, `resource.relabel`, `resource.review`, `resource.stale`. Each has `origin: discovered`.
 - Resources written in policy leave `resource.created` and `resource.deleted` (`origin: static`), so one search shows both kinds appearing and going. A resource's page links to this history; on the CLI, `limen audit search 'kind:resource.created'` and `'kind:resource.deleted'` show it (kinds are exact there, no `*`). A discovered resource that an admin had accepted also leaves `resource.deleted` when the stale sweep removes it (ADR-0056).
 - Metrics: `limen_discovery_scans_total`, `limen_discovered_resources{state}`, `limen_discovered_resources_new_total`.
