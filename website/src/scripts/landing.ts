@@ -59,7 +59,7 @@ $('#copy')?.addEventListener('click', async (e) => {
           hold = 2.8;
           door?.classList.add('expired');
           if (sub) sub.textContent = 'expired';
-          if (note) note.textContent = 'Expired on its own. limen login to continue.';
+          if (note) note.textContent = 'Expired on its own. Sign in again.';
         }
       }
       paint();
@@ -87,7 +87,7 @@ $('#copy')?.addEventListener('click', async (e) => {
       const box = canvas.getBoundingClientRect();
       if (svg) {
         tx = svg.left - box.left + svg.width / 2;
-        ty = svg.top - box.top + svg.height * (438 / 500);
+        ty = svg.top - box.top + svg.height * ((438 - 80) / 375);
       }
     };
     const spawn = (): P => {
@@ -114,9 +114,9 @@ $('#copy')?.addEventListener('click', async (e) => {
     let hot = '#5eead4';
     let cold = '#7f8ea9';
     const readColors = () => {
-      const style = getComputedStyle(root);
-      hot = style.getPropertyValue('--lm-accent-strong').trim() || hot;
-      cold = style.getPropertyValue('--lm-muted').trim() || cold;
+      const style = getComputedStyle(canvas);
+      hot = style.getPropertyValue('--flow-hot').trim() || hot;
+      cold = style.getPropertyValue('--flow-cold').trim() || cold;
     };
     readColors();
     new MutationObserver(readColors).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
@@ -145,6 +145,56 @@ $('#copy')?.addEventListener('click', async (e) => {
     addEventListener('resize', resize);
     resize();
     requestAnimationFrame(frame);
+  }
+}
+
+/* ---------- hero: the recorder ---------- */
+{
+  const rec = $('#rec');
+  const seek = $<HTMLInputElement>('#rec-seek');
+  const btn = $<HTMLButtonElement>('#rec-play');
+  const clock = $('#rec-now');
+  if (rec && seek && btn && clock) {
+    const END = Number(seek.max);
+    const SPEED = 3; // recorded seconds per real second
+    const steps = [...rec.querySelectorAll<HTMLElement>('[data-t]')];
+    let now = END;
+    let playing = false;
+    let last = 0;
+    const paint = () => {
+      seek.value = String(now);
+      seek.style.setProperty('--at', `${(now / END) * 100}%`);
+      const text = `00:${String(Math.floor(now)).padStart(2, '0')}`;
+      clock.textContent = text;
+      seek.setAttribute('aria-valuetext', text);
+      for (const s of steps) s.classList.toggle('later', Number(s.dataset.t) > now);
+    };
+    const set = (on: boolean) => {
+      playing = on;
+      rec.classList.toggle('playing', on);
+      btn.setAttribute('aria-label', on ? 'Pause' : 'Play');
+      if (on) {
+        if (now >= END) now = 0;
+        last = performance.now();
+        requestAnimationFrame(tick);
+      }
+    };
+    const tick = (t: number) => {
+      if (!playing) return;
+      now = Math.min(END, now + (Math.max(0, t - last) / 1000) * SPEED);
+      last = t;
+      paint();
+      if (now >= END) set(false);
+      else requestAnimationFrame(tick);
+    };
+    btn.addEventListener('click', () => set(!playing));
+    seek.addEventListener('input', () => {
+      set(false);
+      now = Number(seek.value);
+      paint();
+    });
+    paint();
+    if (!reduce) set(true); // plays once, then rests on the whole session
   }
 }
 
@@ -195,7 +245,22 @@ type Step =
   | { ev: Ev };
 
 const ME = 'admin@example.com';
+const AGENT = 'ana@example.com'; // a laptop agent works with its person's login
 const scenarios: Record<string, Step[]> = {
+  agent: [
+    { o: '# You sign in once. Then your coding agent works in your terminal.', cls: 'dim' },
+    { c: 'limen login' },
+    { o: '✔ Signed in to limen.example.com as ana@example.com\n  Server   limen.example.com\n  User     ana@example.com\n  Roles    staging-diagnose\n  Expires  in 1h 0m', cls: 'ok' },
+    { ev: { ty: 'auth.login', who: AGENT, detail: 'oidc, roles=staging-diagnose' } },
+    { c: 'limen ssh web-staging-1 -- systemctl status nginx' },
+    { ev: { ty: 'session.start', who: AGENT, detail: 'web-staging-1 as ubuntu' } },
+    { o: '● nginx.service - A high performance web server\n     Active: failed (Result: exit-code)' },
+    { ev: { ty: 'ssh.exec', who: AGENT, detail: 'systemctl status nginx' } },
+    { ev: { ty: 'session.end', who: AGENT, detail: 'web-staging-1 · 2s' } },
+    { c: 'limen ssh web-prod-1 -- systemctl restart nginx' },
+    { o: 'access denied to ubuntu@web-prod-1', cls: 'warn' },
+    { ev: { ty: 'auth.denied', who: AGENT, detail: 'web-prod-1 · refused by policy' } },
+  ],
   ssh: [
     { c: 'limen login' },
     { o: '› Opening your browser to sign in…', cls: 'dim' },
@@ -272,7 +337,7 @@ const scenarios: Record<string, Step[]> = {
   let events: Ev[] = [];
   let stored: string[] = []; // hashes written when each event happened
   let run = 0;
-  let current = 'ssh';
+  let current = 'agent';
   let editing = false;
   let tampered = -1;
   let finished = false;
@@ -414,7 +479,7 @@ const scenarios: Record<string, Step[]> = {
   const start = () => {
     if (!started) {
       started = true;
-      play('ssh');
+      play('agent');
     }
   };
   if (theater && 'IntersectionObserver' in window) {

@@ -19,7 +19,7 @@
   --lm-danger: #fb7185;
   --lm-ok: #34d399;
   --lm-glow: rgb(45 212 191 / 0.35);
-  --lm-glass: rgb(8 13 24 / 0.72);
+  --lm-glass: rgb(5 8 15 / 0.95);
   --lm-grid: rgb(148 170 210 / 0.07);
   --lm-shadow: 0 30px 80px -30px rgb(0 0 0 / 0.8);
 }
@@ -43,7 +43,7 @@
   --lm-danger: #be123c;
   --lm-ok: #047857;
   --lm-glow: rgb(13 148 136 / 0.28);
-  --lm-glass: rgb(246 248 252 / 0.78);
+  --lm-glass: rgb(246 248 252 / 0.95);
   --lm-grid: rgb(31 42 68 / 0.06);
   --lm-shadow: 0 30px 70px -35px rgb(31 42 68 / 0.35);
 }

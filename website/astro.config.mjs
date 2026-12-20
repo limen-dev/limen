@@ -68,6 +68,10 @@ export default defineConfig({
           ],
         },
         {
+          label: 'AI agents and CI',
+          items: [{ slug: 'docs/guides/ai-agents' }, { slug: 'docs/guides/bots' }],
+        },
+        {
           label: 'Connect',
           items: [
             { slug: 'docs/guides/cli' },
@@ -79,7 +83,6 @@ export default defineConfig({
             { slug: 'docs/guides/kubernetes' },
             { slug: 'docs/guides/web-apps' },
             { slug: 'docs/guides/tcp' },
-            { slug: 'docs/guides/ai-agents' },
           ],
         },
         {
@@ -88,7 +91,6 @@ export default defineConfig({
             { slug: 'docs/guides/okta' },
             { slug: 'docs/guides/offboarding' },
             { slug: 'docs/guides/scim' },
-            { slug: 'docs/guides/bots' },
             { slug: 'docs/guides/management-api' },
             { slug: 'docs/guides/terraform' },
             { slug: 'docs/guides/access-requests' },
