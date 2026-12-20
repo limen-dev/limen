@@ -1,6 +1,8 @@
-# Deploying Limen on AWS
+# Deploying Limen
 
 New here? [Roll out Limen to your organisation](rollout.md) gives the whole sequence, from the identity provider to developers logging in, and links back to this page for the infrastructure.
+
+This page is written for AWS. [On Google Cloud and Azure](#on-google-cloud-and-azure) says what differs there.
 
 **Unverified.** The Terraform modules and the Helm chart pass `terraform validate`, `helm lint` and `helm template`. Nobody has applied them to AWS or installed the chart on a cluster (issues #80, #85). Expect to fix things on the first real run, and tell us what.
 
@@ -83,6 +85,22 @@ Terraform creates what is not Kubernetes; the chart installs Limen. You bring th
 5. **Point the proxy's public name** at its load balancer (`kubectl -n limen get svc proxy-public`).
 
 The `limen-values.yaml` includes the IRSA role annotation, so the control plane can reach KMS and S3 without keys. The debug-container step is unverified; if your cluster disallows ephemeral containers, `kubectl cp` needs `tar`, which the image lacks, so mount the export directory on a volume instead.
+
+## On Google Cloud and Azure
+
+**Unverified**, like the rest: planned against mocked providers, never applied.
+
+| | Google Cloud | Azure |
+|---|---|---|
+| Database, CA keys, audit store, secrets, control plane identity | `modules/gcp-foundation` | `modules/azure-foundation` |
+| Kubernetes: the Helm chart, same steps as above | GKE with Workload Identity Federation; set `gke` on the module | AKS with workload identity; set `aks` on the module |
+| Virtual machines | `modules/gcp-instances` | `modules/azure-instances` |
+| Identities for databases, Redis and Kafka | `modules/gcp-identities` | `modules/azure-identities` |
+| Dashboards | BigQuery | Synapse serverless SQL |
+
+`helm_values` sets the CA backend, the audit store, the service account annotation and, on AKS, the pod label. The modules create no network, cluster or load balancer. The load balancer in front of a proxy must pass TCP through. See [CA keys](ca-keys.md), [audit storage](audit-storage.md) and the [dashboards](../../deploy/grafana/README.md).
+
+On Compute Engine a worker has only 50 seconds to drain, since an instance is powered off 90 seconds after it starts to stop. Prefer GKE for workers with long sessions.
 
 ## Discovery
 

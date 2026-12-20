@@ -118,6 +118,14 @@ Stages 1 to 3 let someone run Limen on GKE or AKS with no AWS account.
 - No reference page we found gives the format of the host key attributes; the worker expects the key type as the name and its base64 as the value.
 - Tested with a stand-in only. **Unverified against the real services.**
 
+## As built (Terraform and dashboards)
+- Modules `gcp-foundation`, `gcp-instances`, `gcp-identities` and the same three for Azure. GKE and AKS use the foundation with the Helm chart. Networks, clusters and load balancers stay the operator's.
+- The control plane may add and read audit objects, not delete them. Locking the retention is off by default, because it can't be undone.
+- Compute Engine cuts an instance off 90 seconds after it starts to stop, so the module refuses a longer drain.
+- BigQuery uses the Athena SQL, translated. Azure uses Synapse serverless SQL, chosen over Data Explorer because it charges by query and needs no cluster; its T-SQL is written out.
+- The BigQuery queries ran on an open-source emulator. All three dialects, translated to DuckDB, gave the same answers on the same sample events. The T-SQL has not run on a Microsoft engine.
+- **Unverified against the real services**: plans ran against mocked providers only.
+
 ## Not included
 - Joining components with a cloud identity. ADR-0044 is still proposed for AWS; GKE and AKS service account tokens are a better fit for a general OIDC join, decided there.
 - Sovereign clouds (Azure Government, Azure China, Google Distributed Cloud).

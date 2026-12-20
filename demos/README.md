@@ -30,4 +30,5 @@ running one: they build the CLI and start containers.
 | `demo-public-cert.sh` | A public certificate on the proxy: the CLI needs no CA file, workers are unaffected, reload on SIGHUP (ADR-0043) |
 | `demo-selftest.sh` | Scheduled self-test and signed controls report (ADR-0053) |
 | `demo-dx.sh` | First five minutes: `limen doctor`, ssh, scp, rsync, git, `limen kube config` |
+| `demo-clouds.sh` | Google Cloud and Azure (ADR-0057, ADR-0058) against a stand-in: connect an account, discovery, sign-in, keys, audit, Terraform plans |
 | `demo-website.sh` | Builds and checks the documentation site |

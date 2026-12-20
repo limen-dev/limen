@@ -37,6 +37,8 @@ done
 
 The command prints each key's URL with its version. Use a vault for Limen alone, with purge protection on and Azure RBAC, and give the control plane's managed identity a custom role with only `Microsoft.KeyVault/vaults/keys/read` and `Microsoft.KeyVault/vaults/keys/sign/action`. The built-in `Key Vault Crypto User` role works too, but allows more.
 
+On AKS, annotate the service account with `azure.workload.identity/client-id` and set `podLabels: { azure.workload.identity/use: "true" }` on the control plane, or it has no identity. The `gcp-foundation` and `azure-foundation` [Terraform modules](deploy.md#on-google-cloud-and-azure) create all of this.
+
 ## Don't rotate these keys in place
 
 The setting names one version, and the CA certificate is made from it. A new version is a new CA: everything that trusts the old one has to learn the new one first.
