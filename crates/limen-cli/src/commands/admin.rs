@@ -133,9 +133,30 @@ pub enum DiscoveryCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Set up discovery for a whole cloud account: writes Terraform for read-only
+    /// access, and the discovery document.
+    Connect {
+        #[command(subcommand)]
+        cloud: super::connect_cloud::ConnectCommand,
+    },
     /// Make a discovered resource (or its pending change) real.
     Accept {
-        key: String,
+        /// The key, from `limen admin discovery status`.
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        key: Option<String>,
+        /// Every new resource that is waiting. Changes to accepted ones still
+        /// need a look each.
+        #[arg(long)]
+        all: bool,
+        /// With --all: only what this discovery document found.
+        #[arg(long, requires = "all")]
+        document: Option<String>,
+        /// With --all: only this source (ec2, rds, gke, ...).
+        #[arg(long, requires = "all")]
+        source: Option<String>,
+        /// With --all: don't ask.
+        #[arg(long, requires = "all")]
+        yes: bool,
         #[arg(long)]
         note: Option<String>,
     },
@@ -174,6 +195,13 @@ pub enum TokenCommand {
 
 #[allow(clippy::too_many_lines)] // one arm per command
 pub async fn run(proxy: Option<&str>, command: AdminCommand) -> anyhow::Result<()> {
+    // Only writes files, so it needs no login.
+    let command = match command {
+        AdminCommand::Discovery {
+            command: DiscoveryCommand::Connect { cloud },
+        } => return super::connect_cloud::run(&cloud),
+        other => other,
+    };
     let (_, channel) = api::authenticated(proxy)?;
     let mut admin = AdminClient::new(channel);
     match command {
@@ -443,14 +471,120 @@ async fn discovery(
                     anstream::println!("  {} {}", ui::bold(&i.name), c);
                 }
             }
-            ui::hint("Accept with `limen admin discovery accept <key>`.");
+            ui::hint(
+                "Accept with `limen admin discovery accept <key>`, or everything new with `--all`.",
+            );
         }
-        DiscoveryCommand::Accept { key, note } => {
+        // Answered before signing in.
+        DiscoveryCommand::Connect { cloud } => super::connect_cloud::run(&cloud)?,
+        DiscoveryCommand::Accept {
+            key: Some(key),
+            note,
+            ..
+        } => {
             review_discovered(admin, &key, note, true).await?;
         }
+        DiscoveryCommand::Accept {
+            document,
+            source,
+            yes,
+            note,
+            ..
+        } => accept_all(admin, document, source, yes, note).await?,
         DiscoveryCommand::Reject { key, note } => {
             review_discovered(admin, &key, note, false).await?;
         }
+    }
+    Ok(())
+}
+
+/// Accept every new resource that can be. Each accept is for what was listed
+/// here: one that changes meanwhile is refused.
+async fn accept_all(
+    admin: &mut AdminClient<crate::api::Channel>,
+    document: Option<String>,
+    source: Option<String>,
+    yes: bool,
+    note: Option<String>,
+) -> anyhow::Result<()> {
+    use std::io::{IsTerminal as _, Write as _};
+    let waiting: Vec<_> = admin
+        .list_discovered(limen_proto::v1::ListDiscoveredRequest {
+            state: "pending".into(),
+        })
+        .await
+        .map_err(|s| api::status_error(&s))?
+        .into_inner()
+        .items
+        .into_iter()
+        .filter(|i| document.as_ref().is_none_or(|d| *d == i.document))
+        .filter(|i| source.as_ref().is_none_or(|s| *s == i.source))
+        .collect();
+    let (ready, blocked): (Vec<_>, Vec<_>) =
+        waiting.into_iter().partition(|i| i.blockers.is_empty());
+    for i in &blocked {
+        ui::warn(&format!("Skipping {}: {}", i.name, i.blockers.join("; ")));
+    }
+    if ready.is_empty() {
+        ui::info("Nothing to accept.");
+        return Ok(());
+    }
+    let rows: Vec<[String; 4]> = ready
+        .iter()
+        .map(|i| {
+            let mut labels: Vec<_> = i
+                .labels
+                .iter()
+                .filter(|(k, _)| !k.starts_with("limen.io/"))
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            labels.sort();
+            [
+                ui::bold(&i.name),
+                ui::kind_label(&i.kind),
+                ui::dim(&i.target),
+                labels.join(" "),
+            ]
+        })
+        .collect();
+    ui::print_table(["name", "kind", "target", "labels"], &rows);
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            bail!("nothing accepted: add --yes to accept without being asked");
+        }
+        let mut err = std::io::stderr();
+        write!(
+            err,
+            "Accept these {}? Roles that select their labels can reach them at once. [y/N] ",
+            ready.len()
+        )?;
+        err.flush()?;
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+            ui::info("Nothing accepted.");
+            return Ok(());
+        }
+    }
+    let total = ready.len();
+    let mut failed = 0;
+    for i in ready {
+        let done = admin
+            .review_discovered(limen_proto::v1::ReviewDiscoveredRequest {
+                key: i.key,
+                accept: true,
+                note: note.clone().unwrap_or_default(),
+                shown: i.shown,
+            })
+            .await;
+        if let Err(s) = done {
+            failed += 1;
+            ui::warn(&format!("{}: {}", i.name, s.message()));
+        }
+    }
+    ui::success(&format!("Accepted {} of {total}.", total - failed));
+    if failed > 0 {
+        bail!("{failed} could not be accepted");
     }
     Ok(())
 }
@@ -466,6 +600,7 @@ async fn review_discovered(
             key: key.to_owned(),
             accept,
             note: note.unwrap_or_default(),
+            shown: String::new(),
         })
         .await
         .map_err(|s| api::status_error(&s))?

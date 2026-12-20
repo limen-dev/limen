@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use limen_audit::{Context, EventKind};
 use limen_ca::verify::ComponentIdentity;
-use limen_policy::discovery::{DiscoveryDoc, Found, Proposal, Source, propose};
+use limen_policy::discovery::{ALL_REGIONS, DiscoveryDoc, Found, Proposal, Source, propose};
 use limen_proto::v1::{
     DiscoveredInfo, DiscoveredItem, ReportDiscoveryRequest, ReportDiscoveryResponse,
 };
@@ -300,7 +300,8 @@ pub async fn report(
     for scope in &req.complete {
         let matcher = i32::try_from(scope.matcher).unwrap_or(i32::MAX);
         if usize::try_from(scope.matcher).map_or(true, |m| m >= doc.spec.matchers.len())
-            || !doc.spec.regions.contains(&scope.region)
+            || !(doc.spec.covers_region(&scope.region)
+                || (scope.region == ALL_REGIONS && doc.spec.all_regions()))
         {
             continue;
         }
@@ -308,7 +309,7 @@ pub async fn report(
             "SELECT ",
             cols!(),
             " FROM discovered_resources
-              WHERE document = $1 AND matcher = $2 AND account = $3 AND region = $4
+              WHERE document = $1 AND matcher = $2 AND account = $3 AND (region = $4 OR $4 = 'all')
                 AND NOT (key = ANY($5)) FOR UPDATE"
         ))
         .bind(&doc.metadata.name)
@@ -571,6 +572,10 @@ fn info(row: &Row) -> DiscoveredInfo {
         (Some(a), Some(p)) if row.change_pending => changes(a, p),
         _ => Vec::new(),
     };
+    let shown = p
+        .as_ref()
+        .map(|p| shown_digest(&p.name, p.kind.as_str(), &p.labels, &p.target))
+        .unwrap_or_default();
     DiscoveredInfo {
         key: row.key.clone(),
         document: row.document.clone(),
@@ -603,6 +608,7 @@ fn info(row: &Row) -> DiscoveredInfo {
         accepted_name,
         accepted_by: row.accepted_by.clone().unwrap_or_default(),
         reported_by: row.reported_by.clone(),
+        shown,
     }
 }
 

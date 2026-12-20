@@ -11,7 +11,7 @@ pub mod sources;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use limen_policy::discovery::{DiscoveryDoc, Found, Provider};
+use limen_policy::discovery::{ALL_REGIONS, DiscoveryDoc, Found, Provider};
 use limen_proto::v1::discovery_client::DiscoveryClient;
 use limen_proto::v1::{DiscoveredItem, ReportDiscoveryRequest, ScanScope};
 use tokio::sync::watch;
@@ -91,13 +91,63 @@ async fn report(
     Ok(())
 }
 
+/// Where to ask what isn't in a region: the first region listed, or the
+/// provider's default when the document says `all`.
+fn home_region(doc: &DiscoveryDoc) -> &str {
+    if doc.spec.all_regions() {
+        let arn = doc
+            .spec
+            .accounts
+            .first()
+            .and_then(|a| a.role_arn.as_deref());
+        let partition = arn.and_then(|a| a.split(':').nth(1)).unwrap_or("aws");
+        return limen_policy::discovery::home_region(partition);
+    }
+    doc.spec.regions.first().map_or("us-east-1", String::as_str)
+}
+
+/// The regions to scan in one AWS account: the ones listed, or every one the
+/// account has enabled.
+async fn regions(
+    aws: &aws::Aws,
+    creds: &Credentials,
+    doc: &DiscoveryDoc,
+) -> Result<Vec<String>, String> {
+    if !doc.spec.all_regions() {
+        return Ok(doc.spec.regions.clone());
+    }
+    let root = aws
+        .query(
+            creds,
+            "ec2",
+            home_region(doc),
+            "2016-11-15",
+            "DescribeRegions",
+            &[],
+        )
+        .await?;
+    // A region name becomes part of a host name, so it is checked first.
+    let found: Vec<String> = root
+        .child("regionInfo")
+        .into_iter()
+        .flat_map(|r| r.all("item"))
+        .filter_map(|i| i.text_of("regionName"))
+        .filter(|r| doc.spec.covers_region(r))
+        .map(str::to_owned)
+        .collect();
+    if found.is_empty() {
+        return Err("ec2 DescribeRegions: no regions in the answer".into());
+    }
+    Ok(found)
+}
+
 /// One entry per account to scan: its id and the credentials to scan with.
 async fn accounts(
     aws: &aws::Aws,
     doc: &DiscoveryDoc,
     base: &Credentials,
 ) -> Vec<(String, Result<Credentials, String>)> {
-    let region = doc.spec.regions.first().map_or("us-east-1", String::as_str);
+    let region = home_region(doc);
     if doc.spec.accounts.is_empty() {
         let id = aws.account_of(base, region).await;
         return vec![match id {
@@ -140,7 +190,14 @@ async fn scan_document(
                 continue;
             }
         };
-        for region in &doc.spec.regions {
+        let regions = match regions(aws, &creds, doc).await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(document = %doc.metadata.name, %account, error = %e, "can't list the account's regions");
+                continue;
+            }
+        };
+        for region in &regions {
             for (idx, m) in doc.spec.matchers.iter().enumerate() {
                 let found = sources::scan(aws, &creds, m, &account, region).await;
                 scan.add(doc, idx, &account, region, found);
@@ -167,7 +224,9 @@ async fn scan_cloud(
         };
         for region in &doc.spec.regions {
             for (idx, m) in doc.spec.matchers.iter().enumerate() {
-                let found = scope.scan(m, account, region).await;
+                // These services list a whole account at once.
+                let one = (region != ALL_REGIONS).then_some(region.as_str());
+                let found = scope.scan(m, account, one).await;
                 scan.add(doc, idx, account, region, found);
             }
         }

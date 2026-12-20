@@ -248,7 +248,7 @@ impl Admin for AdminService {
             &r.key,
             r.accept,
             &r.note,
-            None,
+            Some(r.shown.as_str()).filter(|s| !s.is_empty()),
         )
         .await
         .map(Response::new)

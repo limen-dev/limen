@@ -690,6 +690,7 @@ message ReportDiscoveryRequest {
 message ScanScope {
   uint32 matcher = 1;
   string account = 2;
+  // Or "all", for a document that asks for all and a scan that covered them.
   string region = 3;
 }
 
@@ -738,6 +739,9 @@ message DiscoveredInfo {
   string accepted_name = 18;
   string accepted_by = 19;
   string reported_by = 20;
+  // Stands for the name, kind, labels and target above. Send it back with an
+  // accept, so that it covers what was shown and nothing that came after.
+  string shown = 21;
 }
 
 message ListDiscoveredRequest {
@@ -754,6 +758,9 @@ message ReviewDiscoveredRequest {
   // Accept the resource (or its pending change), or reject it.
   bool accept = 2;
   string note = 3;
+  // DiscoveredInfo.shown. If set and the resource has changed since, an
+  // accept is refused.
+  string shown = 4;
 }
 
 // Access reviews, deny overrides, and evidence (ADR-0029).

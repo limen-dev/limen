@@ -40,6 +40,7 @@ pub struct DiscoverySpec {
     /// own. Google Cloud: projects. Azure: subscriptions. Required for those two.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<DiscoveryAccount>,
+    /// Regions to scan, or just `all`: every region the account has enabled.
     pub regions: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interval: Option<DurationStr>,
@@ -61,7 +62,36 @@ pub struct DiscoverySpec {
     pub matchers: Vec<DiscoveryMatch>,
 }
 
+/// In `regions`: every region the account has enabled.
+pub const ALL_REGIONS: &str = "all";
+
+/// The region to call for things that aren't in one (STS, the list of
+/// regions), by the partition of an ARN.
+#[must_use]
+pub fn home_region(partition: &str) -> &'static str {
+    match partition {
+        "aws-cn" => "cn-north-1",
+        "aws-us-gov" => "us-gov-west-1",
+        _ => "us-east-1",
+    }
+}
+
 impl DiscoverySpec {
+    #[must_use]
+    pub fn all_regions(&self) -> bool {
+        self.regions.iter().any(|r| r == ALL_REGIONS)
+    }
+
+    /// Whether the document asks for this region.
+    #[must_use]
+    pub fn covers_region(&self, region: &str) -> bool {
+        if self.all_regions() {
+            region != ALL_REGIONS && valid_region(self.provider, region)
+        } else {
+            self.regions.iter().any(|r| r == region)
+        }
+    }
+
     /// Whether a worker with these labels (from its certificate) runs this
     /// document: every `worker_selector` label must match exactly. An empty
     /// selector means every worker. A component's display name never matches.
@@ -197,6 +227,16 @@ pub enum Source {
 }
 
 impl Source {
+    pub const ALL: [Source; 7] = [
+        Source::Ec2,
+        Source::Rds,
+        Source::Redshift,
+        Source::Elasticache,
+        Source::Eks,
+        Source::Gke,
+        Source::Aks,
+    ];
+
     #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
@@ -272,10 +312,17 @@ pub(crate) fn validate_discovery(doc: &DiscoveryDoc) -> Result<(), PolicyError> 
     if spec.regions.is_empty() {
         return Err(invalid("discovery", name, "regions must not be empty"));
     }
+    if spec.all_regions() && spec.regions.len() > 1 {
+        return Err(invalid(
+            "discovery",
+            name,
+            "regions is either all, or a list of regions",
+        ));
+    }
     if let Some(bad) = spec
         .regions
         .iter()
-        .find(|r| !valid_region(spec.provider, r))
+        .find(|r| *r != ALL_REGIONS && !valid_region(spec.provider, r))
     {
         return Err(invalid(
             "discovery",
@@ -670,7 +717,7 @@ pub fn propose(doc: &DiscoveryDoc, matcher: usize, found: &Found) -> Result<Prop
             found.source.as_str()
         ));
     }
-    if !doc.spec.regions.contains(&found.region) {
+    if !doc.spec.covers_region(&found.region) {
         return Err(format!("region {} is not in the document", found.region));
     }
     if !doc.spec.accounts.is_empty()
@@ -850,6 +897,31 @@ mod tests {
         );
         assert_eq!(render_name("{{ tag.Missing }}", |_| None), None);
         assert_eq!(render_name("{{ tag.Name }}", |_| Some("***".into())), None);
+    }
+
+    #[test]
+    fn all_regions_stands_alone_and_covers_only_real_ones() {
+        let parse = |provider: &str, account: &str, regions: &str| {
+            let yaml = format!(
+                "kind: discovery\nversion: v1\nmetadata: {{ name: d }}\nspec: {{ provider: {provider}, accounts: [{account}], regions: {regions}, match: [{{ type: {} }}] }}\n",
+                if provider == "aws" { "ec2" } else { "aks" }
+            );
+            crate::Policy::parse_yaml([("d.yaml", yaml.as_str())])
+                .map(|p| p.discovery().next().cloned().expect("document"))
+        };
+        let aws = parse("aws", "", "[all]").expect("all");
+        assert!(aws.spec.covers_region("eu-west-1"));
+        for bad in ["all", "", "eu-west-1.evil.example", "westeurope"] {
+            assert!(!aws.spec.covers_region(bad), "{bad}");
+        }
+        let one = parse("aws", "", "[eu-west-1]").expect("one");
+        assert!(one.spec.covers_region("eu-west-1") && !one.spec.covers_region("eu-west-2"));
+        parse("aws", "", "[all, eu-west-1]").expect_err("a mix");
+        // "all" has the form of an Azure region, and is still not one.
+        let sub = "{ subscription: 0a1b2c3d-0000-1111-2222-333344445555 }";
+        let azure = parse("azure", sub, "[all]").expect("all");
+        assert!(azure.spec.covers_region("westeurope") && !azure.spec.covers_region("all"));
+        parse("azure", sub, "[all, westeurope]").expect_err("a mix");
     }
 
     #[test]

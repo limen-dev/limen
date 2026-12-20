@@ -83,12 +83,13 @@ impl Gcp {
         })
     }
 
-    /// Every GKE cluster of `project` in `region`, regional and zonal.
+    /// Every GKE cluster of `project`, regional and zonal, in `region` if one
+    /// is given.
     pub async fn clusters(
         &self,
         token: &Secret<String>,
         project: &str,
-        region: &str,
+        region: Option<&str>,
     ) -> Result<Vec<Cluster>, String> {
         let url = parse(&format!(
             "{}/v1/projects/{project}/locations/-/clusters",
@@ -110,7 +111,16 @@ pub struct Cluster {
     /// The region, or the zone of a zonal cluster. Names are unique only
     /// within it.
     pub location: String,
+    pub region: String,
     pub labels: std::collections::BTreeMap<String, String>,
+}
+
+/// The region of a location: `europe-west1` for `europe-west1-b` too.
+fn region_of(location: &str) -> &str {
+    match location.rsplit_once('-') {
+        Some((region, _)) if region.contains('-') => region,
+        _ => location,
+    }
 }
 
 /// `location` is `region` or one of its zones (`europe-west1-b`).
@@ -122,18 +132,19 @@ fn in_region(location: &str, region: &str) -> bool {
             .is_some_and(|zone| !zone.is_empty() && !zone.contains('-'))
 }
 
-/// The clusters of `region` in a `clusters.list` answer. An answer that says
-/// it is missing a zone of the region is an error: what it leaves out would
+/// The clusters of `region` (or of all) in a `clusters.list` answer. An answer
+/// that says it is missing a zone there is an error: what it leaves out would
 /// otherwise be taken as gone.
-pub fn parse_clusters(v: &Value, region: &str) -> Result<Vec<Cluster>, String> {
+pub fn parse_clusters(v: &Value, region: Option<&str>) -> Result<Vec<Cluster>, String> {
+    let wanted = |location: &str| region.is_none_or(|r| in_region(location, r));
     let missing = v["missingZones"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .any(|z| in_region(z, region));
+        .any(wanted);
     if missing {
-        return Err("the cluster list is missing a zone of this region".into());
+        return Err("the cluster list is missing a zone".into());
     }
     Ok(v["clusters"]
         .as_array()
@@ -147,10 +158,11 @@ pub fn parse_clusters(v: &Value, region: &str) -> Result<Vec<Cluster>, String> {
                 c["status"].as_str(),
                 Some("RUNNING" | "RECONCILING" | "DEGRADED")
             );
-            (serves && in_region(location, region)).then(|| {
+            (serves && wanted(location)).then(|| {
                 Some(Cluster {
                     name: c["name"].as_str()?.to_owned(),
                     location: location.to_owned(),
+                    region: region_of(location).to_owned(),
                     labels: super::string_map(&c["resourceLabels"]),
                 })
             })?
@@ -172,7 +184,7 @@ mod tests {
             cluster("other-zone", "europe-west10-a", "RUNNING"),
             cluster("stopping", "europe-west1", "STOPPING"),
         ]});
-        let got = parse_clusters(&v, "europe-west1").expect("clusters");
+        let got = parse_clusters(&v, Some("europe-west1")).expect("clusters");
         let names: Vec<&str> = got.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["regional", "zonal"]);
         assert_eq!(got[0].labels["env"], "prod");
@@ -181,7 +193,7 @@ mod tests {
     #[test]
     fn a_missing_zone_of_the_region_is_an_error() {
         let v = json!({ "clusters": [], "missingZones": ["europe-west1-c"] });
-        assert!(parse_clusters(&v, "europe-west1").is_err());
-        assert_eq!(parse_clusters(&v, "us-central1"), Ok(vec![]));
+        assert!(parse_clusters(&v, Some("europe-west1")).is_err());
+        assert_eq!(parse_clusters(&v, Some("us-central1")), Ok(vec![]));
     }
 }

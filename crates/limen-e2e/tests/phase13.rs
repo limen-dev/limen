@@ -675,6 +675,7 @@ spec:
             key: item.key.clone(),
             accept: true,
             note: "checked".into(),
+            shown: String::new(),
         })
         .await
         .expect("accept");

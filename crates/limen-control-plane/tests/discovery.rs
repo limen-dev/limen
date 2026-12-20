@@ -177,6 +177,7 @@ impl Rig {
                     key: key.into(),
                     accept,
                     note: "checked".into(),
+                    shown: String::new(),
                 },
                 Some(&self.admin),
             ))
@@ -551,6 +552,7 @@ async fn only_admins_review() {
                 key,
                 accept: true,
                 note: String::new(),
+                shown: String::new(),
             },
             Some(&r.sre),
         ))
@@ -761,4 +763,81 @@ async fn removing_the_document_takes_its_resources_out_of_policy() {
         r.visible_to_sre().await.is_empty(),
         "no document, no discovered resources"
     );
+}
+
+/// `regions: [all]` takes any real region, and a scan of all of them counts
+/// what is missing anywhere (ADR-0058).
+#[tokio::test]
+async fn all_regions_are_covered_and_one_scan_shows_what_is_gone() {
+    let Some(r) = rig().await else { return };
+    let elsewhere = |region: &str| {
+        let mut i = item("i-0aaa", &[("Name", "Web 1"), ("env", "prod")], true);
+        i.region = region.into();
+        i
+    };
+    let everywhere = || ScanScope {
+        region: "all".into(),
+        ..scope()
+    };
+    let scan = async |items, complete| {
+        DiscoveryClient::new(r.worker_ch.clone())
+            .report(ReportDiscoveryRequest {
+                document: "aws-prod".into(),
+                items,
+                complete,
+            })
+            .await
+            .expect("report")
+            .into_inner()
+    };
+    // Only a document that says `all` gets it.
+    let got = scan(vec![elsewhere("us-east-2")], vec![]).await;
+    assert_eq!((got.accepted, got.dropped), (0, 1));
+    r.report(vec![elsewhere("eu-west-1")], true)
+        .await
+        .expect("listed region");
+    scan(vec![], vec![everywhere()]).await;
+    assert_eq!(r.list("").await[0].missed_cycles, 0, "not what it asks for");
+
+    let all = POLICY.replace("regions: [eu-west-1]", "regions: [all]");
+    r.h.set_policy(&[("p.yaml", &all)]);
+    let got = scan(
+        vec![elsewhere("us-east-2"), elsewhere("all"), elsewhere("nope")],
+        vec![],
+    )
+    .await;
+    assert_eq!((got.accepted, got.dropped), (1, 2));
+    scan(vec![], vec![everywhere()]).await;
+    let missed: Vec<u32> = r.list("").await.iter().map(|i| i.missed_cycles).collect();
+    assert_eq!(missed, [1, 1], "both regions");
+}
+
+/// `accept --all` sends back what it listed, so a tag edited in between can't
+/// be accepted unseen.
+#[tokio::test]
+async fn an_accept_covers_only_what_was_shown() {
+    let Some(r) = rig().await else { return };
+    let seen = |env: &str| vec![item("i-0aaa", &[("Name", "Web 1"), ("env", env)], true)];
+    r.report(seen("dev"), true).await.expect("report");
+    let shown = r.list("").await.remove(0);
+    let accept = async |shown: String| {
+        AdminClient::new(r.proxy_ch.clone())
+            .review_discovered(forwarded(
+                ReviewDiscoveredRequest {
+                    key: r.list("").await[0].key.clone(),
+                    accept: true,
+                    note: String::new(),
+                    shown,
+                },
+                Some(&r.admin),
+            ))
+            .await
+    };
+    r.report(seen("prod"), true).await.expect("the tag changed");
+    let err = accept(shown.shown).await.expect_err("not what was shown");
+    assert_eq!(err.code(), Code::Aborted);
+    assert!(r.visible_to_sre().await.is_empty());
+    let now = r.list("").await.remove(0).shown;
+    accept(now).await.expect("accept");
+    assert_eq!(r.visible_to_sre().await, ["web-1"]);
 }

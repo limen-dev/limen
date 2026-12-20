@@ -46,6 +46,30 @@ async fn gke_clusters_are_found_with_the_impersonated_account() {
     assert_eq!(world.lock().expect("world").seen.len(), 3);
 }
 
+/// One call covers every region, and each cluster keeps its own.
+#[tokio::test]
+async fn all_regions_of_a_project_are_one_complete_scan() {
+    let cluster = |name: &str, location: &str| json!({ "name": name, "location": location, "status": "RUNNING" });
+    let (url, world) = fake_clouds::start(World {
+        gke: json!({ "clusters": [cluster("a", "europe-west1"), cluster("b", "us-central1-c")] }),
+        ..World::default()
+    })
+    .await;
+    let d = doc(
+        "  provider: gcp\n  accounts: [{ project: acme-prod, service_account: reader@acme-prod.iam.gserviceaccount.com }]\n  regions: [all]\n  match: [{ type: gke }]\n",
+    );
+    world.lock().expect("world").service_account =
+        "reader@acme-prod.iam.gserviceaccount.com".into();
+    let (items, complete) = scan_cloud(Some(&url), &d).await;
+    let regions: Vec<&str> = items.iter().map(|i| i.region.as_str()).collect();
+    assert_eq!(regions, ["europe-west1", "us-central1"]);
+    assert_eq!(complete.len(), 1);
+    assert_eq!(complete[0].region, "all");
+    // A zone left out anywhere means the scan shows nothing is gone.
+    world.lock().expect("world").gke = json!({ "missingZones": ["asia-east1-a"] });
+    assert_eq!(scan_cloud(Some(&url), &d).await.1, vec![]);
+}
+
 #[tokio::test]
 async fn a_failed_or_partial_gke_scan_is_not_complete() {
     let (url, world) = fake_clouds::start(World {
@@ -81,7 +105,7 @@ async fn aks_clusters_are_found_on_every_page() {
     let azure = Azure::new(Some(&url), None, None).expect("client");
     let token = azure.token(MANAGEMENT).await.expect("token").secret;
     let got = azure
-        .clusters(&token, SUBSCRIPTION, "westeurope")
+        .clusters(&token, SUBSCRIPTION, Some("westeurope"))
         .await
         .expect("clusters");
     let groups: Vec<&str> = got.iter().map(|c| c.resource_group.as_str()).collect();

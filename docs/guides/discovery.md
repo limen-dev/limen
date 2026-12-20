@@ -4,6 +4,28 @@ Hosts, databases and clusters come and go, and writing them by hand doesn't surv
 
 > **Unverified against real AWS.** The parsers follow AWS's documented response shapes and are tested against a stand-in (`limen-testkit`'s `fake_aws`) that insists on signed, read-only calls, and in CI against the Moto AWS emulator (including the describe-only role below, except its EKS actions). An emulator is not AWS: tracked in #123.
 
+## Connect a whole account
+
+```sh
+limen admin discovery connect aws --account 111122223333 \
+  --worker-role arn:aws:iam::111122223333:role/limen-worker \
+  --worker-label pool=prod-vpc --label-from-tag env
+```
+
+`gcp --project P --worker-service-account EMAIL` and `azure --subscription ID --worker-principal OBJECT_ID` do the same for the other clouds. It writes two files and calls nothing ([ADR-0058](../adr/0058-connect-a-cloud-account.md)):
+
+1. `main.tf`: the read-only access. Read it, then apply it with Terraform, signed in to that account.
+2. `discovery.yaml`: a discovery document with every source in every region. Add it to your policy.
+
+Start the workers with `--discovery`. After the first scan, look at what was found and take it in:
+
+```sh
+limen admin discovery status
+limen admin discovery accept --all                 # asks once; add --source rds or --document NAME to narrow it
+```
+
+`accept --all` takes new resources only. A *change* to one you already accepted still needs its own `accept <key>`. If nothing shows up, read the worker's log: that is where a role it can't use is reported for now.
+
 ## How it works
 
 1. A **worker** with `--discovery` runs the `discovery` documents whose `worker_selector` matches its labels, every `interval` (default 5 minutes), using a **describe-only IAM role**. The control plane never calls your accounts.
@@ -21,7 +43,7 @@ spec:
   provider: aws
   accounts:                                   # empty = the worker's own account
     - role_arn: arn:aws:iam::111122223333:role/limen-discovery
-  regions: [eu-west-1]
+  regions: [eu-west-1]                        # or [all]: every region the account has enabled
   interval: 5m                                # at least 1m
   worker_selector: { pool: prod-vpc }         # who runs it, and who serves what it finds
   auto_accept: [team]                         # label keys whose *changes* need no admin
@@ -119,6 +141,8 @@ Create one role per account that your workers can assume. `deploy/terraform/modu
 | redshift | `redshift:DescribeClusters` |
 | elasticache | `elasticache:DescribeReplicationGroups`, `elasticache:ListTagsForResource` |
 | eks | `eks:ListClusters`, `eks:DescribeCluster` |
+
+Also `ec2:DescribeRegions`, for `regions: [all]`, and `sts:GetCallerIdentity`.
 
 Grant only the sources your `match` list uses, on resource `*` (describe calls can't be scoped). No `iam:PassRole`, nothing that reads or writes data. Trust only the roles your workers run as, optionally with an `sts:ExternalId`, and put the role's ARN in `role_arn`.
 

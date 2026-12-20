@@ -212,6 +212,7 @@
       "$ref": "#/$defs/Provider"
     },
     "regions": {
+      "description": "Regions to scan, or just `all`: every region the account has enabled.",
       "items": {
         "type": "string"
       },

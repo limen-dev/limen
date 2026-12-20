@@ -5,6 +5,7 @@ pub mod admin;
 pub mod animations;
 pub mod audit;
 pub mod bot;
+mod connect_cloud;
 pub mod conns;
 pub mod db;
 pub mod doctor;

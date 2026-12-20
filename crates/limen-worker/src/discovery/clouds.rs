@@ -61,12 +61,12 @@ pub async fn open(
 }
 
 impl Scope {
-    /// Scan one matcher in one project or subscription and region.
+    /// Scan one matcher in one project or subscription, in one region or all.
     pub async fn scan(
         &self,
         m: &DiscoveryMatch,
         account: &str,
-        region: &str,
+        region: Option<&str>,
     ) -> Result<Vec<Found>, String> {
         match (&self.client, m.source) {
             (Client::Gcp(gcp), Source::Gke) => Ok(gcp
@@ -76,7 +76,7 @@ impl Scope {
                 .filter_map(|c| {
                     let id = format!("{}/{}", c.location, c.name);
                     let target = format!("{account}/{id}");
-                    found(m, account, region, &id, target, &c.labels, &[])
+                    found(m, account, &c.region, &id, target, &c.labels, &[])
                 })
                 .collect()),
             (Client::Azure(azure), Source::Aks) => Ok(azure
@@ -86,7 +86,7 @@ impl Scope {
                 .filter_map(|c| {
                     let id = format!("{}/{}", c.resource_group, c.name);
                     let target = format!("{account}/{id}");
-                    found(m, account, region, &id, target, &c.tags, &[])
+                    found(m, account, &c.region, &id, target, &c.tags, &[])
                 })
                 .collect()),
             (_, source) => Err(format!(

@@ -57,7 +57,7 @@ The S3 code in the control plane and `limen-verify` moves behind one interface: 
 On Cloud Storage and Blob Storage every upload is **create-only**. Azure's container-level retention refuses overwrites, and Google's documentation is unclear on it, so a retry that had to replace its earlier attempt could block the audit trail for good. If a batch's name is taken, the batch goes under a name that carries its content hash (the manifest records the name). If a manifest is already there, the writer reads the chain again and continues after it. Encryption keys are the bucket's or container's default, not a per-object setting.
 
 ### 7. Connecting a cloud account
-One command and one console page connect an AWS account, a Google Cloud project or an Azure subscription: they produce the read-only access to create there and a discovery document that covers every source the provider has, in every region in use. It is a front end to discovery, so ADR-0027 still holds: workers make the calls, the control plane never does, and what is found waits for an admin, who can accept many at once. Its details get their own ADR.
+One command and one console page connect an AWS account, a Google Cloud project or an Azure subscription: they produce the read-only access to create there and a discovery document that covers every source the provider has, in every region in use. It is a front end to discovery, so ADR-0027 still holds: workers make the calls, the control plane never does, and what is found waits for an admin, who can accept many at once. Its details are in [ADR-0058](0058-connect-a-cloud-account.md).
 
 ## Order of work
 Each stage is its own PR, with tests, docs and a demo, and leaves AWS behavior unchanged.
@@ -68,7 +68,7 @@ Each stage is its own PR, with tests, docs and a demo, and leaves AWS behavior u
 4. Databases: sign-in, bootstrap, discovery.
 5. Redis and Kafka: sign-in, discovery.
 6. Virtual machines: discovery.
-7. Connecting a cloud account (decision 7), once every source exists.
+7. Connecting a cloud account (decision 7). Built ahead of the sources still to come, which it picks up as they land.
 8. Terraform modules, then BigQuery and Azure dashboards.
 
 Stages 1 to 3 let someone run Limen on GKE or AKS with no AWS account.

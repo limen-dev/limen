@@ -144,7 +144,7 @@ impl Azure {
         &self,
         token: &Secret<String>,
         subscription: &str,
-        region: &str,
+        region: Option<&str>,
     ) -> Result<Vec<Cluster>, String> {
         const WHAT: &str = "AKS managedClusters";
         let mut url = parse(&format!(
@@ -184,14 +184,15 @@ fn parse(url: &str) -> Result<reqwest::Url, String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cluster {
     pub name: String,
+    pub region: String,
     /// Names are unique only within it.
     pub resource_group: String,
     pub tags: BTreeMap<String, String>,
 }
 
-/// The clusters of `region` in one `managedClusters` page.
+/// The clusters of `region` (or of all) in one `managedClusters` page.
 #[must_use]
-pub fn parse_clusters(v: &Value, region: &str) -> Vec<Cluster> {
+pub fn parse_clusters(v: &Value, region: Option<&str>) -> Vec<Cluster> {
     v["value"]
         .as_array()
         .into_iter()
@@ -205,14 +206,13 @@ pub fn parse_clusters(v: &Value, region: &str) -> Vec<Cluster> {
                     p["provisioningState"].as_str(),
                     Some("Creating" | "Deleting")
                 );
-            let here = c["location"]
-                .as_str()
-                .is_some_and(|l| l.eq_ignore_ascii_case(region));
-            if !serves || !here {
+            let location = c["location"].as_str()?.to_lowercase();
+            if !serves || region.is_some_and(|r| r != location) {
                 return None;
             }
             Some(Cluster {
                 name: c["name"].as_str()?.to_owned(),
+                region: location,
                 resource_group: resource_group(c["id"].as_str()?)?,
                 tags: super::string_map(&c["tags"]),
             })
@@ -256,7 +256,7 @@ mod tests {
             cluster("going", "westeurope", "Deleting", "Running"),
             cluster("elsewhere", "northeurope", "Succeeded", "Running"),
         ]});
-        let got = parse_clusters(&v, "westeurope");
+        let got = parse_clusters(&v, Some("westeurope"));
         let names: Vec<&str> = got.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["up", "upgrading"]);
         assert_eq!(got[0].resource_group, "rg-prod");
