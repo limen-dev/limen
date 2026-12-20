@@ -974,8 +974,14 @@ async fn cloud_accounts_in_the_console(r: &Rig, admin: &mut Browser, dev: &mut B
                 .contains(&format!("/console/clouds/accounts/{document}"))
         );
 
+        // A machine whose host key the cloud doesn't publish can't be accepted.
+        let blockers: &[&str] = if kind == "ssh" {
+            &["the instance's SSH host key is not known"]
+        } else {
+            &[]
+        };
         let proposal = serde_json::json!({
-            "name": name, "kind": kind, "target": target, "spec": {}, "blockers": [],
+            "name": name, "kind": kind, "target": target, "spec": {}, "blockers": blockers,
             "labels": { "env": "prod", "limen.io/source": source },
         });
         let found = serde_json::json!({
@@ -1051,6 +1057,10 @@ async fn cloud_accounts_in_the_console(r: &Rig, admin: &mut Browser, dev: &mut B
         for (page, path) in [
             ("console/clouds", "/console/clouds"),
             ("console/clouds/accounts/gcp-acme-prod", GCP),
+            (
+                "console/clouds/accounts/aws-111122223333",
+                "/console/clouds/accounts/aws-111122223333",
+            ),
             ("console/clouds/connect", connect),
             ("console/resources", "/console/resources"),
             (
@@ -1095,6 +1105,25 @@ async fn cloud_accounts_in_the_console(r: &Rig, admin: &mut Browser, dev: &mut B
     );
     let left = admin.get("/console/clouds").await.body;
     assert!(left.contains(">2<span class=\"sr-only\"> waiting for review"));
+    // Rejected is a tab of its own, where it can still be accepted.
+    let waiting = admin.get(GCP).await.body;
+    assert!(waiting.contains("Nothing waits for you") && !waiting.contains(">payments<"));
+    let rejected = admin.get(&format!("{GCP}?show=rejected")).await.body;
+    assert!(rejected.contains("payments") && rejected.contains("Accept instead"));
+    assert!(!rejected.contains("value=\"reject\""), "{rejected}");
+    // A machine that can't be accepted says why and what to do, and offers no Accept.
+    let aws = admin
+        .get("/console/clouds/accounts/aws-111122223333")
+        .await
+        .body;
+    assert!(
+        aws.contains("Can't be accepted yet:")
+            && aws.contains("cloud-init prints the SSH host keys")
+    );
+    assert!(
+        !aws.contains("value=\"accept\"") && aws.contains("value=\"reject\""),
+        "{aws}"
+    );
     sqlx::query("DELETE FROM discovered_resources")
         .execute(&mut db)
         .await
@@ -1500,13 +1529,44 @@ async fn the_console_pages_for_the_workflows() {
     // The form only writes text.
     let form = admin.get("/console/clouds/connect?cloud=gcp").await;
     assert_eq!(form.status, 200);
-    assert!(form.body.contains("Project id"), "{}", form.body);
+    assert!(form.body.contains("Project ID"), "{}", form.body);
     let files = admin
         .get("/console/clouds/connect?cloud=gcp&account=acme-prod&worker=worker@acme-ops.iam.gserviceaccount.com&labels=pool%3Dprod")
         .await;
     assert!(files.body.contains("kind: discovery"), "{}", files.body);
     assert!(files.body.contains("google_service_account"));
     assert!(files.body.contains("--source gcp-acme-prod"));
+    assert!(files.body.contains(
+        "limen admin connect gcp --project acme-prod --worker-service-account worker@acme-ops.iam.gserviceaccount.com --worker-label pool=prod"
+    ));
+    // The two files, to save.
+    let q = "cloud=gcp&account=acme-prod&worker=worker@acme-ops.iam.gserviceaccount.com";
+    let tf = admin
+        .get(&format!("/console/clouds/connect/files/main.tf?{q}"))
+        .await;
+    assert_eq!(tf.status, 200);
+    assert_eq!(
+        tf.headers["content-disposition"],
+        "attachment; filename=\"main.tf\""
+    );
+    assert!(tf.body.contains("google_project_iam_member"), "{}", tf.body);
+    let yaml = admin
+        .get(&format!("/console/clouds/connect/files/discovery.yaml?{q}"))
+        .await;
+    assert!(yaml.body.starts_with("# Written by") && yaml.body.contains("kind: discovery"));
+    assert_eq!(
+        admin
+            .get(&format!("/console/clouds/connect/files/other?{q}"))
+            .await
+            .status,
+        404
+    );
+    assert_eq!(
+        dev.get(&format!("/console/clouds/connect/files/main.tf?{q}"))
+            .await
+            .status,
+        403
+    );
     let refused = admin
         .get("/console/clouds/connect?cloud=gcp&account=acme-prod&worker=%3Cscript%3E")
         .await;

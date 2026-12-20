@@ -18,7 +18,7 @@
   <ul class="bulk-list">{% for (at, why) in problems %}<li><span class="mono">{{ at }}</span><div class="cell-sub">{{ why }}</div></li>{% endfor %}</ul>
 </details>
 {% endif %}
-{% if new > 1 %}
+{% if new > 1 && show == "review" %}
 <details class="bulk">
   <summary>Accept several new resources</summary>
   <form method="post" action="{{ row.href }}/accept" class="bulk-form">
@@ -34,32 +34,38 @@
   </form>
 </details>
 {% endif %}
+<nav class="tabs" aria-label="Found in this account">{% for t in tabs %}<a href="{{ row.href }}{% if t.id != "review" %}?show={{ t.id }}{% endif %}"{% if t.id == show %} aria-current="true"{% endif %}>{{ t.name }} <span class="count">{{ t.count }}</span></a>{% endfor %}</nav>
 {% if items.is_empty() %}
-<div class="card empty"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#search"/></svg><div>Nothing found yet. A worker started with <code>--discovery</code> looks within a few minutes.</div></div>
+<div class="card empty"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v={{ chrome.assets }}#search"/></svg><div>{% if show != "review" %}Nothing here.{% else if tabs.len() > 1 %}Nothing waits for you.{% else %}Nothing found yet. A worker started with <code>--discovery</code> looks within a few minutes.{% endif %}</div></div>
 {% else %}
 <div class="table-wrap"><table>
-  <thead><tr><th>Resource</th><th>Service</th><th>Labels</th><th>State</th><th>Seen</th><th></th></tr></thead>
+  <thead><tr><th>Resource</th><th>Service</th><th>Labels</th><th>State</th><th>Seen</th>{% if show == "review" || show == "rejected" %}<th class="decide"><span class="sr-only">Decide</span></th>{% endif %}</tr></thead>
   <tbody>
   {% for i in items %}
   <tr>
-    <td><div class="kind-cell"><span class="kind {{ i.kclass }}"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#{{ i.icon }}"/></svg></span><div><span class="cell-main">{{ i.name }}</span><div class="cell-sub">{{ i.kind }} · <span class="mono target" title="{{ i.target }}">{{ i.target }}</span></div></div></div></td>
+    <td><div class="kind-cell"><span class="kind {{ i.kclass }}"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v={{ chrome.assets }}#{{ i.icon }}"/></svg></span><div><span class="cell-main">{{ i.name }}</span><div class="cell-sub">{{ i.kind }} · <span class="mono target" title="{{ i.target }}">{{ i.target }}</span></div></div></div></td>
     <td class="nowrap" data-label="Service">{% if let Some(o) = i.origin %}{{ o.service }}{% else %}<span class="muted">—</span>{% endif %}<div class="cell-sub place" title="{{ i.place }}">{{ i.place }}</div></td>
     <td><div class="chips">{% for l in i.labels %}<span class="chip">{{ l }}</span>{% endfor %}</div>
       {% for c in i.changes %}<div class="cell-sub">{{ c }}</div>{% endfor %}</td>
-    <td><span class="pill {{ i.tone }}">{{ i.state }}</span>{% for b in i.blockers %}<div class="cell-sub">{{ b }}</div>{% endfor %}</td>
+    <td><span class="pill {{ i.tone }}">{{ i.state }}</span></td>
     <td class="nowrap">{{ i.seen }}</td>
-    <td>
-      {% if i.reviewable %}
+    {% if show == "review" || show == "rejected" %}
+    <td class="decide">
+      {% if !i.blockers.is_empty() %}
+      <div class="blocked"><b>Can't be accepted yet:</b> {% for b in i.blockers %}{{ b }}. {% endfor %}{% if let Some(f) = i.fix %}<div class="cell-sub">{{ f }}</div>{% endif %}</div>
+      {% endif %}
+      {% if i.blockers.is_empty() || show == "review" %}
       <form method="post" action="{{ row.href }}/review" class="inline">
         <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
         <input type="hidden" name="key" value="{{ i.key }}">
         <input type="hidden" name="shown" value="{{ i.shown }}">
-        <input type="text" name="note" placeholder="Note" maxlength="500">
-        <button type="submit" name="decision" value="accept"{% if !i.blockers.is_empty() %} disabled{% endif %}>{% if i.change_pending %}Accept the change{% else %}Accept{% endif %}</button>
-        <button type="submit" name="decision" value="reject" class="secondary">Reject</button>
+        <input type="text" name="note" placeholder="Note" maxlength="500" aria-label="Note about {{ i.name }}">
+        {% if i.blockers.is_empty() %}<button type="submit" name="decision" value="accept">{% if i.change_pending %}Accept the change{% else if show == "rejected" %}Accept instead{% else %}Accept{% endif %}</button>{% endif %}
+        {% if show == "review" %}<button type="submit" name="decision" value="reject" class="secondary">{% if i.change_pending %}Keep the old{% else %}Reject{% endif %}</button>{% endif %}
       </form>
       {% endif %}
     </td>
+    {% endif %}
   </tr>
   {% endfor %}
   </tbody>

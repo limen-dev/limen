@@ -1141,3 +1141,32 @@ form.card.card-pad.bulk-form { padding: 18px 20px; }
 .sub.review-link { margin: 0 0 14px; }
 .review-link a { text-decoration: underline; text-underline-offset: 3px; }
 .add-policy { margin: 0 0 12px; }
+
+/* Connecting a cloud account: a cloud to pick, then numbered steps. */
+.cloud-pick { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 0 0 16px; max-width: 620px; }
+.cloud-pick a { display: flex; align-items: center; gap: 12px; padding: 14px 16px; min-height: 44px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); font-weight: 550; text-decoration: none; }
+.cloud-pick a:hover { border-color: var(--text-3); }
+.cloud-pick a[aria-current="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.cloud-pick .cloud-logo .i { width: 28px; height: 28px; }
+.step { margin: 0 0 14px; }
+.step h2 { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; font-size: 16px; }
+.step-no { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; font-size: 12.5px; font-weight: 650; color: var(--accent-fg); background: var(--accent); }
+.step.later { box-shadow: none; background: transparent; }
+.step.later h2 { margin: 0 0 2px; color: var(--text-3); }
+.step.later .step-no { background: var(--text-3); }
+.step p { margin: 0 0 12px; max-width: 760px; }
+.step .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 12px; }
+.step pre.cmd { margin: 0 0 12px; }
+.step details.file { box-shadow: none; margin: 0; }
+.step .file-body { padding: 4px 14px 2px; }
+.connect-form .field { display: flex; flex-direction: column; gap: 5px; margin: 0 0 14px; max-width: 620px; }
+.connect-form .field label { font-weight: 550; }
+.connect-form .field .hint { margin: 0; }
+.connect-form input:invalid:not(:placeholder-shown) { border-color: var(--bad); }
+.connect-form details.options { box-shadow: none; margin: 0 0 14px; max-width: 620px; }
+.connect-form details.options .field { padding: 0 14px; }
+.connect-form details.options > .hint { padding: 0 14px 12px; margin: 0; }
+th.decide { position: relative; }
+td.decide { min-width: 260px; }
+td.decide .blocked { max-width: 340px; margin: 0 0 8px; font-size: 13px; color: var(--text-2); }
+td.decide .blocked b { color: var(--text); }

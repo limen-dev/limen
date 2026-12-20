@@ -98,7 +98,9 @@ pub(super) fn done_text(code: Option<&str>) -> Option<&'static str> {
         "flagged" => "Flagged. The role is withheld from them now.",
         "lifted" => "Lifted.",
         "accepted" => "Accepted. Roles that select its labels can reach it now.",
-        "rejected" => "Rejected.",
+        "rejected" => {
+            "Rejected: it stays out of the policy. It is under Rejected if you change your mind."
+        }
         "accepted_all" => "Accepted. Roles that select their labels can reach them now.",
         _ => return None,
     })

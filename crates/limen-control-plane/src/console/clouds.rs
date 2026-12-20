@@ -27,6 +27,8 @@ const HOME: &str = "/console/clouds";
 pub struct NoticeQuery {
     done: Option<String>,
     err: Option<String>,
+    /// An account's page: which tab.
+    show: Option<String>,
 }
 
 impl NoticeQuery {
@@ -192,11 +194,49 @@ pub struct DiscoveredView {
     pub blockers: Vec<String>,
     pub seen: String,
     pub change_pending: bool,
-    pub reviewable: bool,
-    /// New, and nothing stands in the way of accepting it.
+    /// Its tab: `review`, `accepted`, `rejected` or `stale`.
+    pub group: &'static str,
+    /// What to change in the cloud so that it can be accepted.
+    pub fix: Option<&'static str>,
+    /// Waiting, and nothing stands in the way of accepting it.
     pub ready: bool,
     /// Digest of what is shown, sent back with the decision.
     pub shown: String,
+}
+
+/// The tab a discovered resource is in.
+fn group_of(i: &DiscoveredInfo) -> &'static str {
+    match i.state.as_str() {
+        _ if i.change_pending => "review",
+        "pending" => "review",
+        "accepted" => "accepted",
+        "rejected" => "rejected",
+        _ => "stale",
+    }
+}
+
+/// How each cloud publishes a machine's SSH host key, for a machine whose key
+/// the worker couldn't read.
+fn fix_for(source: &str) -> Option<&'static str> {
+    Some(match Source::parse(source)? {
+        Source::Ec2 => {
+            "Use an image whose cloud-init prints the SSH host keys to the console output (most Linux images do). The next scan reads them."
+        }
+        Source::Gce => {
+            "Set the metadata enable-guest-attributes=TRUE before the machine boots, so the guest agent publishes its host key. The next scan reads it."
+        }
+        Source::AzureVm => {
+            "Turn on boot diagnostics, on an image whose cloud-init prints the SSH host keys. The next scan reads them from the serial log."
+        }
+        _ => return None,
+    })
+}
+
+/// One tab of an account's page.
+pub struct GroupTab {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub count: usize,
 }
 
 impl DiscoveredView {
@@ -233,7 +273,10 @@ impl DiscoveredView {
             blockers: i.blockers.clone(),
             seen: relative(i.last_seen_unix),
             change_pending: i.change_pending,
-            reviewable: i.state != "accepted" || i.change_pending,
+            group: group_of(i),
+            fix: (!i.blockers.is_empty())
+                .then(|| fix_for(&i.source))
+                .flatten(),
             ready: i.state == "pending" && i.blockers.is_empty(),
             shown: crate::discovery::shown_digest(&i.name, &i.kind, &i.labels, &i.target),
         }
@@ -248,6 +291,9 @@ pub struct AccountPage {
     pub error: Option<String>,
     pub row: AccountRow,
     pub items: Vec<DiscoveredView>,
+    pub tabs: Vec<GroupTab>,
+    /// The tab shown.
+    pub show: &'static str,
     /// How many new ones can be accepted together.
     pub new: usize,
     /// What the last scans could not read: where, and why.
@@ -295,7 +341,27 @@ pub async fn account(
             (at, e.message.clone())
         })
         .collect();
-    let items: Vec<_> = found.iter().map(DiscoveredView::new).collect();
+    let all: Vec<_> = found.iter().map(DiscoveredView::new).collect();
+    let tabs: Vec<GroupTab> = [
+        ("review", "To review"),
+        ("accepted", "Accepted"),
+        ("rejected", "Rejected"),
+        ("stale", "Gone from the cloud"),
+    ]
+    .into_iter()
+    .map(|(id, name)| GroupTab {
+        id,
+        name,
+        count: all.iter().filter(|v| v.group == id).count(),
+    })
+    .filter(|t| t.id == "review" || t.count > 0)
+    .collect();
+    let show = tabs
+        .iter()
+        .map(|t| t.id)
+        .find(|id| q.show.as_deref() == Some(*id))
+        .unwrap_or("review");
+    let items: Vec<_> = all.into_iter().filter(|v| v.group == show).collect();
     html(
         AccountPage {
             chrome: chrome(&state, &auth, "clouds"),
@@ -304,6 +370,8 @@ pub async fn account(
             row: AccountRow::new(&name, doc, &scans, (0, 0)),
             new: items.iter().filter(|v| v.ready).count(),
             items,
+            tabs,
+            show,
             problems,
         }
         .render(),
@@ -484,14 +552,78 @@ fn list(s: &str) -> Vec<String> {
         .collect()
 }
 
+/// What the connect form asks of each cloud, and where to find it.
+pub struct Ask {
+    pub what: &'static str,
+    pub account_label: &'static str,
+    pub account_hint: &'static str,
+    pub account_example: &'static str,
+    /// For the browser to check as you type; the server checks again.
+    pub account_pattern: &'static str,
+    pub worker_label: &'static str,
+    pub worker_hint: &'static str,
+    pub worker_example: &'static str,
+    /// The CLI's flags for the two.
+    pub account_flag: &'static str,
+    pub worker_flag: &'static str,
+}
+
+impl Ask {
+    fn of(provider: Provider) -> Self {
+        match provider {
+            Provider::Aws => Ask {
+                what: "an AWS account",
+                account_label: "Account ID",
+                account_hint: "12 digits, in the account menu at the top right of the AWS console.",
+                account_example: "111122223333",
+                account_pattern: "[0-9]{12}",
+                worker_label: "IAM role of your Limen workers",
+                worker_hint: "The role the workers run as: their instance profile, or IRSA on EKS. The Terraform lets it, and only it, take a read-only role in this account. Separate several with commas.",
+                worker_example: "arn:aws:iam::111122223333:role/limen-worker",
+                account_flag: "--account",
+                worker_flag: "--worker-role",
+            },
+            Provider::Gcp => Ask {
+                what: "a Google Cloud project",
+                account_label: "Project ID",
+                account_hint: "The ID, not the name or number: in the project picker of the Google Cloud console.",
+                account_example: "acme-prod",
+                account_pattern: "[a-z][a-z0-9\\-]{4,28}[a-z0-9]",
+                worker_label: "Service account of your Limen workers",
+                worker_hint: "The service account the workers run as, through Workload Identity on GKE or attached to their machines. It is given read-only roles in this project. Separate several with commas.",
+                worker_example: "limen-worker@acme-ops.iam.gserviceaccount.com",
+                account_flag: "--project",
+                worker_flag: "--worker-service-account",
+            },
+            Provider::Azure => Ask {
+                what: "an Azure subscription",
+                account_label: "Subscription ID",
+                account_hint: "Under Subscriptions in the Azure portal.",
+                account_example: "0a1b2c3d-0000-1111-2222-333344445555",
+                account_pattern: "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+                worker_label: "Managed identity of your Limen workers",
+                worker_hint: "Its object (principal) ID, not its client ID: under Managed Identities in the Azure portal. It is given the Reader role on this subscription. Separate several with commas.",
+                worker_example: "0a1b2c3d-0000-1111-2222-333344445556",
+                account_flag: "--subscription",
+                worker_flag: "--worker-principal",
+            },
+        }
+    }
+}
+
 #[derive(Template)]
 #[template(path = "connect_cloud.html")]
 pub struct ConnectPage {
     pub chrome: Chrome,
     pub clouds: [Provider; 3],
     pub cloud: Provider,
-    pub account_label: &'static str,
-    pub worker_label: &'static str,
+    pub ask: Ask,
+    /// The same answers as a `limen admin connect` command.
+    pub cli: String,
+    /// The answers as a query string, for the download links.
+    pub query: String,
+    /// The options are open: one of them has a value.
+    pub options_open: bool,
     pub q: ConnectQuery,
     pub files: Option<Files>,
     /// The account's page, when a document of that name is in the policy.
@@ -506,14 +638,40 @@ fn connect_form(
     files: Option<Files>,
     error: Option<String>,
 ) -> Response {
-    let (account_label, worker_label) = match q.provider() {
-        Provider::Aws => ("Account number", "ARN of the IAM role the workers run as"),
-        Provider::Gcp => ("Project id", "Service account email the workers run as"),
-        Provider::Azure => (
-            "Subscription id",
-            "Object id of the managed identity the workers run as",
-        ),
-    };
+    let ask = Ask::of(q.provider());
+    // Only shown once the answers made files, so every value is one `generate`
+    // accepted: letters, digits and `-_.:/@+=,`, safe in a shell as they are.
+    let mut cli = format!(
+        "limen admin connect {} {} {}",
+        q.provider().as_str(),
+        ask.account_flag,
+        q.account.trim()
+    );
+    for w in list(&q.worker) {
+        cli.push_str(&[" ", ask.worker_flag, " ", &w].concat());
+    }
+    for (flag, values) in [
+        ("--worker-label", &q.labels),
+        ("--label-from-tag", &q.tags),
+        ("--region", &q.regions),
+    ] {
+        for v in list(values).into_iter().filter(|v| v != ALL_REGIONS) {
+            cli.push_str(&[" ", flag, " ", &v].concat());
+        }
+    }
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs([
+            ("cloud", q.provider().as_str()),
+            ("account", q.account.as_str()),
+            ("worker", q.worker.as_str()),
+            ("labels", q.labels.as_str()),
+            ("tags", q.tags.as_str()),
+            ("regions", q.regions.as_str()),
+        ])
+        .finish();
+    let options_open = [&q.labels, &q.tags, &q.regions]
+        .iter()
+        .any(|v| !v.trim().is_empty());
     let base = state.policy.base();
     let connected = files
         .as_ref()
@@ -524,8 +682,10 @@ fn connect_form(
             chrome: chrome(state, auth, "clouds"),
             clouds: Provider::ALL,
             cloud: q.provider(),
-            account_label,
-            worker_label,
+            ask,
+            cli,
+            query,
+            options_open,
             q,
             files,
             connected,
@@ -554,6 +714,37 @@ pub async fn connect(
         }
     };
     connect_form(&state, &auth, q, files, error)
+}
+
+/// `GET /console/clouds/connect/files/{file}`: one of the two files, to save.
+pub async fn download(
+    auth: Auth,
+    Path(file): Path<String>,
+    Query(q): Query<ConnectQuery>,
+) -> Response {
+    if let Err(r) = auth.admin() {
+        return r;
+    }
+    let files = match q.files() {
+        Ok(f) => f,
+        Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+    };
+    let (text, kind) = match file.as_str() {
+        "main.tf" => (files.terraform, "text/plain; charset=utf-8"),
+        "discovery.yaml" => (files.document, "application/yaml; charset=utf-8"),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, kind.to_owned()),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{file}\""),
+            ),
+        ],
+        text,
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]

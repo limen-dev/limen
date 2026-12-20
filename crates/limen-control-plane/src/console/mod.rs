@@ -172,6 +172,10 @@ pub fn router(state: AppState) -> Router {
             "/console/clouds/connect",
             get(clouds::connect).post(clouds::add),
         )
+        .route(
+            "/console/clouds/connect/files/{file}",
+            get(clouds::download),
+        )
         .route("/console/clouds/accounts/{name}", get(clouds::account))
         .route(
             "/console/clouds/accounts/{name}/review",
