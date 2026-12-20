@@ -118,6 +118,8 @@ export default defineConfig({
           items: [
             { slug: 'docs/guides/rollout' },
             { slug: 'docs/guides/deploy' },
+            { slug: 'docs/guides/ca-keys' },
+            { slug: 'docs/guides/audit-storage' },
             {
               label: 'Deploy reference',
               collapsed: true,
