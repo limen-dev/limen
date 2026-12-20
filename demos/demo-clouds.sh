@@ -41,8 +41,8 @@ run() {
 step "connect an account: the read-only Terraform and the discovery document, calling nothing"
 cargo build -q --locked -p limen-cli
 limen="${CARGO_TARGET_DIR:-target}/debug/limen"
-"$limen" admin discovery connect gcp --project acme-prod --worker-service-account limen-worker@acme-prod.iam.gserviceaccount.com --out "$work/gcp" >/dev/null
-"$limen" admin discovery connect azure --subscription 0a1b2c3d-0000-1111-2222-333344445555 --worker-principal 0a1b2c3d-0000-1111-2222-333344445556 --out "$work/azure" >/dev/null
+"$limen" admin connect gcp --project acme-prod --worker-service-account limen-worker@acme-prod.iam.gserviceaccount.com --out "$work/gcp" >/dev/null
+"$limen" admin connect azure --subscription 0a1b2c3d-0000-1111-2222-333344445555 --worker-principal 0a1b2c3d-0000-1111-2222-333344445556 --out "$work/azure" >/dev/null
 for cloud in gcp azure; do
   doc="$(find "$work/$cloud" -name '*.yaml')"
   [ -n "$(find "$work/$cloud" -name '*.tf')" ] || fail "no Terraform for $cloud"

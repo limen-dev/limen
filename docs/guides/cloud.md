@@ -26,9 +26,9 @@ An empty cell has no managed service that Limen supports there. Self-hosted serv
 One command per cloud gives workers read-only access to look for resources:
 
 ```sh
-limen admin discovery connect aws   --account 111122223333 --worker-role arn:aws:iam::111122223333:role/limen-worker
-limen admin discovery connect gcp   --project acme-prod    --worker-service-account limen-worker@acme-prod.iam.gserviceaccount.com
-limen admin discovery connect azure --subscription 0a1b2c3d-0000-1111-2222-333344445555 --worker-principal 0a1b2c3d-0000-1111-2222-333344445556
+limen admin connect aws   --account 111122223333 --worker-role arn:aws:iam::111122223333:role/limen-worker
+limen admin connect gcp   --project acme-prod    --worker-service-account limen-worker@acme-prod.iam.gserviceaccount.com
+limen admin connect azure --subscription 0a1b2c3d-0000-1111-2222-333344445555 --worker-principal 0a1b2c3d-0000-1111-2222-333344445556
 ```
 
 It calls nothing and writes two files: `main.tf`, the access for you to read and apply, and `discovery.yaml`, for your policy. The console does the same under **Resources → Discovered → Connect a cloud account**. What is found waits for an admin: see [discovering resources](discovery.md).

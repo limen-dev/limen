@@ -106,7 +106,7 @@ fn document(name: &str, account: &str, r: &Request) -> String {
             .join(", ")
     };
     let mut out = format!(
-        "# Written by `limen admin discovery connect`. What it finds waits for an admin,\n# and nobody can reach it until then.\nkind: discovery\nversion: v1\nmetadata: {{ name: \"{name}\" }}\nspec:\n  provider: {}\n  accounts:\n    - {account}\n  regions: [{regions}]\n",
+        "# Written by `limen admin connect`. What it finds waits for an admin,\n# and nobody can reach it until then.\nkind: discovery\nversion: v1\nmetadata: {{ name: \"{name}\" }}\nspec:\n  provider: {}\n  accounts:\n    - {account}\n  regions: [{regions}]\n",
         r.provider.as_str()
     );
     if !r.worker_labels.is_empty() {

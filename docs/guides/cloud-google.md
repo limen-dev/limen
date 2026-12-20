@@ -7,7 +7,7 @@ How Limen works with Google Cloud. The [other clouds](cloud.md) have the same se
 ## Connect an account
 
 ```sh
-limen admin discovery connect gcp --project acme-prod \
+limen admin connect gcp --project acme-prod \
   --worker-service-account limen-worker@acme-prod.iam.gserviceaccount.com \
   --worker-label pool=prod --label-from-tag env
 ```

@@ -15,7 +15,7 @@
 | `azure-instances` | Limen on Azure virtual machines: scale sets running the container under systemd |
 | `azure-identities` | One managed identity per database, Redis or Kafka user, which the workers may act as |
 
-On GKE and AKS, use the foundation module with the [Helm chart](../../helm/limen). For discovery outside AWS, `limen admin discovery connect gcp|azure` writes the Terraform. `gcp-instances` and `azure-instances` share one boot script, `../templates/instance.sh.tftpl`.
+On GKE and AKS, use the foundation module with the [Helm chart](../../helm/limen). For discovery outside AWS, `limen admin connect gcp|azure` writes the Terraform. `gcp-instances` and `azure-instances` share one boot script, `../templates/instance.sh.tftpl`.
 
 Layout of `ecs` and `ec2`: `versions.tf`, `variables.tf`, `locals.tf`, `main.tf`, `outputs.tf` (and `data.tf`, `user-data.sh.tftpl` in `ec2`). Provider and module versions are pinned.
 

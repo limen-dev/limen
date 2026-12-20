@@ -7,7 +7,7 @@ How Limen works with Azure. The [other clouds](cloud.md) have the same sections.
 ## Connect an account
 
 ```sh
-limen admin discovery connect azure --subscription 0a1b2c3d-0000-1111-2222-333344445555 \
+limen admin connect azure --subscription 0a1b2c3d-0000-1111-2222-333344445555 \
   --worker-principal 0a1b2c3d-0000-1111-2222-333344445556 \
   --worker-label pool=prod --label-from-tag env
 ```

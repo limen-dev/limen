@@ -7,9 +7,9 @@ Hosts, databases and clusters come and go, and writing them by hand doesn't surv
 ## Connect a whole account
 
 ```sh
-limen admin discovery connect aws   --account ID      --worker-role ARN
-limen admin discovery connect gcp   --project ID      --worker-service-account EMAIL
-limen admin discovery connect azure --subscription ID --worker-principal OBJECT_ID
+limen admin connect aws   --account ID      --worker-role ARN
+limen admin connect gcp   --project ID      --worker-service-account EMAIL
+limen admin connect azure --subscription ID --worker-principal OBJECT_ID
 ```
 
 It writes two files and calls nothing ([ADR-0058](../adr/0058-connect-a-cloud-account.md)):

@@ -7,7 +7,7 @@
 Discovery (ADR-0027, ADR-0057) finds resources, but setting it up takes work that is the same every time: write an IAM role by hand, list every region, list every source, then accept each resource one by one. For an account with hundreds of resources that is the larger part of the job.
 
 ## Decision
-**`limen admin discovery connect aws | gcp | azure`** writes two files for an account, a project or a subscription, and calls nothing:
+**`limen admin connect aws | gcp | azure`** writes two files for an account, a project or a subscription, and calls nothing:
 - `main.tf`: the read-only identity, trusting only the workers named on the command line. Whoever owns the account reads it and applies it.
 - `discovery.yaml`: a discovery document with every source the provider has, in every region. It goes into policy like any other document, so it is reviewed, versioned and audited.
 

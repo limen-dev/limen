@@ -1542,6 +1542,68 @@ Options:
 - `--to <TO>`: The day after the last, as 2026-04-01.
 - `--out <OUT>` Default: `limen-evidence.json`.
 
+#### `limen admin connect`
+
+Set up discovery for a whole cloud account: writes Terraform for read-only access, and the discovery document
+
+```text
+Usage: limen admin connect [OPTIONS] <COMMAND>
+```
+
+##### `limen admin connect aws`
+
+An AWS account
+
+```text
+Usage: limen admin connect aws [OPTIONS] --account <ACCOUNT> --worker-role <ARN>
+```
+
+Options:
+
+- `--account <ACCOUNT>`: The 12-digit account to scan.
+- `--worker-role <ARN>`: The IAM role your Limen workers run as. Repeatable.
+- `--name <NAME>`: Name of the discovery document. Default: the provider and the account.
+- `--region <REGIONS>`: Only this region. Repeatable. Default: every region the account uses.
+- `--worker-label <KEY=VALUE>`: Label of the workers that scan the account and serve what they find. Repeatable.
+- `--label-from-tag <TAG>`: A tag (a label, on Google Cloud) that becomes a Limen label, for roles to select on. Repeatable.
+- `--out <OUT>`: Directory for the two files. Default: the document's name.
+
+##### `limen admin connect gcp`
+
+A Google Cloud project
+
+```text
+Usage: limen admin connect gcp [OPTIONS] --project <PROJECT> --worker-service-account <EMAIL>
+```
+
+Options:
+
+- `--project <PROJECT>`: The project id to scan.
+- `--worker-service-account <EMAIL>`: The service account your Limen workers run as. Repeatable.
+- `--name <NAME>`: Name of the discovery document. Default: the provider and the account.
+- `--region <REGIONS>`: Only this region. Repeatable. Default: every region the account uses.
+- `--worker-label <KEY=VALUE>`: Label of the workers that scan the account and serve what they find. Repeatable.
+- `--label-from-tag <TAG>`: A tag (a label, on Google Cloud) that becomes a Limen label, for roles to select on. Repeatable.
+- `--out <OUT>`: Directory for the two files. Default: the document's name.
+
+##### `limen admin connect azure`
+
+An Azure subscription
+
+```text
+Usage: limen admin connect azure [OPTIONS] --subscription <SUBSCRIPTION> --worker-principal <ID>
+```
+
+Options:
+
+- `--subscription <SUBSCRIPTION>`: The subscription id to scan.
+- `--worker-principal <ID>`: Object (principal) id of the managed identity your Limen workers run as. Repeatable.
+- `--name <NAME>`: Name of the discovery document. Default: the provider and the account.
+- `--region <REGIONS>`: Only this region. Repeatable. Default: every region the account uses.
+- `--worker-label <KEY=VALUE>`: Label of the workers that scan the account and serve what they find. Repeatable.
+- `--label-from-tag <TAG>`: A tag (a label, on Google Cloud) that becomes a Limen label, for roles to select on. Repeatable.
+- `--out <OUT>`: Directory for the two files. Default: the document's name.
+
 #### `limen admin discovery`
 
 Resources workers found in a cloud account, waiting for you
@@ -1562,68 +1624,6 @@ Options:
 
 - `--state <STATE>`: pending, accepted, rejected, stale, or changed.
 - `--json`
-
-##### `limen admin discovery connect`
-
-Set up discovery for a whole cloud account: writes Terraform for read-only access, and the discovery document
-
-```text
-Usage: limen admin discovery connect [OPTIONS] <COMMAND>
-```
-
-###### `limen admin discovery connect aws`
-
-An AWS account
-
-```text
-Usage: limen admin discovery connect aws [OPTIONS] --account <ACCOUNT> --worker-role <ARN>
-```
-
-Options:
-
-- `--account <ACCOUNT>`: The 12-digit account to scan.
-- `--worker-role <ARN>`: The IAM role your Limen workers run as. Repeatable.
-- `--name <NAME>`: Name of the discovery document. Default: the provider and the account.
-- `--region <REGIONS>`: Only this region. Repeatable. Default: every region the account uses.
-- `--worker-label <KEY=VALUE>`: Label of the workers that scan the account and serve what they find. Repeatable.
-- `--label-from-tag <TAG>`: A tag (a label, on Google Cloud) that becomes a Limen label, for roles to select on. Repeatable.
-- `--out <OUT>`: Directory for the two files. Default: the document's name.
-
-###### `limen admin discovery connect gcp`
-
-A Google Cloud project
-
-```text
-Usage: limen admin discovery connect gcp [OPTIONS] --project <PROJECT> --worker-service-account <EMAIL>
-```
-
-Options:
-
-- `--project <PROJECT>`: The project id to scan.
-- `--worker-service-account <EMAIL>`: The service account your Limen workers run as. Repeatable.
-- `--name <NAME>`: Name of the discovery document. Default: the provider and the account.
-- `--region <REGIONS>`: Only this region. Repeatable. Default: every region the account uses.
-- `--worker-label <KEY=VALUE>`: Label of the workers that scan the account and serve what they find. Repeatable.
-- `--label-from-tag <TAG>`: A tag (a label, on Google Cloud) that becomes a Limen label, for roles to select on. Repeatable.
-- `--out <OUT>`: Directory for the two files. Default: the document's name.
-
-###### `limen admin discovery connect azure`
-
-An Azure subscription
-
-```text
-Usage: limen admin discovery connect azure [OPTIONS] --subscription <SUBSCRIPTION> --worker-principal <ID>
-```
-
-Options:
-
-- `--subscription <SUBSCRIPTION>`: The subscription id to scan.
-- `--worker-principal <ID>`: Object (principal) id of the managed identity your Limen workers run as. Repeatable.
-- `--name <NAME>`: Name of the discovery document. Default: the provider and the account.
-- `--region <REGIONS>`: Only this region. Repeatable. Default: every region the account uses.
-- `--worker-label <KEY=VALUE>`: Label of the workers that scan the account and serve what they find. Repeatable.
-- `--label-from-tag <TAG>`: A tag (a label, on Google Cloud) that becomes a Limen label, for roles to select on. Repeatable.
-- `--out <OUT>`: Directory for the two files. Default: the document's name.
 
 ##### `limen admin discovery accept`
 

@@ -92,6 +92,12 @@ pub enum AdminCommand {
         #[arg(long, default_value = "limen-evidence.json")]
         out: PathBuf,
     },
+    /// Set up discovery for a whole cloud account: writes Terraform for read-only
+    /// access, and the discovery document.
+    Connect {
+        #[command(subcommand)]
+        cloud: super::connect_cloud::ConnectCommand,
+    },
     /// Resources workers found in a cloud account, waiting for you.
     Discovery {
         #[command(subcommand)]
@@ -132,12 +138,6 @@ pub enum DiscoveryCommand {
         state: Option<String>,
         #[arg(long)]
         json: bool,
-    },
-    /// Set up discovery for a whole cloud account: writes Terraform for read-only
-    /// access, and the discovery document.
-    Connect {
-        #[command(subcommand)]
-        cloud: super::connect_cloud::ConnectCommand,
     },
     /// Make a discovered resource (or its pending change) real.
     Accept {
@@ -196,12 +196,9 @@ pub enum TokenCommand {
 #[allow(clippy::too_many_lines)] // one arm per command
 pub async fn run(proxy: Option<&str>, command: AdminCommand) -> anyhow::Result<()> {
     // Only writes files, so it needs no login.
-    let command = match command {
-        AdminCommand::Discovery {
-            command: DiscoveryCommand::Connect { cloud },
-        } => return super::connect_cloud::run(&cloud),
-        other => other,
-    };
+    if let AdminCommand::Connect { cloud } = &command {
+        return super::connect_cloud::run(cloud);
+    }
     let (_, channel) = api::authenticated(proxy)?;
     let mut admin = AdminClient::new(channel);
     match command {
@@ -388,6 +385,8 @@ pub async fn run(proxy: Option<&str>, command: AdminCommand) -> anyhow::Result<(
         AdminCommand::Evidence { from, to, out } => {
             super::review::evidence(proxy, &from, &to, &out).await?;
         }
+        // Answered before signing in.
+        AdminCommand::Connect { cloud } => super::connect_cloud::run(&cloud)?,
         AdminCommand::Discovery { command } => discovery(&mut admin, command).await?,
         AdminCommand::Grants { all, json } => super::access::grants(proxy, all, json).await?,
         AdminCommand::RevokeGrant { request_id, reason } => {
@@ -497,8 +496,6 @@ async fn discovery(
                 "Accept with `limen admin discovery accept <key>`, or everything new with `--all`.",
             );
         }
-        // Answered before signing in.
-        DiscoveryCommand::Connect { cloud } => super::connect_cloud::run(&cloud)?,
         DiscoveryCommand::Accept {
             key: Some(key),
             note,

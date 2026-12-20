@@ -7,7 +7,7 @@ How Limen works with AWS. The [other clouds](cloud.md) have the same sections. G
 ## Connect an account
 
 ```sh
-limen admin discovery connect aws --account 111122223333 \
+limen admin connect aws --account 111122223333 \
   --worker-role arn:aws:iam::111122223333:role/limen-worker \
   --worker-label pool=prod-vpc --label-from-tag env
 ```

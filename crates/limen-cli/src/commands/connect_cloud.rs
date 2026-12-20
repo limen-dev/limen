@@ -1,4 +1,4 @@
-//! `limen admin discovery connect`: what it takes to find everything in a cloud
+//! `limen admin connect`: what it takes to find everything in a cloud
 //! account (ADR-0058). It writes two files and calls nothing: Terraform for
 //! the read-only access, which the account's owner applies, and the discovery
 //! document, which goes through policy like any other.
