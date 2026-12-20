@@ -249,7 +249,6 @@ h1 { font-size: clamp(2.2rem, 4.4vw, 3.6rem); font-weight: 700; margin: 1.4rem 0
 .person code { font-size: 0.85em; padding: 0.1em 0.35em; border-radius: 6px; background: var(--lm-surface-2); color: var(--lm-accent-strong); }
 
 /* PROTOCOLS */
-.logos { display: flex; gap: 0.5rem; }
 .logo svg { width: 100%; height: 100%; display: block; }
 .logo svg:not([fill]) { fill: currentColor; }
 
@@ -367,7 +366,6 @@ h1 { font-size: clamp(2.2rem, 4.4vw, 3.6rem); font-weight: 700; margin: 1.4rem 0
 :root[data-theme='dark'] .logo { background: var(--lm-surface-2); color: color-mix(in srgb, var(--brand) 48%, white); box-shadow: none; }
 
 /* A wide mark (MySQL) is limited by the tile's width, so it gets less padding to be as legible as the square ones. */
-.logo.wide { padding: 0.25rem; }
 
 /* THE CONSOLE */
 .shotbox { margin-top: 2.5rem; border: 1px solid var(--lm-line-strong); border-radius: 16px; overflow: hidden; background: var(--lm-surface); box-shadow: var(--lm-shadow); }
@@ -537,7 +535,7 @@ h2 { font-size: clamp(2rem, 4.2vw, 3.25rem); font-weight: 700; letter-spacing: -
 .matrix { margin-top: clamp(2.5rem, 4vw, 3.5rem); border-top: 1px solid var(--lm-line-strong); }
 .mrow { display: grid; grid-template-columns: 13rem minmax(0, 1fr); gap: 1rem 2rem; padding: 1.6rem 0; border-bottom: 1px solid var(--lm-line); }
 .mrow h3 { font-size: 1.15rem; padding-top: 0.7rem; }
-.mrow ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.4rem 1rem; }
+.mrow ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.4rem 1rem; grid-auto-rows: 1fr; }
 .mrow a { display: flex; align-items: center; gap: 0.85rem; min-height: 3.5rem; padding: 0.5rem; border-radius: 14px; text-decoration: none; transition: background 0.15s; }
 .mrow a:hover { background: var(--lm-surface-2); }
 .logo { flex: none; width: 2.6rem; height: 2.6rem; padding: 0.5rem; display: grid; place-items: center; border-radius: 10px; background: #fff; border: 1px solid var(--lm-line); color: var(--brand); }
@@ -574,4 +572,3 @@ h2 { font-size: clamp(2rem, 4.2vw, 3.25rem); font-weight: 700; letter-spacing: -
 }
 @media (max-width: 700px) { .mrow ul { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 460px) { .mrow ul { grid-template-columns: minmax(0, 1fr); } }
-.mrow .logo + .logo { margin-left: -1.1rem; box-shadow: 0 0 0 3px var(--lm-bg); }
