@@ -524,18 +524,49 @@ impl Pipeline {
 /// Project session events into the database for the console. A batch that
 /// can't be read is skipped (it's still in every other sink); a database
 /// error is retried.
+///
+/// An event the database refuses for its content (SQLSTATE class 22, data
+/// exception) would be refused on every retry, and the console consumer would
+/// hold the spool until it filled and audit failed closed. So when a batch
+/// fails that way, its events are projected one at a time and the ones refused
+/// for their content are skipped: the console misses them, the audit trail
+/// does not.
 async fn project(db: crate::db::Db, batch: Vec<(u64, Vec<u8>)>) -> Result<(), ShipError> {
-    let events: Vec<limen_audit::Event> = batch
+    let events: Vec<(u64, limen_audit::Event)> = batch
         .iter()
         .filter_map(|(seq, line)| {
             serde_json::from_slice(line)
                 .map_err(|e| tracing::warn!(seq, error = %e, "skipping an unreadable audit event"))
                 .ok()
+                .map(|e| (*seq, e))
         })
         .collect();
-    crate::console::store::project_events(&db, &events)
-        .await
-        .map_err(|e| ShipError::Retry(format!("projecting sessions: {e}")))
+    let retry = |e: sqlx::Error| ShipError::Retry(format!("projecting sessions: {e}"));
+    let all: Vec<limen_audit::Event> = events.iter().map(|(_, e)| e.clone()).collect();
+    match crate::console::store::project_events(&db, &all).await {
+        Ok(()) => return Ok(()),
+        Err(e) if !is_data_exception(&e) => return Err(retry(e)),
+        Err(e) => {
+            tracing::warn!(error = %e, "a batch of audit events was refused for its content; projecting them one at a time");
+        }
+    }
+    for (seq, event) in &events {
+        match crate::console::store::project_events(&db, std::slice::from_ref(event)).await {
+            Ok(()) => {}
+            Err(e) if is_data_exception(&e) => {
+                metrics::counter!("limen_console_projection_skipped_total").increment(1);
+                tracing::error!(seq, event_id = %event.event_id, error = %e, "the console can't store this audit event; skipping it (it is still in the audit trail)");
+            }
+            Err(e) => return Err(retry(e)),
+        }
+    }
+    Ok(())
+}
+
+/// Whether the database refused a statement for the data it was given, which
+/// no retry can change.
+fn is_data_exception(e: &sqlx::Error) -> bool {
+    matches!(e, sqlx::Error::Database(d) if d.code().is_some_and(|c| c.starts_with("22")))
 }
 
 async fn write_jsonl(path: PathBuf, batch: Vec<(u64, Vec<u8>)>) -> Result<(), ShipError> {

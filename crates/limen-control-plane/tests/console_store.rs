@@ -1033,3 +1033,37 @@ async fn broker_sessions_list_their_operations() {
         (3, 1)
     );
 }
+
+/// A client can put a NUL character in anything a protocol carries (`SELECT
+/// 'a\0b'` over MySQL, a Redis key, an SSH command). Postgres refuses it in
+/// `text` and `jsonb`; before this was handled, one such event failed its batch
+/// on every retry and the console consumer held the audit spool until it filled.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_with_a_nul_character_is_stored_with_the_rest_of_its_batch() {
+    let Some(db) = fresh_db().await else {
+        panic!("set LIMEN_TEST_DATABASE_URL: this test needs Postgres");
+    };
+    let id = Uuid::now_v7();
+    let mut statement = event(
+        EventKind::DbQuery,
+        id,
+        "dev\0eloper",
+        json!({ "statement": "SELECT 'a\u{0}b'", "k\u{0}ey": ["x\u{0}"], "resource": "db-1" }),
+    );
+    statement.session_id = Some(id);
+    store::project_events(&db, &[start(id), statement, end(id)])
+        .await
+        .expect("a NUL character must not fail the batch");
+    let session = store::session(&db, id).await.expect("get").expect("row");
+    assert_eq!(
+        session.duration_ms,
+        Some(1500),
+        "the events after it were stored"
+    );
+    let stored: Vec<String> = sqlx::query_scalar("SELECT summary FROM audit_events")
+        .fetch_all(&db)
+        .await
+        .expect("audit_events");
+    assert_eq!(stored.len(), 3);
+    assert!(stored.iter().all(|s| !s.contains('\0')));
+}

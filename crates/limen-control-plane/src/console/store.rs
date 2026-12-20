@@ -854,6 +854,41 @@ fn cut(text: &str, max: usize) -> (&str, bool) {
     (&text[..end], true)
 }
 
+/// Postgres refuses the NUL character in `text` and `jsonb`, but a client can
+/// put one in anything a protocol carries (a SQL statement, a Redis key, an
+/// SSH command), and the worker records it as it was sent. Replace it with
+/// U+FFFD so the projection stores the rest of the event; the audit trail
+/// keeps the original bytes.
+fn without_nul(e: &limen_audit::Event) -> std::borrow::Cow<'_, limen_audit::Event> {
+    fn has_nul(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::String(s) => s.contains('\0'),
+            serde_json::Value::Array(a) => a.iter().any(has_nul),
+            serde_json::Value::Object(o) => o.iter().any(|(k, v)| k.contains('\0') || has_nul(v)),
+            _ => false,
+        }
+    }
+    fn scrub(v: serde_json::Value) -> serde_json::Value {
+        match v {
+            serde_json::Value::String(s) => serde_json::Value::String(s.replace('\0', "\u{fffd}")),
+            serde_json::Value::Array(a) => a.into_iter().map(scrub).collect(),
+            serde_json::Value::Object(o) => o
+                .into_iter()
+                .map(|(k, v)| (k.replace('\0', "\u{fffd}"), scrub(v)))
+                .collect(),
+            other => other,
+        }
+    }
+    let user_has_nul = e.user.as_deref().is_some_and(|u| u.contains('\0'));
+    if !user_has_nul && !has_nul(&e.data) {
+        return std::borrow::Cow::Borrowed(e);
+    }
+    let mut clean = e.clone();
+    clean.user = clean.user.map(|u| u.replace('\0', "\u{fffd}"));
+    clean.data = scrub(std::mem::take(&mut clean.data));
+    std::borrow::Cow::Owned(clean)
+}
+
 /// Apply session events to the `sessions` table. Idempotent and
 /// order-independent: every column is filled by exactly one kind of event
 /// and never overwritten by another, so redelivery and reordering are safe.
@@ -864,6 +899,7 @@ pub async fn project_events(db: &Db, events: &[limen_audit::Event]) -> Result<()
     use limen_audit::EventKind;
     let mut tx = db.begin().await?;
     for e in events {
+        let e = &*without_nul(e);
         sqlx::query(
             "INSERT INTO audit_events (event_id, at, kind, username, session_id, summary)
              VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (event_id) DO NOTHING",
