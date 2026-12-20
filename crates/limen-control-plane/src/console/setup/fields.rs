@@ -768,6 +768,53 @@ pub(super) mod tests {
         }
     }
 
+    /// Resources on Google Cloud and Azure, as their YAML has them (ADR-0057),
+    /// come back from the form exactly as they were.
+    #[test]
+    fn cloud_documents_survive_the_form() {
+        const A: &str = "0a1b2c3d-0000-1111-2222-333344445555";
+        const B: &str = "0a1b2c3d-0000-1111-2222-333344445556";
+        let gcp = "identities: { limen_ro: { service_account: limen-ro@acme-prod.iam.gserviceaccount.com } }";
+        let azure = format!("identities: {{ limen_ro: {{ client_id: {A}, object_id: {B} }} }}");
+        for (kind, spec) in [
+            (
+                ResourceKind::Postgres,
+                format!(
+                    "postgres: {{ endpoint: \"db:5432\", cloud: gcp, tls_ca_file: /ca.pem, {gcp} }}"
+                ),
+            ),
+            (
+                ResourceKind::Mysql,
+                format!(
+                    "mysql: {{ endpoint: \"db:3306\", cloud: azure, tls_ca_file: /ca.pem, {azure} }}"
+                ),
+            ),
+            (
+                ResourceKind::Redis,
+                format!(
+                    "redis: {{ endpoint: \"c.redis.azure.net:10000\", cloud: azure, {azure} }}"
+                ),
+            ),
+            (
+                ResourceKind::Kafka,
+                format!(
+                    "kafka: {{ endpoint: \"ns.servicebus.windows.net:9093\", cloud: azure, {azure} }}"
+                ),
+            ),
+        ] {
+            let yaml = format!(
+                "kind: resource\nversion: v1\nmetadata: {{ name: thing }}\nspec:\n  {spec}\n"
+            );
+            let doc = Policy::parse_yaml_documents([("x", yaml.as_str())])
+                .expect("parses")
+                .remove(0);
+            assert!(other_cloud(kind, Some(&doc)), "{}", kind.as_str());
+            let again = resource(kind, &answers(kind, &doc), Some(&doc))
+                .unwrap_or_else(|p| panic!("{}: {p:?}", kind.as_str()));
+            assert_eq!(again, doc, "{}", kind.as_str());
+        }
+    }
+
     #[test]
     fn problems_name_their_field() {
         let mut a = sample(ResourceKind::Postgres);
