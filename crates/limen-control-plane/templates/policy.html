@@ -23,6 +23,7 @@
 {% if groups.is_empty() %}<div class="card empty"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#search"/></svg><div>No policy document matches “{{ query }}”. <a href="/console/policy">Clear search</a></div></div>{% endif %}
 {% for group in groups %}
 <h2>{{ group.title }} <span class="count">{{ group.docs.len() }}</span></h2>
+<div class="card doc-list">
 {% for d in group.docs %}
 <details{% if preview.is_some() && preview_kind.as_str() == d.kind && preview_name == d.name %} open{% endif %}>
   <summary><b>{{ d.name }}</b> <span class="muted">{{ d.summary }}</span> {% if d.editable %}<span class="pill ok">console</span>{% else %}<span class="pill">{{ d.owner }}</span>{% endif %}</summary>
@@ -55,6 +56,7 @@
   {% endif %}
 </details>
 {% endfor %}
+</div>
 {% endfor %}
 
 <h2>New document</h2>
