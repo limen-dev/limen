@@ -22,6 +22,14 @@ pub struct World {
     pub gke: Value,
     /// The AKS pages, linked by `nextLink`.
     pub aks: Vec<Value>,
+    /// Any other list, by the path after the project or subscription, such as
+    /// `/instances`: its pages.
+    pub lists: BTreeMap<String, Vec<Value>>,
+    /// Identities that may be used to log in (a service account's email or a
+    /// managed identity's client id), and the token each gets.
+    pub logins: BTreeMap<String, String>,
+    /// The audience of each login token asked for.
+    pub audiences: Vec<String>,
     /// The service account that may be impersonated.
     pub service_account: String,
     /// The federated token the Entra exchange accepts.
@@ -71,6 +79,19 @@ async fn handle(
             json!({ "access_token": "gcp-own", "expires_in": 3599, "token_type": "Bearer" })
         }
         ("POST", p) if p.ends_with(":generateAccessToken") => {
+            let sa = p
+                .trim_start_matches("/v1/projects/-/serviceAccounts/")
+                .trim_end_matches(":generateAccessToken");
+            if bearer == "gcp-own"
+                && let Some(token) = w.logins.get(sa).cloned()
+            {
+                let req: Value = serde_json::from_slice(&body).unwrap_or_default();
+                w.audiences.push(req["scope"].to_string());
+                return (
+                    StatusCode::OK,
+                    json!({ "accessToken": token }).to_string().into(),
+                );
+            }
             let expected = format!(
                 "/v1/projects/-/serviceAccounts/{}:generateAccessToken",
                 w.service_account
@@ -85,6 +106,17 @@ async fn handle(
                 return refuse(StatusCode::UNAUTHORIZED, "not the reader");
             }
             w.gke.clone()
+        }
+        ("GET", "/metadata/identity/oauth2/token")
+            if header("metadata") == "true"
+                && query
+                    .get("client_id")
+                    .is_some_and(|c| w.logins.contains_key(c)) =>
+        {
+            let token = w.logins[&query["client_id"]].clone();
+            w.audiences
+                .push(query.get("resource").cloned().unwrap_or_default());
+            json!({ "access_token": token, "expires_in": "3599" })
         }
         ("GET", "/metadata/identity/oauth2/token") => {
             let token = match query.get("resource").map(String::as_str) {
@@ -134,6 +166,33 @@ async fn handle(
         }
         (_, p) if p.contains("/b/trail/o") || p.starts_with("/trail") => {
             return storage(&mut w, &method, &uri, &query, &headers, bearer, &body);
+        }
+        ("GET", p) => {
+            let google = p.starts_with("/v1/projects/") || p.starts_with("/compute/v1/projects/");
+            let rest = p
+                .trim_start_matches("/compute")
+                .trim_start_matches("/v1/projects/")
+                .trim_start_matches("/subscriptions/")
+                .split_once('/')
+                .map(|(_, r)| format!("/{r}"));
+            let Some(pages) = rest.and_then(|r| w.lists.get(&r)) else {
+                return refuse(StatusCode::NOT_FOUND, "not a list this world has");
+            };
+            let reader = if google { "gcp-reader" } else { "azure" };
+            if bearer != reader || (!google && !query.contains_key("api-version")) {
+                return refuse(StatusCode::UNAUTHORIZED, "not the reader, or no version");
+            }
+            let at = if google { "pageToken" } else { "page" };
+            let page: usize = query.get(at).and_then(|p| p.parse().ok()).unwrap_or(0);
+            let mut v = pages.get(page).cloned().unwrap_or(json!({}));
+            if page + 1 < pages.len() {
+                if google {
+                    v["nextPageToken"] = json!((page + 1).to_string());
+                } else {
+                    v["nextLink"] = json!(format!("{base}{p}?api-version=x&page={}", page + 1));
+                }
+            }
+            v
         }
         _ => return refuse(StatusCode::NOT_FOUND, "not a call Limen makes"),
     };

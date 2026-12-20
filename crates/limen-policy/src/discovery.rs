@@ -119,15 +119,23 @@ impl DiscoverySpec {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Provider {
+    #[default]
     Aws,
     Gcp,
     Azure,
 }
 
 impl Provider {
+    #[allow(clippy::trivially_copy_pass_by_ref)] // serde `skip_serializing_if` takes a reference
+    pub(crate) fn is_aws(&self) -> bool {
+        *self == Provider::Aws
+    }
+
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -192,6 +200,22 @@ pub struct DiscoveryMatch {
     /// EC2 only: how to reach the instance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<DiscoverySsh>,
+    /// Google Cloud and Azure: what signing in needs that the cloud's answer
+    /// doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<DiscoveryLogin>,
+}
+
+/// The same for everything a matcher finds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryLogin {
+    /// The identity for each `limen_*` role, as on a resource.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub identities: BTreeMap<String, crate::cloud::CloudIdentity>,
+    /// PEM bundle on the worker that signs the servers' certificates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_ca_file: Option<String>,
 }
 
 /// What a matcher looks for. Each lands as its protocol did (ADR-0027).
@@ -222,19 +246,28 @@ pub enum Source {
     Eks,
     /// GKE clusters (Google Cloud).
     Gke,
+    /// Cloud SQL for PostgreSQL and MySQL (Google Cloud).
+    CloudSql,
+    /// `AlloyDB` instances (Google Cloud), as PostgreSQL.
+    Alloydb,
     /// AKS clusters (Azure).
     Aks,
+    /// PostgreSQL and MySQL flexible servers (Azure).
+    AzureDatabase,
 }
 
 impl Source {
-    pub const ALL: [Source; 7] = [
+    pub const ALL: [Source; 10] = [
         Source::Ec2,
         Source::Rds,
         Source::Redshift,
         Source::Elasticache,
         Source::Eks,
         Source::Gke,
+        Source::CloudSql,
+        Source::Alloydb,
         Source::Aks,
+        Source::AzureDatabase,
     ];
 
     #[must_use]
@@ -246,7 +279,10 @@ impl Source {
             "elasticache" => Source::Elasticache,
             "eks" => Source::Eks,
             "gke" => Source::Gke,
+            "cloud_sql" => Source::CloudSql,
+            "alloydb" => Source::Alloydb,
             "aks" => Source::Aks,
+            "azure_database" => Source::AzureDatabase,
             _ => return None,
         })
     }
@@ -260,8 +296,20 @@ impl Source {
             Source::Elasticache => "elasticache",
             Source::Eks => "eks",
             Source::Gke => "gke",
+            Source::CloudSql => "cloud_sql",
+            Source::Alloydb => "alloydb",
             Source::Aks => "aks",
+            Source::AzureDatabase => "azure_database",
         }
+    }
+
+    /// Databases that need an identity for each role.
+    #[must_use]
+    pub fn is_cloud_database(self) -> bool {
+        matches!(
+            self,
+            Source::CloudSql | Source::Alloydb | Source::AzureDatabase
+        )
     }
 
     /// The cloud this source belongs to.
@@ -271,8 +319,8 @@ impl Source {
             Source::Ec2 | Source::Rds | Source::Redshift | Source::Elasticache | Source::Eks => {
                 Provider::Aws
             }
-            Source::Gke => Provider::Gcp,
-            Source::Aks => Provider::Azure,
+            Source::Gke | Source::CloudSql | Source::Alloydb => Provider::Gcp,
+            Source::Aks | Source::AzureDatabase => Provider::Azure,
         }
     }
 }
@@ -392,6 +440,20 @@ fn validate_match(doc: &str, m: &DiscoveryMatch) -> Result<(), PolicyError> {
             doc,
             "ssh applies to ec2 matchers only",
         ));
+    }
+    if let Some(login) = &m.login {
+        if !m.source.is_cloud_database() {
+            return Err(invalid(
+                "discovery",
+                doc,
+                "login applies to cloud_sql, alloydb and azure_database only",
+            ));
+        }
+        // Both engines' rules: one matcher finds both.
+        for mysql in [false, true] {
+            crate::cloud::check_database_identities(m.source.provider(), mysql, &login.identities)
+                .map_err(|e| invalid("discovery", doc, e))?;
+        }
     }
     if let Some(ssh) = &m.ssh
         && ssh.port == 0
@@ -537,7 +599,7 @@ fn validate_account(provider: Provider, a: &DiscoveryAccount) -> Result<(), Stri
             }
         }
         (Provider::Azure, (None, None, None, Some(subscription))) => {
-            if !valid_subscription(subscription) {
+            if !valid_uuid(subscription) {
                 return Err(format!(
                     "account subscription {subscription:?} must be a subscription id in lower case"
                 ));
@@ -560,13 +622,13 @@ fn valid_project(p: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn valid_service_account(s: &str) -> bool {
+pub(crate) fn valid_service_account(s: &str) -> bool {
     s.strip_suffix(".iam.gserviceaccount.com")
         .and_then(|s| s.split_once('@'))
         .is_some_and(|(name, project)| valid_project(name) && valid_project(project))
 }
 
-fn valid_subscription(s: &str) -> bool {
+pub(crate) fn valid_uuid(s: &str) -> bool {
     let lengths: Vec<usize> = s.split('-').map(str::len).collect();
     lengths == [8, 4, 4, 4, 12]
         && s.bytes()
@@ -824,6 +886,9 @@ pub fn propose(doc: &DiscoveryDoc, matcher: usize, found: &Found) -> Result<Prop
                 }}),
             )
         }
+        Source::CloudSql | Source::Alloydb | Source::AzureDatabase => {
+            cloud_database(m, found, &mut blockers)
+        }
         Source::Redshift => (
             ResourceKind::Redshift,
             serde_json::json!({ "redshift": {
@@ -856,6 +921,60 @@ pub fn propose(doc: &DiscoveryDoc, matcher: usize, found: &Found) -> Result<Prop
         spec,
         blockers,
     })
+}
+
+/// A managed database on Google Cloud or Azure.
+fn cloud_database(
+    m: &DiscoveryMatch,
+    found: &Found,
+    blockers: &mut Vec<String>,
+) -> (ResourceKind, serde_json::Value) {
+    let fact = |k: &str| found.facts.get(k).map(String::as_str);
+    let mysql = fact("engine") == Some("mysql");
+    let login = m.login.clone().unwrap_or_default();
+    // Azure's answer for MySQL doesn't say whether identity sign-in is on.
+    let iam = match fact("iam_auth") {
+        Some(v) => v == "true",
+        None => !login.identities.is_empty(),
+    };
+    if iam && login.identities.is_empty() {
+        blockers.push(
+            "no identity for any role: set login.identities on the matcher in the discovery document"
+                .into(),
+        );
+    }
+    if login.tls_ca_file.is_none() {
+        blockers.push(
+            "no CA to check the server with: set login.tls_ca_file on the matcher in the discovery document"
+                .into(),
+        );
+    }
+    if fact("named_certificate") == Some("false") {
+        blockers.push(
+            "the server's certificate doesn't carry its host name, so it can't be verified; move the instance to a shared or customer-managed CA (serverCaMode)"
+                .into(),
+        );
+    }
+    let mut spec = serde_json::json!({
+        "endpoint": found.target,
+        "region": found.region,
+        "cloud": m.source.provider().as_str(),
+        "iam_auth": iam,
+        "tls_ca_file": login.tls_ca_file,
+    });
+    if iam {
+        spec["identities"] = serde_json::json!(login.identities);
+    } else {
+        spec["password_dir"] = serde_json::json!("/etc/limen/passwords");
+    }
+    if mysql {
+        (ResourceKind::Mysql, serde_json::json!({ "mysql": spec }))
+    } else {
+        (
+            ResourceKind::Postgres,
+            serde_json::json!({ "postgres": spec }),
+        )
+    }
 }
 
 /// The resource document for an accepted proposal. `worker_selector` comes

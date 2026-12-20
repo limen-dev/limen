@@ -106,6 +106,9 @@ const PROFILE_ONLY: &[(&str, &[&str])] = &[
         &[
             "region",
             "iam_auth",
+            "cloud",
+            "identities",
+            "admin_identity",
             "admin_secret_arn",
             "cluster_identifier",
             "workgroup",

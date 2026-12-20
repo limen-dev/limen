@@ -52,9 +52,15 @@ async fn plan(target: &str, dir: &std::path::Path, roles: &str) -> Plan {
         "bootstrap": serde_json::from_str::<serde_json::Value>(roles).expect("roles"),
     }))
     .expect("spec");
-    Plan::from_spec("orders-test", Engine::Postgres, &spec, true)
-        .await
-        .expect("plan")
+    Plan::from_spec(
+        "orders-test",
+        Engine::Postgres,
+        &spec,
+        true,
+        &limen_cloud::Logins::default(),
+    )
+    .await
+    .expect("plan")
 }
 
 async fn forget(target: &str, roles: &[&str]) {
@@ -337,4 +343,171 @@ async fn iam_mode_grants_rds_iam_and_nothing_else() {
     let again = reconcile(&p, None, true).await.expect("again");
     assert!(again.actions.is_empty(), "{:?}", again.actions);
     forget(&target, &["limen_bs_fc"]).await;
+}
+
+/// Azure's two functions, as far as bootstrap uses them, and a Google login
+/// group. Run by a superuser: `pg_catalog` takes no one else's functions.
+const CLOUD_STUBS: &str = "
+    SET allow_system_table_mods = on;
+    DROP TABLE IF EXISTS public.principals CASCADE;
+    CREATE TABLE public.principals (rolename name, objectid text);
+    GRANT ALL ON public.principals TO PUBLIC;
+    CREATE OR REPLACE FUNCTION pg_catalog.pgaadauth_create_principal_with_oid(r text, o text, t text, a boolean, m boolean)
+      RETURNS text LANGUAGE plpgsql AS $$ BEGIN
+        EXECUTE format('CREATE ROLE %I LOGIN', r);
+        INSERT INTO public.principals VALUES (r, o);
+        RETURN 'Created role for ' || r; END $$;
+    CREATE OR REPLACE FUNCTION pg_catalog.pgaadauth_list_principals(admins boolean)
+      RETURNS SETOF public.principals LANGUAGE sql AS $$ SELECT * FROM public.principals $$;
+";
+
+/// Remove what the cloud tests make. `DROP OWNED` takes the grants along.
+const CLOUD_CLEANUP: &str = r"DO $$ DECLARE r text; BEGIN
+    FOREACH r IN ARRAY ARRAY['limen_bs_az', 'limen-bs@acme-prod.iam', 'cloudsqliamserviceaccount'] LOOP
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN
+        EXECUTE format('DROP OWNED BY %I', r);
+      END IF;
+    END LOOP; END $$";
+
+async fn superuser(target: &str, db: &str) -> PgConnection {
+    let (host, port) = target.rsplit_once(':').expect("host:port");
+    PgConnection::connect_with(
+        &PgConnectOptions::new()
+            .host(host)
+            .port(port.parse().expect("port"))
+            .username("postgres")
+            .password("postgres-target-dev-only")
+            .database(db)
+            .ssl_mode(PgSslMode::Disable),
+    )
+    .await
+    .expect("superuser connect")
+}
+
+async fn clean_cloud(target: &str) {
+    superuser(target, "orders")
+        .await
+        .execute(CLOUD_CLEANUP)
+        .await
+        .expect("drop grants");
+    let mut c = superuser(target, "postgres").await;
+    c.execute(CLOUD_CLEANUP).await.expect("drop grants");
+    c.execute(sqlx::raw_sql(
+        r#"DROP ROLE IF EXISTS limen_bs_az; DROP ROLE IF EXISTS "limen-bs@acme-prod.iam"; DROP ROLE IF EXISTS cloudsqliamserviceaccount;"#,
+    ))
+    .await
+    .expect("drop roles");
+}
+
+/// A cloud plan whose admin still has a password, as a local server needs.
+async fn cloud_plan(
+    target: &str,
+    dir: &std::path::Path,
+    cloud: &str,
+    role: &str,
+    identity: serde_json::Value,
+) -> Option<Plan> {
+    let ca = std::env::var("LIMEN_TEST_PG_CA_FILE").ok();
+    if ca.is_none() {
+        eprintln!("SKIPPED: set LIMEN_TEST_PG_CA_FILE (see deploy/compose)");
+    }
+    let pw_file = dir.join(".admin");
+    std::fs::write(&pw_file, ADMIN_PASSWORD).expect("admin password");
+    let spec: DbTarget = serde_json::from_value(serde_json::json!({
+        "endpoint": target, "cloud": cloud, "identities": { role: identity },
+        "tls_ca_file": ca?, "tls_server_name": "postgres-target",
+        "default_database": "orders", "admin_user": "limen_admin",
+        "admin_password_file": pw_file.to_str().expect("utf8"),
+        "bootstrap": [{ "role": role, "grants": [{ "database": "orders", "access": "read" }] }],
+    }))
+    .expect("spec");
+    Some(
+        Plan::from_spec(
+            "cloud-test",
+            Engine::Postgres,
+            &spec,
+            false,
+            &limen_cloud::Logins::default(),
+        )
+        .await
+        .expect("plan"),
+    )
+}
+
+/// Azure: the role is created for the identity in policy, a second run has
+/// nothing to do, and a role that is someone else's is left alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_azure_role_is_linked_to_its_identity() {
+    let _one_at_a_time = LOCK.lock().await;
+    let Some(target) = target_addr() else { return };
+    clean_cloud(&target).await;
+    superuser(&target, "postgres")
+        .await
+        .execute(sqlx::raw_sql(CLOUD_STUBS))
+        .await
+        .expect("stubs");
+    let dir = tempfile::tempdir().expect("dir");
+    let id = |last: char| serde_json::json!({ "client_id": "0a1b2c3d-0000-1111-2222-333344445555", "object_id": format!("0a1b2c3d-0000-1111-2222-33334444555{last}") });
+    let Some(p) = cloud_plan(&target, dir.path(), "azure", "limen_bs_az", id('6')).await else {
+        return;
+    };
+    let report = reconcile(&p, None, true).await.expect("apply");
+    assert!(report.failed().is_empty(), "{:?}", report.actions);
+    assert_eq!(report.actions[0].kind, "create_role");
+    let again = reconcile(&p, None, true).await.expect("again");
+    assert!(again.actions.is_empty(), "{:?}", again.actions);
+
+    let other = cloud_plan(&target, dir.path(), "azure", "limen_bs_az", id('7'))
+        .await
+        .expect("plan");
+    let report = reconcile(&other, None, true).await.expect("apply");
+    assert_eq!(report.actions.len(), 1, "{:?}", report.actions);
+    assert!(
+        report.actions[0]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("isn't linked"))
+    );
+    clean_cloud(&target).await;
+}
+
+/// Google Cloud: only its API creates the user. Once it exists it gets its
+/// grants, and keeps the group it logs in through.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_google_user_is_granted_but_never_created() {
+    let _one_at_a_time = LOCK.lock().await;
+    let Some(target) = target_addr() else { return };
+    clean_cloud(&target).await;
+    let dir = tempfile::tempdir().expect("dir");
+    let id = serde_json::json!({ "service_account": "limen-bs@acme-prod.iam.gserviceaccount.com" });
+    let Some(p) = cloud_plan(&target, dir.path(), "gcp", "limen_bs", id).await else {
+        return;
+    };
+    let report = reconcile(&p, None, true).await.expect("apply");
+    assert_eq!(report.failed().len(), 1, "{:?}", report.actions);
+    assert_eq!(
+        report.actions.len(),
+        1,
+        "no grants for a user that isn't there"
+    );
+
+    let mut c = superuser(&target, "postgres").await;
+    c.execute(sqlx::raw_sql(
+        r#"CREATE ROLE cloudsqliamserviceaccount; CREATE ROLE "limen-bs@acme-prod.iam" LOGIN IN ROLE cloudsqliamserviceaccount;"#,
+    ))
+    .await
+    .expect("what Google's API does");
+    let report = reconcile(&p, None, true).await.expect("apply");
+    assert!(report.failed().is_empty(), "{:?}", report.actions);
+    assert!(
+        report
+            .actions
+            .iter()
+            .all(|a| a.kind != "revoke_membership" && a.role == "limen-bs@acme-prod.iam"),
+        "{:?}",
+        report.actions
+    );
+    let again = reconcile(&p, None, true).await.expect("again");
+    assert!(again.actions.is_empty(), "{:?}", again.actions);
+    clean_cloud(&target).await;
 }

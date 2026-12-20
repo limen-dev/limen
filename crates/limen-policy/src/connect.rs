@@ -264,7 +264,11 @@ resource "google_service_account" "discovery" {{
 resource "google_project_iam_custom_role" "discovery" {{
   role_id     = "limenDiscovery"
   title       = "Limen discovery"
-  permissions = ["container.clusters.list"]
+  permissions = [
+    "alloydb.instances.list",
+    "cloudsql.instances.list",
+    "container.clusters.list",
+  ]
 }}
 
 resource "google_project_iam_member" "discovery" {{
@@ -319,7 +323,11 @@ resource "azurerm_role_definition" "discovery" {{
   scope             = "/subscriptions/{subscription}"
   assignable_scopes = ["/subscriptions/{subscription}"]
   permissions {{
-    actions = ["Microsoft.ContainerService/managedClusters/read"]
+    actions = [
+      "Microsoft.ContainerService/managedClusters/read",
+      "Microsoft.DBforMySQL/flexibleServers/read",
+      "Microsoft.DBforPostgreSQL/flexibleServers/read",
+    ]
   }}
 }}
 

@@ -158,3 +158,141 @@ async fn aks_workload_identity_exchanges_the_pods_token_and_never_shows_it() {
         "{err}"
     );
 }
+
+/// What a discovered database becomes, and what is missing before it can be
+/// accepted.
+#[tokio::test]
+async fn databases_are_found_and_wait_for_their_identities() {
+    let sql = |name: &str| {
+        json!({
+            "name": name, "region": "europe-west1", "state": "RUNNABLE", "databaseVersion": "MYSQL_8_4",
+            "dnsName": "a.b.europe-west1.sql.goog.",
+            "settings": {
+                "userLabels": { "env": "prod" }, "databaseFlags": [{ "name": "cloudsql_iam_authentication", "value": "on" }],
+                "ipConfiguration": { "serverCaMode": "GOOGLE_MANAGED_CAS_CA" },
+            },
+        })
+    };
+    let alloy = json!({ "instances": [{
+        "name": "projects/p/locations/europe-west1/clusters/main/instances/primary", "state": "READY",
+        "ipAddress": "10.1.2.3", "databaseFlags": { "alloydb.iam_authentication": "on" },
+    }]});
+    let (url, world) = fake_clouds::start(World {
+        service_account: "reader@acme-prod.iam.gserviceaccount.com".into(),
+        lists: [
+            (
+                "/instances".to_owned(),
+                vec![
+                    json!({ "items": [sql("one")] }),
+                    json!({ "items": [sql("two")] }),
+                ],
+            ),
+            ("/locations/-/clusters/-/instances".to_owned(), vec![alloy]),
+        ]
+        .into(),
+        ..World::default()
+    })
+    .await;
+    let text = |login: &str| {
+        format!(
+            "  provider: gcp\n  accounts: [{{ project: acme-prod, service_account: reader@acme-prod.iam.gserviceaccount.com }}]\n  regions: [all]\n  match: [{{ type: cloud_sql{login} }}, {{ type: alloydb{login} }}]\n"
+        )
+    };
+    let bare = doc(&text(""));
+    let scan = scan_cloud(Some(&url), &bare).await;
+    let ids: Vec<&str> = scan.items.iter().map(|i| i.provider_id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["one", "two", "europe-west1/main/primary"],
+        "every page"
+    );
+    let propose = |d: &DiscoveryDoc, i: usize| {
+        let item = &scan.items[i];
+        let found = limen_policy::discovery::Found {
+            source: limen_policy::discovery::Source::parse(&item.source).expect("source"),
+            account: item.account.clone(),
+            region: item.region.clone(),
+            provider_id: item.provider_id.clone(),
+            target: item.target.clone(),
+            tags: item.tags.clone().into_iter().collect(),
+            facts: item.facts.clone().into_iter().collect(),
+        };
+        limen_policy::discovery::propose(d, item.matcher as usize, &found).expect("proposal")
+    };
+    assert_eq!(propose(&bare, 0).blockers.len(), 2, "identities and a CA");
+    let ready = doc(&text(
+        ", login: { tls_ca_file: /etc/limen/ca.pem, identities: { limen_ro: { service_account: limen-ro@acme-prod.iam.gserviceaccount.com } } }",
+    ));
+    for i in [0, 2] {
+        let p = propose(&ready, i);
+        assert_eq!(p.blockers, Vec::<String>::new());
+        // It is a valid resource as it stands.
+        limen_policy::discovery::resource_doc(
+            &p.name,
+            &p.labels,
+            &p.spec,
+            &ready.spec.worker_selector,
+        )
+        .expect("resource");
+    }
+    // A region that didn't answer: nothing may be taken as gone.
+    world.lock().expect("world").lists.insert(
+        "/instances".into(),
+        vec![json!({ "items": [], "warnings": [{ "code": "REGION_UNREACHABLE" }] })],
+    );
+    let scan = scan_cloud(Some(&url), &bare).await;
+    assert_eq!(scan.complete.len(), 1);
+    assert_eq!(scan.errors[0].source, "cloud_sql");
+}
+
+#[tokio::test]
+async fn azure_databases_of_both_engines_are_found() {
+    let server = |name: &str, more: serde_json::Value| {
+        json!({ "value": [{
+            "id": format!("/subscriptions/{SUBSCRIPTION}/resourceGroups/Blue/providers/x/flexibleServers/{name}"),
+            "name": name, "location": "West Europe", "tags": {}, "properties": more,
+        }]})
+    };
+    let (url, _) = fake_clouds::start(World {
+        lists: [
+            (
+                "/providers/Microsoft.DBforPostgreSQL/flexibleServers".to_owned(),
+                vec![server("pg", json!({ "state": "Ready", "fullyQualifiedDomainName": "pg.postgres.database.azure.com", "authConfig": { "activeDirectoryAuth": "Enabled" } }))],
+            ),
+            (
+                "/providers/Microsoft.DBforMySQL/flexibleServers".to_owned(),
+                vec![server("my", json!({ "state": "Ready", "fullyQualifiedDomainName": "my.mysql.database.azure.com" }))],
+            ),
+        ]
+        .into(),
+        ..World::default()
+    })
+    .await;
+    let d = doc(&format!(
+        "  provider: azure\n  accounts: [{{ subscription: {SUBSCRIPTION} }}]\n  regions: [westeurope]\n  match: [{{ type: azure_database }}]\n"
+    ));
+    let scan = scan_cloud(Some(&url), &d).await;
+    assert_eq!(scan.errors, vec![]);
+    let got: Vec<(&str, &str, Option<&String>)> = scan
+        .items
+        .iter()
+        .map(|i| {
+            (
+                i.provider_id.as_str(),
+                i.target.as_str(),
+                i.facts.get("iam_auth"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "postgres/blue/pg",
+                "pg.postgres.database.azure.com:5432",
+                Some(&"true".to_owned())
+            ),
+            ("mysql/blue/my", "my.mysql.database.azure.com:3306", None),
+        ]
+    );
+}

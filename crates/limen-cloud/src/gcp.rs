@@ -20,6 +20,9 @@ pub const STORAGE_READ: &str = "https://www.googleapis.com/auth/devstorage.read_
 /// The scope for signing with Cloud KMS keys.
 pub const KMS: &str = "https://www.googleapis.com/auth/cloudkms";
 
+/// Logging in to a Cloud SQL or `AlloyDB` database, and nothing else there.
+pub const DATABASE: &str = "https://www.googleapis.com/auth/sqlservice.login https://www.googleapis.com/auth/alloydb.login";
+
 #[derive(Debug, Clone)]
 pub struct Gcp {
     direct: reqwest::Client,
@@ -27,6 +30,8 @@ pub struct Gcp {
     metadata: String,
     iam: String,
     container: String,
+    sql: String,
+    alloydb: String,
 }
 
 impl Gcp {
@@ -39,6 +44,8 @@ impl Gcp {
             metadata: at("http://metadata.google.internal"),
             iam: at("https://iamcredentials.googleapis.com"),
             container: at("https://container.googleapis.com"),
+            sql: at("https://sqladmin.googleapis.com"),
+            alloydb: at("https://alloydb.googleapis.com"),
         })
     }
 
@@ -56,6 +63,7 @@ impl Gcp {
 
     /// A token for `service_account`, which must let this process's own
     /// identity impersonate it (`roles/iam.serviceAccountTokenCreator`).
+    /// `scope` is one or more, separated by spaces.
     pub async fn impersonate(
         &self,
         own: &Secret<String>,
@@ -69,7 +77,7 @@ impl Gcp {
             self.iam
         ))?;
         let body =
-            json!({ "scope": [scope], "lifetime": format!("{}s", lifetime.as_secs()) }).to_string();
+            json!({ "scope": scope.split(' ').collect::<Vec<_>>(), "lifetime": format!("{}s", lifetime.as_secs()) }).to_string();
         let req = self
             .api
             .post(url)
@@ -170,6 +178,171 @@ pub fn parse_clusters(v: &Value, region: Option<&str>) -> Result<Vec<Cluster>, S
         .collect())
 }
 
+/// A managed database that accepts connections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Database {
+    pub id: String,
+    pub region: String,
+    /// `postgres` or `mysql`.
+    pub engine: &'static str,
+    /// `host:port`.
+    pub endpoint: String,
+    /// Whether identity sign-in is on; `None` when the answer doesn't say.
+    pub iam: Option<bool>,
+    /// Whether the server's certificate carries the host's name.
+    pub named_certificate: bool,
+    pub labels: std::collections::BTreeMap<String, String>,
+}
+
+impl Gcp {
+    /// Every page of a list. `unreachable` or a warning means something was
+    /// left out, which would otherwise be taken as gone.
+    async fn pages(
+        &self,
+        token: &Secret<String>,
+        url: &str,
+        what: &str,
+    ) -> Result<Vec<Value>, String> {
+        let url = parse(url)?;
+        let (mut out, mut next) = (Vec::new(), None::<String>);
+        for _ in 0..super::MAX_PAGES {
+            let mut page = url.clone();
+            if let Some(t) = &next {
+                page.query_pairs_mut().append_pair("pageToken", t);
+            }
+            let v = super::get(&self.api, page, token, what).await?;
+            for k in ["unreachable", "unreachables", "warnings"] {
+                if v[k].as_array().is_some_and(|a| !a.is_empty()) {
+                    return Err(format!("{what}: the answer leaves out part of the project"));
+                }
+            }
+            next = v["nextPageToken"]
+                .as_str()
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned);
+            out.push(v);
+            if next.is_none() {
+                return Ok(out);
+            }
+        }
+        Err(format!(
+            "{what}: more than {} pages; this scope was not scanned completely",
+            super::MAX_PAGES
+        ))
+    }
+
+    /// Cloud SQL for PostgreSQL and MySQL.
+    pub async fn cloud_sql(
+        &self,
+        token: &Secret<String>,
+        project: &str,
+        region: Option<&str>,
+    ) -> Result<Vec<Database>, String> {
+        let url = format!("{}/v1/projects/{project}/instances", self.sql);
+        let pages = self.pages(token, &url, "Cloud SQL instances.list").await?;
+        Ok(each(&pages, "items")
+            .filter_map(parse_cloud_sql)
+            .filter(|d| region.is_none_or(|r| r == d.region))
+            .collect())
+    }
+
+    /// `AlloyDB` instances of every cluster.
+    pub async fn alloydb(
+        &self,
+        token: &Secret<String>,
+        project: &str,
+        region: Option<&str>,
+    ) -> Result<Vec<Database>, String> {
+        let url = format!(
+            "{}/v1/projects/{project}/locations/{}/clusters/-/instances",
+            self.alloydb,
+            region.unwrap_or("-")
+        );
+        let pages = self.pages(token, &url, "AlloyDB instances.list").await?;
+        Ok(each(&pages, "instances")
+            .filter_map(parse_alloydb)
+            .collect())
+    }
+}
+
+fn each<'a>(pages: &'a [Value], key: &'a str) -> impl Iterator<Item = &'a Value> {
+    pages
+        .iter()
+        .flat_map(move |p| p[key].as_array().into_iter().flatten())
+}
+
+fn parse_cloud_sql(i: &Value) -> Option<Database> {
+    let settings = &i["settings"];
+    let (engine, port, flag) = match i["databaseVersion"].as_str()? {
+        v if v.starts_with("POSTGRES") => ("postgres", 5432, "cloudsql.iam_authentication"),
+        v if v.starts_with("MYSQL") => ("mysql", 3306, "cloudsql_iam_authentication"),
+        _ => return None,
+    };
+    let serves = matches!(i["state"].as_str(), Some("RUNNABLE" | "MAINTENANCE"))
+        && settings["activationPolicy"].as_str() != Some("NEVER")
+        && i["instanceType"].as_str() != Some("ON_PREMISES_INSTANCE");
+    let address = |kind: &str| {
+        i["ipAddresses"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|a| a["type"].as_str() == Some(kind))
+            .and_then(|a| a["ipAddress"].as_str())
+    };
+    let dns = i["dnsName"]
+        .as_str()
+        .map(|n| n.trim_end_matches('.'))
+        .filter(|n| !n.is_empty());
+    let host = dns
+        .or_else(|| address("PRIVATE"))
+        .or_else(|| address("PRIMARY"))?;
+    let iam = settings["databaseFlags"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|f| f["name"].as_str() == Some(flag) && f["value"].as_str() == Some("on"));
+    // The default per-instance CA signs a certificate that names the
+    // instance, not its host.
+    let named = dns.is_some()
+        && settings["ipConfiguration"]["serverCaMode"]
+            .as_str()
+            .is_some_and(|m| m.ends_with("_CAS_CA"));
+    serves.then(|| {
+        Some(Database {
+            id: i["name"].as_str()?.to_owned(),
+            region: i["region"].as_str()?.to_owned(),
+            engine,
+            endpoint: format!("{host}:{port}"),
+            iam: Some(iam),
+            named_certificate: named,
+            labels: super::string_map(&settings["userLabels"]),
+        })
+    })?
+}
+
+fn parse_alloydb(i: &Value) -> Option<Database> {
+    // projects/<p>/locations/<region>/clusters/<cluster>/instances/<instance>
+    let name: Vec<&str> = i["name"].as_str()?.split('/').collect();
+    let [_, _, _, region, _, cluster, _, instance] = name[..] else {
+        return None;
+    };
+    let host = i["ipAddress"]
+        .as_str()
+        .filter(|a| !a.is_empty())
+        .or_else(|| i["pscInstanceConfig"]["pscDnsName"].as_str())?
+        .trim_end_matches('.');
+    matches!(i["state"].as_str(), Some("READY" | "MAINTENANCE")).then(|| Database {
+        id: format!("{region}/{cluster}/{instance}"),
+        region: region.to_owned(),
+        engine: "postgres",
+        endpoint: format!("{host}:5432"),
+        iam: Some(i["databaseFlags"]["alloydb.iam_authentication"].as_str() == Some("on")),
+        // Not documented; a connection checks it and fails closed.
+        named_certificate: true,
+        labels: super::string_map(&i["labels"]),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,5 +368,46 @@ mod tests {
         let v = json!({ "clusters": [], "missingZones": ["europe-west1-c"] });
         assert!(parse_clusters(&v, Some("europe-west1")).is_err());
         assert_eq!(parse_clusters(&v, Some("us-central1")), Ok(vec![]));
+    }
+
+    #[test]
+    fn cloud_sql_instances_are_read_as_documented() {
+        let i = json!({
+            "name": "orders", "region": "europe-west1", "state": "RUNNABLE",
+            "databaseVersion": "POSTGRES_17", "instanceType": "CLOUD_SQL_INSTANCE",
+            "dnsName": "abc.def.europe-west1.sql.goog.",
+            "ipAddresses": [{ "type": "PRIMARY", "ipAddress": "34.1.1.1" }, { "type": "PRIVATE", "ipAddress": "10.0.0.3" }],
+            "settings": {
+                "activationPolicy": "ALWAYS", "userLabels": { "env": "prod" },
+                "databaseFlags": [{ "name": "cloudsql.iam_authentication", "value": "on" }],
+                "ipConfiguration": { "serverCaMode": "GOOGLE_MANAGED_CAS_CA" },
+            },
+        });
+        let d = parse_cloud_sql(&i).expect("database");
+        assert_eq!(d.endpoint, "abc.def.europe-west1.sql.goog:5432");
+        assert_eq!((d.iam, d.named_certificate), (Some(true), true));
+        let with = |path: &str, v: Value| {
+            let mut i = i.clone();
+            *i.pointer_mut(path).expect("field") = v;
+            parse_cloud_sql(&i)
+        };
+        // Without a name the private address is used, and nothing vouches for it.
+        let d = with("/dnsName", json!("")).expect("database");
+        assert_eq!(d.endpoint, "10.0.0.3:5432");
+        assert!(!d.named_certificate);
+        let d = with(
+            "/settings/ipConfiguration/serverCaMode",
+            json!("GOOGLE_MANAGED_INTERNAL_CA"),
+        );
+        assert!(!d.expect("database").named_certificate);
+        let d = with("/databaseVersion", json!("MYSQL_8_4")).expect("database");
+        assert_eq!(
+            (d.engine, d.iam),
+            ("mysql", Some(false)),
+            "MySQL's flag has another name"
+        );
+        assert_eq!(with("/databaseVersion", json!("SQLSERVER_2022_WEB")), None);
+        assert_eq!(with("/state", json!("SUSPENDED")), None);
+        assert_eq!(with("/settings/activationPolicy", json!("NEVER")), None);
     }
 }

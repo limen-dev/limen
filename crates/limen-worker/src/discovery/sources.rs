@@ -645,6 +645,8 @@ pub async fn scan(
         }
         Source::Elasticache => scan_elasticache(aws, creds, m, account, region).await,
         Source::Eks => scan_eks(aws, creds, m, account, region).await,
-        Source::Gke | Source::Aks => Err(format!("{} is not an AWS source", m.source.as_str())),
+        Source::Gke | Source::CloudSql | Source::Alloydb | Source::Aks | Source::AzureDatabase => {
+            Err(format!("{} is not an AWS source", m.source.as_str()))
+        }
     }
 }

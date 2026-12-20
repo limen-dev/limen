@@ -1,4 +1,4 @@
-//! Discovery on Google Cloud and Azure (ADR-0057): GKE and AKS clusters. The
+//! Discovery on Google Cloud and Azure (ADR-0057): clusters and databases. The
 //! calls are read-only lists, made with the worker's own identity or, on
 //! Google Cloud, a service account it may impersonate.
 
@@ -89,10 +89,48 @@ impl Scope {
                     found(m, account, &c.region, &id, target, &c.tags, &[])
                 })
                 .collect()),
+            (Client::Gcp(gcp), Source::CloudSql | Source::Alloydb) => {
+                let databases = if m.source == Source::CloudSql {
+                    gcp.cloud_sql(&self.token, account, region).await?
+                } else {
+                    gcp.alloydb(&self.token, account, region).await?
+                };
+                Ok(databases
+                    .into_iter()
+                    .filter_map(|d| {
+                        let facts = database_facts(d.engine, d.iam, d.named_certificate);
+                        found(m, account, &d.region, &d.id, d.endpoint, &d.labels, &facts)
+                    })
+                    .collect())
+            }
+            (Client::Azure(azure), Source::AzureDatabase) => Ok(azure
+                .databases(&self.token, account, region)
+                .await?
+                .into_iter()
+                .filter_map(|d| {
+                    let facts = database_facts(d.engine, d.iam, true);
+                    found(m, account, &d.region, &d.id, d.endpoint, &d.tags, &facts)
+                })
+                .collect()),
             (_, source) => Err(format!(
                 "{} is not a source of this provider",
                 source.as_str()
             )),
         }
     }
+}
+
+fn database_facts(
+    engine: &str,
+    iam: Option<bool>,
+    named_certificate: bool,
+) -> Vec<(&'static str, String)> {
+    let mut facts = vec![
+        ("engine", engine.to_owned()),
+        ("named_certificate", named_certificate.to_string()),
+    ];
+    if let Some(iam) = iam {
+        facts.push(("iam_auth", iam.to_string()));
+    }
+    facts
 }

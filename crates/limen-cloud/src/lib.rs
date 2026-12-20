@@ -11,9 +11,11 @@ pub mod gcp;
 pub mod gcs;
 mod identity;
 pub mod keys;
+mod logins;
 pub mod xml;
 
 pub use identity::{Identity, Token, Tokens};
+pub use logins::{Login, Logins, Who};
 
 use std::time::Duration;
 

@@ -172,6 +172,7 @@ pub async fn bootstrap_plans(
     policy: &limen_policy::Policy,
     labels: &std::collections::BTreeMap<String, String>,
     allow_insecure: bool,
+    logins: &limen_cloud::Logins,
 ) -> Vec<(String, Result<bootstrap::Plan, String>)> {
     let mut plans = Vec::new();
     for resource in policy.resources() {
@@ -191,7 +192,7 @@ pub async fn bootstrap_plans(
         }
         plans.push((
             name.clone(),
-            bootstrap::Plan::from_spec(name, engine, spec, allow_insecure)
+            bootstrap::Plan::from_spec(name, engine, spec, allow_insecure, logins)
                 .await
                 .map(|plan| plan.guarded(resource.spec.delegated.clone())),
         ));

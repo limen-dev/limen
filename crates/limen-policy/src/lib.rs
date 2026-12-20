@@ -2,6 +2,7 @@
 //! evaluator (ADR-0008).
 
 pub mod bot;
+pub mod cloud;
 pub mod connect;
 pub mod delegation;
 pub mod discovery;
@@ -2244,6 +2245,42 @@ fn check_delegated(
     Ok(())
 }
 
+fn validate_db_target(name: &str, resource: &ResourceDoc) -> Result<(), PolicyError> {
+    let db_target = resource
+        .spec
+        .postgres
+        .as_ref()
+        .or(resource.spec.mysql.as_ref())
+        .or(resource.spec.redshift.as_ref());
+    if let Some(target) = db_target {
+        cloud::check_database(
+            target,
+            resource.spec.mysql.is_some(),
+            resource.spec.redshift.is_some(),
+        )
+        .map_err(|e| invalid("resource", name, e))?;
+        for spec in &target.bootstrap {
+            if !valid_db_role(&spec.role) {
+                return Err(invalid(
+                    "resource",
+                    name,
+                    format!(
+                        "bootstrap role {:?} must be limen_ followed by lowercase letters, digits, or underscores",
+                        spec.role
+                    ),
+                ));
+            }
+        }
+        if !target.iam_auth
+            && let Some(dir) = &target.password_dir
+            && dir.is_empty()
+        {
+            return Err(invalid("resource", name, "password_dir must not be empty"));
+        }
+    }
+    Ok(())
+}
+
 fn validate_resource(resource: &ResourceDoc) -> Result<(), PolicyError> {
     let name = &resource.metadata.name;
     validate_name("resource", name, name)?;
@@ -2350,32 +2387,7 @@ fn validate_resource(resource: &ResourceDoc) -> Result<(), PolicyError> {
             "sasl applies to Kafka resources only; a RabbitMQ broker user logs in with a password",
         ));
     }
-    let db_target = resource
-        .spec
-        .postgres
-        .as_ref()
-        .or(resource.spec.mysql.as_ref())
-        .or(resource.spec.redshift.as_ref());
-    if let Some(target) = db_target {
-        for spec in &target.bootstrap {
-            if !valid_db_role(&spec.role) {
-                return Err(invalid(
-                    "resource",
-                    name,
-                    format!(
-                        "bootstrap role {:?} must be limen_ followed by lowercase letters, digits, or underscores",
-                        spec.role
-                    ),
-                ));
-            }
-        }
-        if !target.iam_auth
-            && let Some(dir) = &target.password_dir
-            && dir.is_empty()
-        {
-            return Err(invalid("resource", name, "password_dir must not be empty"));
-        }
-    }
+    validate_db_target(name, resource)?;
     if let Some(target) = &resource.spec.mongodb {
         validate_mongo_target(name, target)?;
     }

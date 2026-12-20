@@ -16,6 +16,8 @@ pub const MANAGEMENT: &str = "https://management.azure.com";
 pub const STORAGE: &str = "https://storage.azure.com";
 /// The resource for signing with Key Vault keys.
 pub const VAULT: &str = "https://vault.azure.net";
+/// Logging in to a PostgreSQL or MySQL flexible server.
+pub const DATABASE: &str = "https://ossrdbms-aad.database.windows.net";
 const AKS_API_VERSION: &str = "2024-09-01";
 
 /// What the AKS workload identity webhook puts in a pod.
@@ -127,10 +129,15 @@ impl Azure {
     async fn metadata_token(&self, resource: &str) -> Result<Token, String> {
         const WHAT: &str = "Azure metadata service";
         let mut url = parse(&format!("{}/metadata/identity/oauth2/token", self.metadata))?;
+        // As each service documents its own name.
+        let slash = match resource {
+            MANAGEMENT | STORAGE | VAULT => "/",
+            _ => "",
+        };
         {
             let mut q = url.query_pairs_mut();
             q.append_pair("api-version", "2018-02-01")
-                .append_pair("resource", &format!("{resource}/"));
+                .append_pair("resource", &format!("{resource}{slash}"));
             if let Some(id) = &self.client_id {
                 q.append_pair("client_id", id);
             }
@@ -146,24 +153,15 @@ impl Azure {
         subscription: &str,
         region: Option<&str>,
     ) -> Result<Vec<Cluster>, String> {
-        const WHAT: &str = "AKS managedClusters";
-        let mut url = parse(&format!(
-            "{}/subscriptions/{subscription}/providers/Microsoft.ContainerService/managedClusters?api-version={AKS_API_VERSION}",
-            self.management
-        ))?;
-        let mut out = Vec::new();
-        for _ in 0..super::MAX_PAGES {
-            let v = super::get(&self.api, url.clone(), token, WHAT).await?;
-            out.extend(parse_clusters(&v, region));
-            let Some(next) = v["nextLink"].as_str().filter(|n| !n.is_empty()) else {
-                return Ok(out);
-            };
-            url = next_page(&url, next)?;
-        }
-        Err(format!(
-            "{WHAT}: more than {} pages; this scope was not scanned completely",
-            super::MAX_PAGES
-        ))
+        let items = self
+            .list(
+                token,
+                subscription,
+                "Microsoft.ContainerService/managedClusters",
+                AKS_API_VERSION,
+            )
+            .await?;
+        Ok(parse_clusters(&items, region))
     }
 }
 
@@ -190,13 +188,11 @@ pub struct Cluster {
     pub tags: BTreeMap<String, String>,
 }
 
-/// The clusters of `region` (or of all) in one `managedClusters` page.
+/// The clusters of `region`, or of all.
 #[must_use]
-pub fn parse_clusters(v: &Value, region: Option<&str>) -> Vec<Cluster> {
-    v["value"]
-        .as_array()
-        .into_iter()
-        .flatten()
+pub fn parse_clusters(items: &[Value], region: Option<&str>) -> Vec<Cluster> {
+    items
+        .iter()
         .filter_map(|c| {
             let p = &c["properties"];
             // An upgrade in progress still serves. Stopped, or not there yet
@@ -206,7 +202,7 @@ pub fn parse_clusters(v: &Value, region: Option<&str>) -> Vec<Cluster> {
                     p["provisioningState"].as_str(),
                     Some("Creating" | "Deleting")
                 );
-            let location = c["location"].as_str()?.to_lowercase();
+            let location = location(c)?;
             if !serves || region.is_some_and(|r| r != location) {
                 return None;
             }
@@ -232,6 +228,113 @@ fn resource_group(id: &str) -> Option<String> {
         .map(str::to_lowercase)
 }
 
+/// A PostgreSQL or MySQL flexible server that accepts connections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Database {
+    /// `<engine>/<resource group>/<name>`.
+    pub id: String,
+    pub region: String,
+    /// `postgres` or `mysql`.
+    pub engine: &'static str,
+    /// `host:port`.
+    pub endpoint: String,
+    /// Whether Entra sign-in is on. MySQL's answer doesn't say.
+    pub iam: Option<bool>,
+    pub tags: BTreeMap<String, String>,
+}
+
+impl Azure {
+    /// Every item of a subscription-wide list.
+    async fn list(
+        &self,
+        token: &Secret<String>,
+        subscription: &str,
+        kind: &str,
+        version: &str,
+    ) -> Result<Vec<Value>, String> {
+        let mut url = parse(&format!(
+            "{}/subscriptions/{subscription}/providers/{kind}?api-version={version}",
+            self.management
+        ))?;
+        let mut out = Vec::new();
+        for _ in 0..super::MAX_PAGES {
+            let mut v = super::get(&self.api, url.clone(), token, kind).await?;
+            if let Some(items) = v["value"].as_array_mut() {
+                out.append(items);
+            }
+            let Some(next) = v["nextLink"].as_str().filter(|n| !n.is_empty()) else {
+                return Ok(out);
+            };
+            url = next_page(&url, next)?;
+        }
+        Err(format!(
+            "{kind}: more than {} pages; this scope was not scanned completely",
+            super::MAX_PAGES
+        ))
+    }
+
+    /// PostgreSQL and MySQL flexible servers.
+    pub async fn databases(
+        &self,
+        token: &Secret<String>,
+        subscription: &str,
+        region: Option<&str>,
+    ) -> Result<Vec<Database>, String> {
+        let mut out = Vec::new();
+        for (engine, kind, version, port) in [
+            (
+                "postgres",
+                "Microsoft.DBforPostgreSQL/flexibleServers",
+                "2025-08-01",
+                5432,
+            ),
+            (
+                "mysql",
+                "Microsoft.DBforMySQL/flexibleServers",
+                "2024-12-30",
+                3306,
+            ),
+        ] {
+            let servers = self.list(token, subscription, kind, version).await?;
+            out.extend(
+                servers
+                    .iter()
+                    .filter_map(|s| parse_database(s, engine, port))
+                    .filter(|d| region.is_none_or(|r| r == d.region)),
+            );
+        }
+        Ok(out)
+    }
+}
+
+/// `westeurope`, also for the display form some services answer (`West Europe`).
+fn location(v: &Value) -> Option<String> {
+    Some(v["location"].as_str()?.to_lowercase().replace(' ', ""))
+}
+
+fn parse_database(s: &Value, engine: &'static str, port: u16) -> Option<Database> {
+    let p = &s["properties"];
+    if !matches!(
+        p["state"].as_str(),
+        Some("Ready" | "Updating" | "Restarting" | "Starting")
+    ) {
+        return None;
+    }
+    Some(Database {
+        id: format!(
+            "{engine}/{}/{}",
+            resource_group(s["id"].as_str()?)?,
+            s["name"].as_str()?
+        ),
+        region: location(s)?,
+        engine,
+        endpoint: format!("{}:{port}", p["fullyQualifiedDomainName"].as_str()?),
+        iam: (engine == "postgres")
+            .then(|| p["authConfig"]["activeDirectoryAuth"].as_str() == Some("Enabled")),
+        tags: super::string_map(&s["tags"]),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,13 +352,13 @@ mod tests {
 
     #[test]
     fn keeps_serving_clusters_of_the_region() {
-        let v = json!({ "value": [
+        let v = [
             cluster("up", "westeurope", "Succeeded", "Running"),
             cluster("upgrading", "westeurope", "Upgrading", "Running"),
             cluster("stopped", "westeurope", "Succeeded", "Stopped"),
             cluster("going", "westeurope", "Deleting", "Running"),
-            cluster("elsewhere", "northeurope", "Succeeded", "Running"),
-        ]});
+            cluster("elsewhere", "North Europe", "Succeeded", "Running"),
+        ];
         let got = parse_clusters(&v, Some("westeurope"));
         let names: Vec<&str> = got.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["up", "upgrading"]);

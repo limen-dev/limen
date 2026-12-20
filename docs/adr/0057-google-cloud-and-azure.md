@@ -93,6 +93,14 @@ Stages 1 to 3 let someone run Limen on GKE or AKS with no AWS account.
 - Only public-cloud vaults (`*.vault.azure.net`). Managed HSM and the sovereign clouds have other addresses and are not supported yet.
 - Tested against a stand-in with a real P-256 key. **Unverified against the real services.**
 
+## As built (databases)
+- `cloud`, `identities` and `admin_identity` on `postgres` and `mysql` targets, left out when default. Two roles may not share an identity or a database user, since they would share each other's rights.
+- **Azure's database user is the role's own name**, not the identity's: the server links a name to the identity's id. On Google Cloud the name comes from the service account, which must start with `limen-`, so that bootstrap still touches only names that are Limen's.
+- Google's database users are created outside Limen. Only its Admin API can do it, and giving a worker that right would let it add anyone.
+- Tokens are asked for with the databases' login scopes only, and last 15 minutes on Google Cloud. Azure sets its own lifetime.
+- Sources `cloud_sql`, `alloydb` (added to the plan) and `azure_database`. A partial answer fails the scan.
+- Tested with a stand-in for the clouds and a real PostgreSQL for bootstrap. **Unverified against the real services**; the MySQL statements for Azure come from a 2022 Microsoft blog post, as no reference page gives them.
+
 ## Not included
 - Joining components with a cloud identity. ADR-0044 is still proposed for AWS; GKE and AKS service account tokens are a better fit for a general OIDC join, decided there.
 - Sovereign clouds (Azure Government, Azure China, Google Distributed Cloud).

@@ -99,12 +99,29 @@ spec:
 
 **The cluster name is the full one.** GKE names are unique only within a location and AKS names within a resource group, so `kubernetes.cluster_name` is `<project>/<location>/<name>` or `<subscription>/<resource group>/<name>` (the group in lower case). Start the cluster's worker with exactly that `--kube-cluster`.
 
-**Identity.** The worker uses the identity it runs as; key files are not supported.
+## Databases on Google Cloud and Azure
+
+`type: cloud_sql` and `alloydb` (Google Cloud) and `azure_database` (PostgreSQL and MySQL flexible servers) become `postgres` or `mysql` resources. The cloud can't say which identity each role uses or which CA to trust, so the matcher does, for everything it finds:
+
+```yaml
+  match:
+    - type: cloud_sql
+      login:
+        tls_ca_file: /etc/limen/cloud-sql-ca.pem
+        identities:
+          limen_read: { service_account: limen-read@acme-prod.iam.gserviceaccount.com }
+```
+
+Until both are set, a database shows up with the reason and **can't be accepted**. The same goes for a Cloud SQL instance whose certificate doesn't carry its host name. With identity sign-in off on the server, the resource uses passwords, as RDS does. See [databases](databases.md#google-cloud-and-azure).
+
+## Identity on Google Cloud and Azure
+
+The worker uses the identity it runs as; key files are not supported.
 
 | | Where the token comes from | What to grant |
 |---|---|---|
-| Google Cloud | the metadata server: Compute Engine, or GKE with Workload Identity Federation | `container.clusters.list` on each project, in a custom role (`roles/container.clusterViewer` has it too, but also lets the holder connect to clusters). With `service_account`, grant it to that account, and give the worker's identity `roles/iam.serviceAccountTokenCreator` on that account only |
-| Azure | AKS workload identity when the pod has it, else the VM's managed identity (`AZURE_CLIENT_ID` picks a user-assigned one) | `Microsoft.ContainerService/managedClusters/read` on each subscription (a custom role, or `Reader`) |
+| Google Cloud | the metadata server: Compute Engine, or GKE with Workload Identity Federation | `container.clusters.list`, `cloudsql.instances.list` and `alloydb.instances.list` on each project, for the sources you use, in a custom role (`roles/container.clusterViewer` has it too, but also lets the holder connect to clusters). With `service_account`, grant it to that account, and give the worker's identity `roles/iam.serviceAccountTokenCreator` on that account only |
+| Azure | AKS workload identity when the pod has it, else the VM's managed identity (`AZURE_CLIENT_ID` picks a user-assigned one) | `Microsoft.ContainerService/managedClusters/read`, `Microsoft.DBforPostgreSQL/flexibleServers/read` and `Microsoft.DBforMySQL/flexibleServers/read` on each subscription (a custom role, or `Reader`) |
 
 In the Helm chart, set `discovery: true` on the worker group and annotate its `serviceAccount`: `iam.gke.io/gcp-service-account: <account>` on GKE, or `azure.workload.identity/client-id: <client id>` on AKS, which also needs `podLabels: { azure.workload.identity/use: "true" }`.
 

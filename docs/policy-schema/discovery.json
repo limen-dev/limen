@@ -1,5 +1,33 @@
 {
   "$defs": {
+    "CloudIdentity": {
+      "additionalProperties": false,
+      "description": "`service_account` on Google Cloud; `client_id` and `object_id` of a\nuser-assigned managed identity on Azure.",
+      "properties": {
+        "client_id": {
+          "description": "What the worker asks a token for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "object_id": {
+          "description": "What the server knows the identity by (its principal id).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service_account": {
+          "description": "The worker's own identity must be allowed to impersonate it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "DiscoveryAccount": {
       "additionalProperties": false,
       "description": "Where to look: `role_arn` on AWS, `project` on Google Cloud, `subscription`\non Azure.",
@@ -35,6 +63,27 @@
       },
       "type": "object"
     },
+    "DiscoveryLogin": {
+      "additionalProperties": false,
+      "description": "The same for everything a matcher finds.",
+      "properties": {
+        "identities": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CloudIdentity"
+          },
+          "description": "The identity for each `limen_*` role, as on a resource.",
+          "type": "object"
+        },
+        "tls_ca_file": {
+          "description": "PEM bundle on the worker that signs the servers' certificates.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "DiscoveryMatch": {
       "additionalProperties": false,
       "properties": {
@@ -49,6 +98,17 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "login": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiscoveryLogin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Google Cloud and Azure: what signing in needs that the cloud's answer\ndoesn't say."
         },
         "name_template": {
           "description": "The resource name. `{{ tag.Name }}`, `{{ id }}`, `{{ region }}`,\n`{{ account }}`. Default: `{{ tag.Name }}` for EC2, else `{{ id }}`.",
@@ -161,8 +221,23 @@
           "type": "string"
         },
         {
+          "const": "cloud_sql",
+          "description": "Cloud SQL for PostgreSQL and MySQL (Google Cloud).",
+          "type": "string"
+        },
+        {
+          "const": "alloydb",
+          "description": "`AlloyDB` instances (Google Cloud), as PostgreSQL.",
+          "type": "string"
+        },
+        {
           "const": "aks",
           "description": "AKS clusters (Azure).",
+          "type": "string"
+        },
+        {
+          "const": "azure_database",
+          "description": "PostgreSQL and MySQL flexible servers (Azure).",
           "type": "string"
         }
       ]
