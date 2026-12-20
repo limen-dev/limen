@@ -39,20 +39,22 @@ curl -fs --retry 20 --retry-connrefused --retry-delay 1 -o /dev/null "$base/" ||
 
 step "Fetch what a visitor sees"
 page() { curl -fsS "$base/$1"; }
-page "" | grep -q "Your engineers and their AI agents" || fail "homepage headline"
+# Reads the whole page first: `page | grep -q` fails under pipefail when grep stops early.
+has() { local body; body="$(page "$1")" && grep -q "${@:2}" <<<"$body"; }
+has "" "Your engineers and their AI agents" || fail "homepage headline"
 pass "homepage"
 for f in overview-dark overview-light replay-dark palette-light; do
   curl -fsS -o /dev/null "$base/console/$f.jpg" || fail "console screenshot $f"
 done
 pass "homepage console screenshots, under the Pages path"
-page "" | grep -q "not yet been verified against real AWS" || fail "homepage honesty statement"
+has "" "not yet been verified against real AWS" || fail "homepage honesty statement"
 pass "homepage says what is unverified"
 for p in docs/ docs/quickstart/ docs/concepts/ docs/status/ docs/guides/databases/ docs/guides/access-requests/ docs/guides/console/ docs/guides/scim/ \
          docs/runbooks/audit-verify/ docs/architecture/threat-model/ docs/architecture/adr/ docs/reference/policy/ pagefind/pagefind.js; do
   page "$p" >/dev/null || fail "$p"
 done
 pass "docs pages, guides, ADRs and the search index"
-page docs/guides/databases/ | grep -qi "unverified" || fail "the databases guide lost its unverified note"
+has docs/guides/databases/ -i "unverified" || fail "the databases guide lost its unverified note"
 pass "guides keep their unverified labels"
 
 echo
