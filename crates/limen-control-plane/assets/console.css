@@ -1121,3 +1121,30 @@ h2 .ml-auto { font-size: 13px; letter-spacing: 0; }
   table.workers td[data-label="Labels"] { flex-wrap: wrap; }
   table.workers .serves { flex: 1 0 100%; }
 }
+
+/* Guided resource setup and connection test (ADR-0059). */
+.setup-tiles { list-style: none; margin: 0 0 18px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.setup-tiles a { display: flex; align-items: center; gap: 14px; padding: 16px; height: 100%; color: var(--text); text-decoration: none; }
+.setup-tiles a:hover { border-color: var(--accent); }
+.setup-tiles a > span:last-child { display: flex; flex-direction: column; gap: 2px; }
+.setup-steps { list-style: none; margin: 0 0 18px; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 13.5px; color: var(--text-3); }
+.setup-steps li { display: flex; align-items: center; gap: 8px; }
+.setup-steps li > span { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--border-strong); font-size: 12px; font-weight: 600; }
+.setup-steps li.done { color: var(--text-2); }
+.setup-steps li[aria-current] { color: var(--text); font-weight: 600; }
+.setup-steps li[aria-current] > span { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent); }
+.setup-form > h2 { margin: 0; }
+.setup-form > label { max-width: 640px; }
+.field-problem { color: var(--bad); font-size: 13px; font-weight: 500; }
+.setup-blocks { margin: 0; padding-left: 22px; display: grid; gap: 14px; }
+.setup-blocks h3 { margin: 0 0 4px; }
+.setup-blocks p { margin: 0; }
+.setup-code { position: relative; }
+.setup-code pre { padding-right: 56px; min-height: 60px; }
+.setup-code button { position: absolute; top: 16px; right: 8px; padding: 6px 10px; }
+.setup-code pre.yaml { padding-top: 52px; }
+.conn-test { margin-bottom: 20px; }
+.conn-test .row { justify-content: space-between; }
+.conn-test h2, .conn-test p { margin: 0; }
+.conn-test p { margin-top: 10px; }
+.setup-form .hint a, .setup-note a { text-decoration: underline; }

@@ -1707,8 +1707,16 @@ pub struct DetailTab {
 
 #[derive(Template)]
 #[template(path = "resource.html")]
+#[allow(clippy::struct_excessive_bools)] // independent facts for one page
 pub struct ResourcePage {
     pub chrome: Chrome,
+    pub notice: Option<String>,
+    /// Admins: the latest connection test (ADR-0059).
+    pub test: Option<super::connection_test::TestView>,
+    /// The console owns it, so the guided form can edit it.
+    pub editable: bool,
+    /// The name as one URL segment.
+    pub path: String,
     /// The viewer can ask for this resource (ADR-0025).
     pub can_request: bool,
     /// Who can reach it, for admins and auditors (ADR-0028).

@@ -637,7 +637,7 @@ fn spec_kind(spec: &limen_policy::model::ResourceSpec) -> &'static str {
 }
 
 /// Roles that grant access to `resource`, with the principals each allows.
-fn access_roles(policy: &limen_policy::Policy, resource: &str) -> Vec<RoleAccess> {
+pub(super) fn access_roles(policy: &limen_policy::Policy, resource: &str) -> Vec<RoleAccess> {
     let mut out = Vec::new();
     for doc in policy.documents() {
         if let Document::Role(role) = doc {
@@ -660,7 +660,7 @@ fn access_roles(policy: &limen_policy::Policy, resource: &str) -> Vec<RoleAccess
 }
 
 /// Live, enrolled workers whose certificate labels satisfy `selector`.
-fn matching_workers(
+pub(super) fn matching_workers(
     components: &[db::ComponentRow],
     tunnels: &[db::TunnelRow],
     selector: &limen_core::labels::Labels,
@@ -1048,7 +1048,7 @@ async fn live_sessions(
 }
 
 /// Who can reach a resource, and how (ADR-0028).
-fn who_can_rows(policy: &limen_policy::Policy, name: &str) -> Vec<WhoRow> {
+pub(super) fn who_can_rows(policy: &limen_policy::Policy, name: &str) -> Vec<WhoRow> {
     policy
         .who_can(name)
         .into_iter()
@@ -1106,6 +1106,7 @@ async fn error_parts(state: &AppState, name: &str) -> Result<Vec<views::ErrorPar
 #[derive(Deserialize)]
 pub struct ResourceTabQuery {
     tab: Option<String>,
+    done: Option<String>,
     // The command builder's choices (all optional, all checked against what the viewer may do).
     who: Option<String>,
     database: Option<String>,
@@ -1135,6 +1136,29 @@ async fn command_builder(
     Ok(connect_builder::build(kind, name, &scopes, &picks))
 }
 
+/// Admins: the latest connection test, and whether the guided form can edit the resource because
+/// the console owns it (ADR-0059).
+async fn setup_facts(
+    state: &AppState,
+    auth: &Auth,
+    name: &str,
+) -> Result<(Option<super::connection_test::TestView>, bool), Response> {
+    if !auth.is_admin {
+        return Ok((None, false));
+    }
+    let test = crate::connection_tests::latest(&state.db, name)
+        .await
+        .map_err(|e| db_error("reading the latest connection test", &e))?;
+    let editable = crate::policy_store::heads(&state.db)
+        .await
+        .inspect_err(|e| tracing::warn!(error = %e, "reading document owners"))
+        .unwrap_or_default()
+        .get(&("resource".to_owned(), name.to_owned()))
+        .is_some_and(|h| h.owner == super::policy_edit::console_owner());
+    Ok((test.map(Into::into), editable))
+}
+
+#[allow(clippy::too_many_lines)] // gathers the facts of one page, in order
 pub async fn resource_detail(
     State(state): State<AppState>,
     auth: Auth,
@@ -1237,8 +1261,20 @@ pub async fn resource_detail(
         .iter()
         .find(|t| t.current)
         .map_or_else(String::new, |t| t.href.clone());
+    let (test, editable) = match setup_facts(&state, &auth, &name).await {
+        Ok(facts) => facts,
+        Err(r) => return r,
+    };
     html(
         ResourcePage {
+            notice: tab_query
+                .done
+                .as_deref()
+                .filter(|_| auth.is_admin)
+                .and_then(super::policy_edit::notice),
+            test,
+            editable,
+            path: views::path_segment(&name),
             can_request: may_ask && mine.is_none(),
             who_can,
             chrome: chrome(&state, &auth, "resources"),

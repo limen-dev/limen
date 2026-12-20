@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Add resource{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/console/resources">Resources</a><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#chevron-right"/></svg><span aria-current="page">Add resource</span></nav>
+<div class="page-head"><div>
+  <h1>Add resource</h1>
+  <p class="sub">What should people reach through Limen? Each type has its own steps. Nothing is saved until the last one.</p>
+</div></div>
+<ul class="setup-tiles">
+{% for t in tiles %}<li><a class="card" href="/console/setup/{{ t.id }}"><span class="kind lg {{ t.kclass }}"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#{{ t.icon }}"/></svg></span><span><b>{{ t.title }}</b><span class="hint">{{ t.text }}</span></span></a></li>
+{% endfor %}</ul>
+<p class="hint setup-note">Limen can also find hosts and databases in a cloud account: see <a href="/console/discovered">Discovered</a>. For anything else in policy, use the <a href="/console/policy">YAML editor</a>.</p>
+{% endblock %}
