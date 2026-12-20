@@ -1,6 +1,6 @@
 # ADR-0057: Google Cloud and Azure
 
-- Status: **Proposed.** The owner asked on 2026-12-19 for Google Cloud and Azure support across every integration that has an AWS one. The scope is theirs; the decisions below are proposals.
+- Status: **Proposed.** The owner asked on 2026-12-19 for Google Cloud and Azure support across every integration that has an AWS one. The scope is theirs; the decisions below are proposals. Stage 1 is built; nothing else is.
 - Date: 2026-12-19
 
 ## Context
@@ -64,6 +64,13 @@ Each stage is its own PR, with tests, docs and a demo, and leaves AWS behavior u
 7. Terraform modules, then BigQuery and Azure dashboards.
 
 Stages 1 to 3 let someone run Limen on GKE or AKS with no AWS account.
+
+## As built (stage 1)
+- Discovery of GKE and AKS clusters (`provider: gcp | azure`, `type: gke | aks`). Access to the clusters needed no code.
+- `kubernetes.cluster_name` of a discovered cluster is `<project>/<location>/<name>` or `<subscription>/<resource group>/<name>`, built by the control plane. Short names repeat across locations and groups, and a worker for one `prod` must not be matched to another.
+- A GKE answer that reports a missing zone in the region fails the scan, and an AKS page link to another host is refused, since the request carries the token.
+- Tokens are fetched for each scan and not cached.
+- Tested against a local stand-in (`limen-testkit`'s `fake_clouds`) only. **Unverified against real Google Cloud and Azure.** No demo yet.
 
 ## Not included
 - Joining components with a cloud identity. ADR-0044 is still proposed for AWS; GKE and AKS service account tokens are a better fit for a general OIDC join, decided there.

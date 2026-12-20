@@ -5,13 +5,14 @@
 //! The control plane never calls the customer's account.
 
 pub mod aws;
+pub mod clouds;
 pub mod sources;
 pub mod xml;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use limen_policy::discovery::DiscoveryDoc;
+use limen_policy::discovery::{DiscoveryDoc, Found, Provider};
 use limen_proto::v1::discovery_client::DiscoveryClient;
 use limen_proto::v1::{DiscoveredItem, ReportDiscoveryRequest, ScanScope};
 use tokio::sync::watch;
@@ -107,12 +108,15 @@ async fn accounts(
     }
     let mut out = Vec::new();
     for a in &doc.spec.accounts {
-        let id = a.role_arn.split(':').nth(4).unwrap_or_default().to_owned();
+        // Validation refuses an AWS account without a role.
+        let (Some(id), Some(role_arn)) = (a.id(), a.role_arn.as_deref()) else {
+            continue;
+        };
         let creds = aws
-            .assume_role(base, &a.role_arn, region)
+            .assume_role(base, role_arn, region)
             .await
             .map(|(c, _)| c);
-        out.push((id, creds));
+        out.push((id.to_owned(), creds));
     }
     out
 }
@@ -124,9 +128,11 @@ async fn scan_document(
     aws: &aws::Aws,
     doc: &DiscoveryDoc,
 ) -> Result<(Vec<DiscoveredItem>, Vec<ScanScope>), String> {
+    if doc.spec.provider != Provider::Aws {
+        return Ok(scan_cloud(worker.config.discovery_endpoint_url.as_deref(), doc).await);
+    }
     let base = worker.aws_credentials().await?;
-    let mut items: Vec<DiscoveredItem> = Vec::new();
-    let mut complete = Vec::new();
+    let mut scan = Scan::default();
     for (account, creds) in accounts(aws, doc, &base).await {
         let creds = match creds {
             Ok(c) => c,
@@ -137,30 +143,78 @@ async fn scan_document(
         };
         for region in &doc.spec.regions {
             for (idx, m) in doc.spec.matchers.iter().enumerate() {
-                match sources::scan(aws, &creds, m, &account, region).await {
-                    Ok(found) => {
-                        let room = MAX_ITEMS.saturating_sub(items.len());
-                        let whole = found.len() <= room;
-                        items.extend(found.into_iter().take(room).map(|f| to_item(idx, &f)));
-                        if whole {
-                            complete.push(ScanScope {
-                                matcher: u32::try_from(idx).unwrap_or(u32::MAX),
-                                account: account.clone(),
-                                region: region.clone(),
-                            });
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!(document = %doc.metadata.name, %account, %region, source = m.source.as_str(), error = %e, "scan failed; its resources are not counted as missing");
-                    }
-                }
+                let found = sources::scan(aws, &creds, m, &account, region).await;
+                scan.add(doc, idx, &account, region, found);
             }
         }
     }
-    Ok((items, complete))
+    Ok((scan.items, scan.complete))
 }
 
-fn to_item(matcher: usize, f: &limen_policy::discovery::Found) -> DiscoveredItem {
+/// Scan the projects or subscriptions of a Google Cloud or Azure document.
+async fn scan_cloud(
+    endpoint: Option<&str>,
+    doc: &DiscoveryDoc,
+) -> (Vec<DiscoveredItem>, Vec<ScanScope>) {
+    let mut scan = Scan::default();
+    for a in &doc.spec.accounts {
+        let Some(account) = a.id() else { continue };
+        let scope = match clouds::open(doc.spec.provider, a, endpoint).await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(document = %doc.metadata.name, %account, error = %e, "can't sign in to scan the account");
+                continue;
+            }
+        };
+        for region in &doc.spec.regions {
+            for (idx, m) in doc.spec.matchers.iter().enumerate() {
+                let found = scope.scan(m, account, region).await;
+                scan.add(doc, idx, account, region, found);
+            }
+        }
+    }
+    (scan.items, scan.complete)
+}
+
+/// What a scan found, and the scopes it finished.
+#[derive(Default)]
+struct Scan {
+    items: Vec<DiscoveredItem>,
+    complete: Vec<ScanScope>,
+}
+
+impl Scan {
+    fn add(
+        &mut self,
+        doc: &DiscoveryDoc,
+        matcher: usize,
+        account: &str,
+        region: &str,
+        found: Result<Vec<Found>, String>,
+    ) {
+        let found = match found {
+            Ok(f) => f,
+            Err(e) => {
+                let source = doc.spec.matchers[matcher].source.as_str();
+                tracing::warn!(document = %doc.metadata.name, %account, %region, source, error = %e, "scan failed; its resources are not counted as missing");
+                return;
+            }
+        };
+        let room = MAX_ITEMS.saturating_sub(self.items.len());
+        let whole = found.len() <= room;
+        self.items
+            .extend(found.into_iter().take(room).map(|f| to_item(matcher, &f)));
+        if whole {
+            self.complete.push(ScanScope {
+                matcher: u32::try_from(matcher).unwrap_or(u32::MAX),
+                account: account.to_owned(),
+                region: region.to_owned(),
+            });
+        }
+    }
+}
+
+fn to_item(matcher: usize, f: &Found) -> DiscoveredItem {
     DiscoveredItem {
         matcher: u32::try_from(matcher).unwrap_or(u32::MAX),
         source: f.source.as_str().to_owned(),
@@ -182,3 +236,6 @@ mod tests;
 
 #[cfg(test)]
 mod emulator_tests;
+
+#[cfg(test)]
+mod cloud_tests;

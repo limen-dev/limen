@@ -75,9 +75,17 @@ Locking a user or killing a session ends open streams and long-running responses
    ```
 4. **Audit.** The worker needs the control plane reachable to audit; if the trail is unavailable it answers `503` instead of the cluster's response (fail closed, ADR-0009). A request that fails on the way to or from the API server (it may already have been applied) is audited with status `502` and an `error` field. The cluster rejecting the worker's own token is a `503`, not a login prompt.
 
+## GKE and AKS
+
+Nothing in this path is specific to AWS: the worker runs in the cluster under a Kubernetes service account and impersonates, so the steps above are the same on Google Kubernetes Engine and Azure Kubernetes Service. No cloud identity is needed for access, only for [discovery](discovery.md#gke-and-aks-clusters).
+
+- **RBAC must be the cluster's own.** Limen's groups are bound with `RoleBinding` and `ClusterRoleBinding`. Permissions given through Google IAM or Azure RBAC apply to cloud identities, not to the impersonated `limen:*` groups.
+- **Private clusters** need nothing more when the worker runs inside: it only dials out to the proxy.
+- **A worker outside the cluster** needs `--kube-api-server`, `--kube-ca-file` and `--kube-token-file`, and a network path to the API server.
+
 ## Limits
 
-- **Verification.** Tested on **kind** (kubectl 1.35, Kubernetes 1.37, WebSocket and SPDY) and on the compose stack's **k3s** 1.35 (read, create, exec, port-forward and RBAC denials, single and scaled). **Unverified on Amazon EKS**: private endpoints need the worker inside the VPC, and the worker's token and CA may differ there.
+- **Verification.** Tested on **kind** (kubectl 1.35, Kubernetes 1.37, WebSocket and SPDY) and on the compose stack's **k3s** 1.35 (read, create, exec, port-forward and RBAC denials, single and scaled). **Unverified on GKE and AKS.** **Unverified on Amazon EKS**: private endpoints need the worker inside the VPC, and the worker's token and CA may differ there.
 - Policy picks groups, not verbs or namespaces; use RBAC for those.
 - Constrained impersonation (Kubernetes 1.36+) isn't used yet.
 - Each request is a session with a one-time grant, and a worker remembers 100,000 grants for a minute: about 1,700 requests a second per worker before it refuses new ones (fail closed). That suits `kubectl` but not a controller issuing thousands of requests a second; give those a service account in the cluster.

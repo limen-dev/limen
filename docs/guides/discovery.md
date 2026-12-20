@@ -1,6 +1,6 @@
 # Discovering resources
 
-Hosts, databases and clusters come and go, and writing them by hand doesn't survive autoscaling. Discovery finds them in your AWS accounts **without ever granting access by itself** ([ADR-0027](../adr/0027-resource-discovery.md)).
+Hosts, databases and clusters come and go, and writing them by hand doesn't survive autoscaling. Discovery finds them in your AWS accounts, and GKE and AKS clusters in Google Cloud projects and Azure subscriptions, **without ever granting access by itself** ([ADR-0027](../adr/0027-resource-discovery.md)).
 
 > **Unverified against real AWS.** The parsers follow AWS's documented response shapes and are tested against a stand-in (`limen-testkit`'s `fake_aws`) that insists on signed, read-only calls, and in CI against the Moto AWS emulator (including the describe-only role below, except its EKS actions). An emulator is not AWS: tracked in #123.
 
@@ -42,6 +42,54 @@ spec:
 
 Limen also sets labels from checked facts, never from tags, and they win over any tag: `limen.io/discovered=true`, `limen.io/source`, `limen.io/region`, `limen.io/account`.
 
+## GKE and AKS clusters
+
+On Google Cloud and Azure, discovery finds Kubernetes clusters only so far ([ADR-0057](../adr/0057-google-cloud-and-azure.md) lists what comes next).
+
+> **Unverified against real Google Cloud and Azure.** The requests and answers follow the vendors' documentation and are tested against a local stand-in (`limen-testkit`'s `fake_clouds`) only.
+
+```yaml
+kind: discovery
+version: v1
+metadata: { name: gcp-prod }
+spec:
+  provider: gcp
+  accounts:                       # required: the projects to scan
+    - project: acme-prod
+      service_account: limen-discovery@acme-prod.iam.gserviceaccount.com   # optional
+  regions: [europe-west1]         # its zonal clusters are included
+  match:
+    - type: gke
+      labels_from_tags: [env]     # "tags" are the cluster's labels on Google Cloud
+---
+kind: discovery
+version: v1
+metadata: { name: azure-prod }
+spec:
+  provider: azure
+  accounts:                       # required: the subscriptions to scan
+    - subscription: 0a1b2c3d-0000-1111-2222-333344445555
+  regions: [westeurope]
+  match:
+    - type: aks
+      labels_from_tags: [env]
+```
+
+**The cluster name is the full one.** GKE names are unique only within a location and AKS names within a resource group, so `kubernetes.cluster_name` is `<project>/<location>/<name>` or `<subscription>/<resource group>/<name>` (the group in lower case). Start the cluster's worker with exactly that `--kube-cluster`.
+
+**Identity.** The worker uses the identity it runs as; key files are not supported.
+
+| | Where the token comes from | What to grant |
+|---|---|---|
+| Google Cloud | the metadata server: Compute Engine, or GKE with Workload Identity Federation | `container.clusters.list` on each project, in a custom role (`roles/container.clusterViewer` has it too, but also lets the holder connect to clusters). With `service_account`, grant it to that account, and give the worker's identity `roles/iam.serviceAccountTokenCreator` on that account only |
+| Azure | AKS workload identity when the pod has it, else the VM's managed identity (`AZURE_CLIENT_ID` picks a user-assigned one) | `Microsoft.ContainerService/managedClusters/read` on each subscription (a custom role, or `Reader`) |
+
+In the Helm chart, set `discovery: true` on the worker group and annotate its `serviceAccount`: `iam.gke.io/gcp-service-account: <account>` on GKE, or `azure.workload.identity/client-id: <client id>` on AKS, which also needs `podLabels: { azure.workload.identity/use: "true" }`.
+
+If the worker may not use `service_account`, the scan fails. It never falls back to its own identity.
+
+Upgrade the control plane and every worker before adding one of these documents: older versions don't know these providers and reject the policy.
+
 ## Tag injection
 
 Anyone who can write an EC2 tag could try to steer a resource into a role's selector. So:
@@ -60,7 +108,7 @@ A resource seen, then missing from `stale_after_cycles` **complete** scans, beco
 
 `DescribeInstances` returns no host keys, and the worker refuses hosts it can't verify. For EC2, the worker reads each instance's **console output** (`ec2:GetConsoleOutput`), where cloud-init prints its public host keys, and pins the best one (ed25519, then ECDSA). If the image prints none, the resource shows *host key not known* and **can't be accepted**.
 
-## IAM
+## IAM (AWS)
 
 Create one role per account that your workers can assume. `deploy/terraform/modules/discovery` does it (inputs: the worker role ARNs, the `sources`, an optional `external_id`; outputs: `role_arn` for the document and a policy for cross-account workers), and `examples/complete` shows it wired to a worker group with `discovery = true` (sets `LIMEN_DISCOVERY`). On Kubernetes set `discovery: true` and `serviceAccount.annotations` (the IRSA role) on a worker group in the Helm chart. The module is unverified until it has run against a real account (#123). It only reads:
 

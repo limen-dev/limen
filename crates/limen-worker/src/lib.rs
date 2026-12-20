@@ -4,6 +4,7 @@
 
 pub mod amqp;
 pub mod broker;
+pub mod cloud;
 pub mod db;
 pub mod dial;
 pub mod discovery;
@@ -196,12 +197,14 @@ pub struct Config {
     pub allow_insecure_web_targets: bool,
 
     /// Run the `discovery` documents that name this worker (ADR-0027): look
-    /// for EC2 instances, databases, caches, and clusters with a describe-only
-    /// AWS role and report them. Reports only ever add *pending* resources.
+    /// for EC2 instances, databases, caches, and EKS clusters with a
+    /// describe-only AWS role, or for GKE and AKS clusters with a read-only
+    /// identity (ADR-0057), and report them. Reports only ever add *pending*
+    /// resources.
     #[arg(long, env = "LIMEN_DISCOVERY")]
     pub discovery: bool,
 
-    /// Send discovery's AWS calls to this URL instead of the regional AWS
+    /// Send discovery's cloud calls to this URL instead of the provider's
     /// endpoints. For a stand-in in tests and the dev stack only.
     #[arg(long, env = "LIMEN_DISCOVERY_ENDPOINT_URL", requires = "discovery")]
     pub discovery_endpoint_url: Option<String>,

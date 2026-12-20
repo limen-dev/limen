@@ -2,15 +2,37 @@
   "$defs": {
     "DiscoveryAccount": {
       "additionalProperties": false,
+      "description": "Where to look: `role_arn` on AWS, `project` on Google Cloud, `subscription`\non Azure.",
       "properties": {
+        "project": {
+          "description": "Google Cloud: the project id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "role_arn": {
-          "description": "The describe-only role to assume (`arn:aws:iam::<account>:role/...`).",
-          "type": "string"
+          "description": "AWS: the describe-only role to assume (`arn:aws:iam::<account>:role/...`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service_account": {
+          "description": "Google Cloud: a read-only service account to impersonate. Absent: the\nworker's own identity.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subscription": {
+          "description": "Azure: the subscription id, in lower case.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
-      "required": [
-        "role_arn"
-      ],
       "type": "object"
     },
     "DiscoveryMatch": {
@@ -99,7 +121,9 @@
     },
     "Provider": {
       "enum": [
-        "aws"
+        "aws",
+        "gcp",
+        "azure"
       ],
       "type": "string"
     },
@@ -130,6 +154,16 @@
           "const": "eks",
           "description": "EKS clusters.",
           "type": "string"
+        },
+        {
+          "const": "gke",
+          "description": "GKE clusters (Google Cloud).",
+          "type": "string"
+        },
+        {
+          "const": "aks",
+          "description": "AKS clusters (Azure).",
+          "type": "string"
         }
       ]
     },
@@ -145,7 +179,7 @@
   "additionalProperties": false,
   "properties": {
     "accounts": {
-      "description": "Accounts to assume a describe-only role in. Empty means the worker's own.",
+      "description": "AWS: accounts to assume a describe-only role in; empty means the worker's\nown. Google Cloud: projects. Azure: subscriptions. Required for those two.",
       "items": {
         "$ref": "#/$defs/DiscoveryAccount"
       },

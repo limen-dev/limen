@@ -13,7 +13,7 @@ Limen is tested thoroughly against **local stand-ins**: Dex for the identity pro
 | SSH with recording and replay | <span class="chip ok">built</span> | |
 | PostgreSQL, MySQL | <span class="chip ok">built</span> | RDS and Aurora IAM tokens; Redshift credential APIs |
 | Redis and Valkey | <span class="chip ok">built</span> | ElastiCache IAM; cluster mode and Serverless are not built |
-| Kubernetes (impersonation, recorded exec) | <span class="chip ok">built</span> on kind | <span class="chip warn">unverified</span> on EKS |
+| Kubernetes (impersonation, recorded exec) | <span class="chip ok">built</span> on kind | <span class="chip warn">unverified</span> on EKS, GKE and AKS |
 | MongoDB | <span class="chip ok">built</span> | Atlas, DocumentDB, `MONGODB-AWS` |
 | OpenSearch, Elasticsearch | <span class="chip ok">built</span> | Amazon OpenSearch Service, Elastic Cloud |
 | RabbitMQ, Kafka | <span class="chip ok">built</span> | Amazon MQ, MSK; AMQP 1.0 not built |
@@ -30,7 +30,7 @@ Limen is tested thoroughly against **local stand-ins**: Dex for the identity pro
 | AWS IAM join for components and bots | <span class="chip plan">planned</span> | Phase 15 |
 | Access requests, approvals, break-glass | <span class="chip ok">built</span> | Slack and webhook notifiers against real endpoints |
 | Search across audit and recordings | <span class="chip ok">built</span> | link to Athena history |
-| Resource discovery | <span class="chip ok">built</span> | against real AWS (EC2, RDS, Redshift, ElastiCache, EKS) |
+| Resource discovery | <span class="chip ok">built</span> | against real AWS (EC2, RDS, Redshift, ElastiCache, EKS), Google Cloud (GKE) and Azure (AKS) |
 | Policy tests, who-can, diff, explain | <span class="chip ok">built</span> | |
 | Shadow mode for deny rules, replay against recorded sessions, `limen policy suggest` | <span class="chip ok">built</span> | Replay ran on sessions written to the database, not on sessions opened through a proxy and worker. `suggest` is checked end to end for SSH only; Kubernetes, search and web-app rules are not assessed |
 | One management API: policy from the CLI, the console, or Terraform | <span class="chip ok">built</span> | Phase 14 (ADR-0042), stages 1 and 2; bot logins against a stand-in CI issuer only |
