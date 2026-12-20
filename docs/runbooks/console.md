@@ -70,4 +70,6 @@ rm -rf crates/limen-control-plane/tests/console-pages/console && cp -R /tmp/cons
 mise exec -- gitleaks dir crates/limen-control-plane/tests/console-pages --redact --no-banner   # dev data only, but check
 ```
 
+The steps of *Add resource* (`console/setup/`) answer a form post, so a snapshot misses them and replacing the `console` folder deletes them. Write them again with `LIMEN_TEST_SAVE_PAGES=$PWD/crates/limen-control-plane/tests/console-pages cargo test -p limen-control-plane --test console_setup` (needs `LIMEN_TEST_DATABASE_URL`).
+
 A fixture shows what the stack held when it was captured (dev users, no live sessions), so it covers the markup of 23 pages and nothing that needs a click: forms, lock, kill and token creation are not exercised. The session detail page is a finished SSH session; `check` answers its recording request with a short invented recording (recordings are never saved), so the player starts and its controls are measured. The live watch page, access request and review detail, bot runs, Kubernetes requests and discovered resources are not in the fixtures (the stack had no such data); the sweep of window widths (320 to 1920px) runs on every page. `snapshot` replaces each page's CSRF token with a constant.
