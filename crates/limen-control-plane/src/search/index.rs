@@ -155,11 +155,20 @@ pub async fn index_event(
     .map(|_| ())
 }
 
+/// Rows one trim statement deletes at a time.
+const TRIM_BATCH: u64 = 5000;
+/// How long one trim keeps deleting batches before leaving the rest to the
+/// next run.
+const TRIM_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Delete what has aged out of the search window. Batched, so a large
-/// backlog never holds a long lock. Returns how many rows went.
+/// backlog never holds a long lock, and repeated while full batches go (up to
+/// a time budget): one batch a minute was about 7 million rows a day, so a
+/// busier install's index outgrew its retention. Returns how many rows went.
 pub async fn trim(db: &Db, retention: std::time::Duration) -> Result<u64, sqlx::Error> {
     // Seconds, not whole days: `--search-retention=36h` keeps 36 hours.
     let secs = retention.as_secs_f64();
+    let started = std::time::Instant::now();
     let mut deleted = 0;
     for sql in [
         "DELETE FROM audit_search WHERE ctid IN (SELECT ctid FROM audit_search WHERE at < now() - make_interval(secs => $1) LIMIT 5000)",
@@ -167,11 +176,17 @@ pub async fn trim(db: &Db, retention: std::time::Duration) -> Result<u64, sqlx::
            WHERE NOT EXISTS (SELECT 1 FROM recording_text_state s WHERE s.session_id = t.session_id AND s.indexed_at >= now() - make_interval(secs => $1)) LIMIT 5000)",
         "DELETE FROM recording_text_state WHERE indexed_at < now() - make_interval(secs => $1)",
     ] {
-        deleted += sqlx::query(sql)
-            .bind(secs)
-            .execute(db)
-            .await?
-            .rows_affected();
+        loop {
+            let went = sqlx::query(sql)
+                .bind(secs)
+                .execute(db)
+                .await?
+                .rows_affected();
+            deleted += went;
+            if went < TRIM_BATCH || started.elapsed() > TRIM_BUDGET {
+                break;
+            }
+        }
     }
     Ok(deleted)
 }
