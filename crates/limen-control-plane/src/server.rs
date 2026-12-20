@@ -56,6 +56,8 @@ use crate::state::AppState;
 
 const MAX_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long to wait after a failed accept before the next.
+const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(100);
 
 /// Issue this replica's own server certificate from the internal CA.
 pub async fn issue_server_config(state: &AppState) -> anyhow::Result<ServerConfig> {
@@ -285,7 +287,11 @@ pub async fn serve_api(
             accepted = listener.accept() => match accepted {
                 Ok(pair) => pair,
                 Err(e) => {
+                    // Out of file descriptors (EMFILE) fails every accept at
+                    // once until a connection closes: pause instead of
+                    // spinning a core and flooding the log.
                     tracing::warn!(error = %e, "accept failed");
+                    tokio::time::sleep(ACCEPT_ERROR_PAUSE).await;
                     continue;
                 }
             },

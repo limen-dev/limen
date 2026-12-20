@@ -48,6 +48,8 @@ use tunnels::{Tunnel, Tunnels};
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONNECTIONS: usize = 20_000;
+/// How long to wait after a failed accept before the next.
+const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(100);
 /// Open connections one source (an IPv4 address, or an IPv6 /64) may hold.
 const MAX_CONNECTIONS_PER_SOURCE: usize = 2_000;
 /// An unauthenticated HTTP/2 connection (login, enrollment) is short; one
@@ -346,7 +348,11 @@ pub async fn run(
             accepted = listener.accept() => match accepted {
                 Ok(pair) => pair,
                 Err(e) => {
+                    // Out of file descriptors (EMFILE) fails every accept at
+                    // once until a connection closes: pause instead of
+                    // spinning a core and flooding the log.
                     tracing::warn!(error = %e, "accept failed");
+                    tokio::time::sleep(ACCEPT_ERROR_PAUSE).await;
                     continue;
                 }
             },
