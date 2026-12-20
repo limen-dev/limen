@@ -10,6 +10,7 @@ pub mod blob;
 pub mod gcp;
 pub mod gcs;
 mod identity;
+pub mod keys;
 pub mod xml;
 
 pub use identity::{Identity, Token, Tokens};

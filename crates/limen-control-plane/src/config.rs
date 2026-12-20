@@ -52,6 +52,7 @@ pub struct Config {
     #[arg(long, env = "LIMEN_DATABASE_URL", value_parser = parse_secret)]
     pub database_url: Secret<String>,
 
+    /// Where the CA keys are.
     #[arg(long, env = "LIMEN_CA_BACKEND", value_enum, default_value = "file")]
     pub ca_backend: CaBackend,
 
@@ -59,19 +60,21 @@ pub struct Config {
     #[arg(long, env = "LIMEN_CA_DIR", default_value = "/var/lib/limen/ca")]
     pub ca_dir: PathBuf,
 
-    /// KMS key ID or ARN for the internal CA (kms backend).
+    /// The internal CA's key. AWS KMS: a key ID or ARN. Google Cloud KMS: a key
+    /// version's resource name. Azure Key Vault: a key version's URL. The same
+    /// for the other three keys.
     #[arg(long, env = "LIMEN_KMS_INTERNAL_CA_KEY")]
     pub kms_internal_ca_key: Option<String>,
 
-    /// KMS key ID or ARN for the user CA (kms backend).
+    /// The user CA's key.
     #[arg(long, env = "LIMEN_KMS_USER_CA_KEY")]
     pub kms_user_ca_key: Option<String>,
 
-    /// KMS key ID or ARN for the SSH user CA, which targets trust (kms backend).
+    /// The SSH user CA's key, which targets trust.
     #[arg(long, env = "LIMEN_KMS_SSH_USER_CA_KEY")]
     pub kms_ssh_user_ca_key: Option<String>,
 
-    /// KMS key ID or ARN for the SSH host CA, which the CLI trusts (kms backend).
+    /// The SSH host CA's key, which the CLI trusts.
     #[arg(long, env = "LIMEN_KMS_SSH_HOST_CA_KEY")]
     pub kms_ssh_host_ca_key: Option<String>,
 
@@ -558,8 +561,14 @@ pub enum IdpCheckFailure {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CaBackend {
+    /// Key files. Development only.
     File,
+    /// AWS KMS.
     Kms,
+    /// Google Cloud KMS.
+    GcpKms,
+    /// Azure Key Vault.
+    AzureKeyVault,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

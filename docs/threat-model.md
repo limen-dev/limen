@@ -157,7 +157,7 @@ Out of scope for v1: a compromised AWS account root or KMS itself; a compromised
 ### TB4/TB5: Control plane ↔ Aurora, KMS, S3, Secrets Manager
 | Threat | Mitigation |
 |---|---|
-| E: CA key theft (A1) | Keys live in KMS. `kms:Sign` is granted only to the control plane task role, with a key-policy condition on the signing algorithm. CloudTrail on `Sign`. Separate keys per purpose |
+| E: CA key theft (A1) | Keys live in KMS. `kms:Sign` is granted only to the control plane task role, with a key-policy condition on the signing algorithm. CloudTrail on `Sign`. Separate keys per purpose. Cloud KMS and Key Vault (ADR-0057): the same, with a role that can only sign and read the public key; each signature is checked before use |
 | T: policy tampering in Aurora (A9) | Policy versions are immutable rows. Snapshots are signed. `policy.change` is audited. The DB user has no `DELETE` on the policy tables |
 | I: Aurora data exposure | Encryption at rest (KMS), TLS, IAM auth for the control plane DB user (Phase 15). Web state and handoff bearer tokens are hashes; login rows retain a PKCE verifier and nonce until expiry, and handoff rows retain a signed short-lived session. `web_requests` stores only user, resource, host, method, bounded path, status, byte counts, and duration—never query, headers, cookies, or bodies. Protect the database as credential-bearing control-plane state |
 

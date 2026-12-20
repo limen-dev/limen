@@ -92,5 +92,10 @@ grep -q 'LIMEN_AUDIT_S3_BUCKET' <<<"$out" && fail "an S3 bucket was set next to 
 render "${base[@]}" --set controlPlanes.core.auditGcsBucket=b >/dev/null 2>&1 && fail "two audit buckets rendered"
 render "${base[@]}" --set controlPlanes.core.auditS3Bucket= >/dev/null 2>&1 && fail "no audit bucket rendered"
 
+# 8. The CA backend is one of the key services; key files are for development.
+out="$(render "${base[@]}" --set controlPlanes.core.caBackend=gcp-kms)"
+grep -q 'name: LIMEN_CA_BACKEND, value: gcp-kms' <<<"$out" || fail "caBackend was ignored"
+render "${base[@]}" --set controlPlanes.core.caBackend=file >/dev/null 2>&1 && fail "the file CA backend rendered"
+
 if [ "$failures" -ne 0 ]; then echo "$failures check(s) failed" >&2; exit 1; fi
 echo "chart render checks ok"

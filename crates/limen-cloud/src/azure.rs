@@ -14,6 +14,8 @@ use crate::Token;
 pub const MANAGEMENT: &str = "https://management.azure.com";
 /// Blob Storage data access.
 pub const STORAGE: &str = "https://storage.azure.com";
+/// The resource for signing with Key Vault keys.
+pub const VAULT: &str = "https://vault.azure.net";
 const AKS_API_VERSION: &str = "2024-09-01";
 
 /// What the AKS workload identity webhook puts in a pod.

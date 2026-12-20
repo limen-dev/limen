@@ -87,6 +87,12 @@ Stages 1 to 3 let someone run Limen on GKE or AKS with no AWS account.
 - `limen audit verify` gets a token of a separate read-only identity: an impersonated service account (at most an hour) or a managed identity. **An Azure token can outlive `--audit-verifier-ttl`**, because Azure sets its lifetime; scope that identity to the one container.
 - Tested against a stand-in that never replaces an object and can lose an answer after storing. **Unverified against the real services**, including how each answers a create-only upload under a retention rule.
 
+## As built (CA keys)
+- `--ca-backend gcp-kms` or `azure-key-vault`, with the same four key settings as AWS: a Cloud KMS key version's resource name, or a Key Vault key version's URL. A key without a version is refused, because a rotated key would no longer match the stored CA certificate.
+- Every signature is checked against the public key before it is used, and once at startup. This also settles Key Vault's signature format, which its documentation does not state outright: DER and `r || s` are both accepted, and only one that verifies is used.
+- Only public-cloud vaults (`*.vault.azure.net`). Managed HSM and the sovereign clouds have other addresses and are not supported yet.
+- Tested against a stand-in with a real P-256 key. **Unverified against the real services.**
+
 ## Not included
 - Joining components with a cloud identity. ADR-0044 is still proposed for AWS; GKE and AKS service account tokens are a better fit for a general OIDC join, decided there.
 - Sovereign clouds (Azure Government, Azure China, Google Distributed Cloud).

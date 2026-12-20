@@ -119,7 +119,7 @@ The proxy still owns session start and end and the authorization decision.
 - Rotation: a service cert is renewed at 50% of its lifetime, so a control plane outage of 12 hours or less doesn't break workers. During **CA rotation**, the old and new CA are trusted at the same time for at least the longest cert TTL (ADR-0007).
 
 ### 4.3 CA keys
-There are four keys, one per purpose: the internal mTLS CA, the user X.509 CA, the SSH user CA (trusted by targets), and the SSH host CA (trusted by the CLI). In production each is a KMS `ECC_NIST_P256` / `SIGN_VERIFY` key, with `kms:Sign` granted only to the control plane task role. KMS returns DER ECDSA signatures. X.509 uses DER directly. For OpenSSH, Limen converts DER to the `ecdsa-sha2-nistp256` signature blob (two mpints: r and s). In dev, a file-backed signer behind the same `Signer` trait is used.
+There are four keys, one per purpose: the internal mTLS CA, the user X.509 CA, the SSH user CA (trusted by targets), and the SSH host CA (trusted by the CLI). In production each is a KMS `ECC_NIST_P256` / `SIGN_VERIFY` key, with `kms:Sign` granted only to the control plane task role. KMS returns DER ECDSA signatures. X.509 uses DER directly. For OpenSSH, Limen converts DER to the `ecdsa-sha2-nistp256` signature blob (two mpints: r and s). Google Cloud KMS and Azure Key Vault hold the keys the same way (ADR-0057): Limen hashes locally, checks every signature against the public key, and converts Key Vault's `r || s` to DER. In dev, a file-backed signer behind the same `Signer` trait is used.
 
 ## 5. Session flows
 
@@ -355,7 +355,7 @@ crates/
   limen-core/            # ids, labels, resource kinds, telemetry init, secret newtypes
   limen-proto/           # tonic/prost generated code
   limen-policy/          # YAML model (roles, group→role mappings, resources), validation, evaluator, signed snapshots
-  limen-ca/              # Signer trait (file, KMS), X.509 + SSH cert issuance
+  limen-ca/              # Signer trait (file, AWS KMS, Cloud KMS, Key Vault), X.509 + SSH cert issuance
   limen-audit/           # event schema, spool, sinks (stub, control-plane ingest, S3, Datadog), the OCSF mapping
   limen-session/         # signed session grants and policy snapshots, shared by control plane, proxies and workers
   limen-verify/          # checks the S3 audit chain and evidence packs without the control plane; behind `limen audit verify`

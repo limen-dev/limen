@@ -53,7 +53,9 @@ controlPlaneDefaults:
   auditGcsBucket: ""
   # -- Azure Blob Storage container for the audit trail and recordings, instead of S3: `<storage account>/<container>`.
   auditAzureContainer: ""
-  # -- ARNs of the four KMS signing keys of the KMS CA backend (ADR-0020).
+  # -- Where the CA keys are: `kms` (AWS KMS), `gcp-kms` (Google Cloud KMS) or `azure-key-vault`.
+  caBackend: kms
+  # -- The four CA signing keys. AWS KMS: key ARNs. Google Cloud KMS: key version resource names. Azure Key Vault: key version URLs.
   kms:
     internalCaKey: ""
     userCaKey: ""

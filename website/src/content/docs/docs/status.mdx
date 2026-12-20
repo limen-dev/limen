@@ -45,6 +45,8 @@ Limen is tested thoroughly against **local stand-ins**: Dex for the identity pro
 | Capability | Status | Unverified or missing |
 |---|---|---|
 | Signed, hash-chained audit to S3, `limen audit verify` (access lent through an assumed AWS role) | <span class="chip ok">built</span> | on real S3 and STS |
+| Audit trail and recordings in Google Cloud Storage or Azure Blob Storage | <span class="chip ok">built</span> | on the real services, including their retention rules |
+| CA keys in Google Cloud KMS or Azure Key Vault | <span class="chip ok">built</span> | on the real services |
 | Datadog logs and monitors, Grafana dashboards | <span class="chip ok">built</span> with a fake intake and Trino | real Datadog, real Athena |
 | OCSF export of the audit trail for SIEMs | <span class="chip ok">built</span> | no SIEM or Security Lake has ingested it, and the records are not validated against each OCSF class's full schema ([guide](../guides/audit-ocsf/)) |
 | Scheduled self-test and a signed controls report | <span class="chip ok">built</span> | run against a local PostgreSQL, S3 and KMS emulator only, never a real bucket or key ([guide](../guides/controls-report/)) |

@@ -17,6 +17,8 @@ pub const SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 pub const STORAGE: &str = "https://www.googleapis.com/auth/devstorage.read_write";
 /// Reading objects.
 pub const STORAGE_READ: &str = "https://www.googleapis.com/auth/devstorage.read_only";
+/// The scope for signing with Cloud KMS keys.
+pub const KMS: &str = "https://www.googleapis.com/auth/cloudkms";
 
 #[derive(Debug, Clone)]
 pub struct Gcp {

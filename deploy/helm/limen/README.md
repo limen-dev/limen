@@ -66,7 +66,8 @@ Values without a default fail the install with a message naming them: the OIDC i
 | controlPlaneDefaults.auditS3Bucket | string | `""` | S3 bucket for the audit trail and recordings. Exactly one of this, auditGcsBucket and auditAzureContainer is REQUIRED. |
 | controlPlaneDefaults.auditGcsBucket | string | `""` | Cloud Storage bucket for the audit trail and recordings, instead of S3. |
 | controlPlaneDefaults.auditAzureContainer | string | `""` | Azure Blob Storage container for the audit trail and recordings, instead of S3: `<storage account>/<container>`. |
-| controlPlaneDefaults.kms | object | `{"internalCaKey":"","sshHostCaKey":"","sshUserCaKey":"","userCaKey":""}` | ARNs of the four KMS signing keys of the KMS CA backend (ADR-0020). |
+| controlPlaneDefaults.caBackend | string | `"kms"` | Where the CA keys are: `kms` (AWS KMS), `gcp-kms` (Google Cloud KMS) or `azure-key-vault`. |
+| controlPlaneDefaults.kms | object | `{"internalCaKey":"","sshHostCaKey":"","sshUserCaKey":"","userCaKey":""}` | The four CA signing keys. AWS KMS: key ARNs. Google Cloud KMS: key version resource names. Azure Key Vault: key version URLs. |
 | controlPlaneDefaults.databaseSecret | string | `""` | Secret with the database URL. Empty uses existingSecrets.database. |
 | controlPlaneDefaults.spool.size | string | `"10Gi"` | Size of the volume that holds the audit spool (`durable` mode). |
 | controlPlaneDefaults.spool.storageClassName | string | `""` | Storage class of that volume. Empty uses the cluster default. |

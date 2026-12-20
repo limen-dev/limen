@@ -100,7 +100,8 @@ spec:
             # The public CA certificates are written here; copy internal-ca.pem
             # out once for the proxies and workers (see README.md).
             - { name: LIMEN_CA_EXPORT_DIR, value: /var/lib/limen/ca-public }
-            - { name: LIMEN_CA_BACKEND, value: kms }
+            {{- if not (has $c.caBackend (list "kms" "gcp-kms" "azure-key-vault")) }}{{ fail "controlPlanes.<key>.caBackend must be kms, gcp-kms or azure-key-vault" }}{{ end }}
+            - { name: LIMEN_CA_BACKEND, value: {{ $c.caBackend }} }
             - { name: LIMEN_KMS_INTERNAL_CA_KEY, value: {{ required "controlPlanes.<key>.kms.internalCaKey is required" $kms.internalCaKey | quote }} }
             - { name: LIMEN_KMS_USER_CA_KEY, value: {{ required "controlPlanes.<key>.kms.userCaKey is required" $kms.userCaKey | quote }} }
             - { name: LIMEN_KMS_SSH_USER_CA_KEY, value: {{ required "controlPlanes.<key>.kms.sshUserCaKey is required" $kms.sshUserCaKey | quote }} }

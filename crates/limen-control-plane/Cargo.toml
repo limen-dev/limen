@@ -21,7 +21,7 @@ path = "src/lib.rs"
 [dependencies]
 limen-audit.workspace = true
 limen-cloud.workspace = true
-limen-ca = { workspace = true, features = ["kms"] }
+limen-ca = { workspace = true, features = ["kms", "cloud-kms"] }
 limen-core.workspace = true
 limen-policy.workspace = true
 limen-proto.workspace = true

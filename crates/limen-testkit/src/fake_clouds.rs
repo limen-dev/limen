@@ -1,6 +1,6 @@
 //! A stand-in for the Google Cloud and Azure calls discovery makes
-//! (ADR-0057): tokens, GKE and AKS lists, and create-only object storage (one
-//! bucket or container, named `trail`). **It proves the worker sends the
+//! (ADR-0057): tokens, GKE and AKS lists, create-only object storage (one
+//! bucket or container, named `trail`), and one P-256 signing key. **It proves the worker sends the
 //! documented requests and reads the documented answers, not that the real
 //! services behave the same.** Each call needs the header or token the real
 //! one does, and anything else is refused.
@@ -31,6 +31,10 @@ pub struct World {
     /// Store the next upload whose name contains this, but answer 500: the
     /// caller can't know it landed.
     pub lose_answer_for: Option<String>,
+    /// The signing key (PKCS#8), as any Cloud KMS or Key Vault key version.
+    pub signing_key: Vec<u8>,
+    /// Answer 500 to this many signing calls.
+    pub sign_failures: usize,
     /// `METHOD /path` of each call that was let through.
     pub seen: Vec<String>,
 }
@@ -92,6 +96,7 @@ async fn handle(
                     Some("azure-reader")
                 }
                 Some("https://storage.azure.com/") => Some("azure-writer"),
+                Some("https://vault.azure.net/") => Some("azure-vault"),
                 _ => None,
             };
             let Some(token) = token else {
@@ -124,12 +129,93 @@ async fn handle(
             }
             v
         }
+        (_, p) if p.contains("/cryptoKeyVersions/") || p.starts_with("/keys/") => {
+            return key_service(&mut w, &method, &uri, &query, bearer, &body);
+        }
         (_, p) if p.contains("/b/trail/o") || p.starts_with("/trail") => {
             return storage(&mut w, &method, &uri, &query, &headers, bearer, &body);
         }
         _ => return refuse(StatusCode::NOT_FOUND, "not a call Limen makes"),
     };
     w.seen.push(format!("{method} {path}"));
+    (StatusCode::OK, answer.to_string().into())
+}
+
+/// Cloud KMS (`/v1/projects/.../cryptoKeyVersions/N`) and Key Vault
+/// (`/keys/<name>/<version>`). Google answers DER, Key Vault `r || s`.
+fn key_service(
+    w: &mut World,
+    method: &Method,
+    uri: &Uri,
+    query: &BTreeMap<String, String>,
+    bearer: &str,
+    body: &[u8],
+) -> (StatusCode, Bytes) {
+    use aws_lc_rs::digest::{Digest, SHA256};
+    use aws_lc_rs::signature::{
+        ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _,
+    };
+    use base64::Engine as _;
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+
+    let google = uri.path().starts_with("/v1/");
+    let (want, alg) = if google {
+        ("gcp-own", &ECDSA_P256_SHA256_ASN1_SIGNING)
+    } else {
+        ("azure-vault", &ECDSA_P256_SHA256_FIXED_SIGNING)
+    };
+    if bearer != want || (!google && !query.contains_key("api-version")) {
+        return refuse(StatusCode::FORBIDDEN, "not allowed");
+    }
+    let Ok(key) = EcdsaKeyPair::from_pkcs8(alg, &w.signing_key) else {
+        return refuse(StatusCode::NOT_FOUND, "no such key");
+    };
+    let point = key.public_key().as_ref();
+    let answer = if method == Method::GET {
+        if google {
+            // The fixed start of a P-256 SubjectPublicKeyInfo.
+            let mut spki = b"\x30\x59\x30\x13\x06\x07\x2a\x86\x48\xce\x3d\x02\x01\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07\x03\x42\x00".to_vec();
+            spki.extend_from_slice(point);
+            let pem = format!(
+                "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+                STANDARD.encode(spki)
+            );
+            json!({ "pem": pem, "algorithm": "EC_SIGN_P256_SHA256" })
+        } else {
+            let (x, y) = point[1..].split_at(32);
+            json!({ "key": {
+                "kty": "EC-HSM",
+                "crv": "P-256",
+                "x": URL_SAFE_NO_PAD.encode(x),
+                "y": URL_SAFE_NO_PAD.encode(y),
+            }})
+        }
+    } else {
+        if w.sign_failures > 0 {
+            w.sign_failures -= 1;
+            return refuse(StatusCode::INTERNAL_SERVER_ERROR, "try again");
+        }
+        let req: Value = serde_json::from_slice(body).unwrap_or_default();
+        let digest = if google && uri.path().ends_with(":asymmetricSign") {
+            STANDARD.decode(req["digest"]["sha256"].as_str().unwrap_or_default())
+        } else if uri.path().ends_with("/sign") && req["alg"] == "ES256" {
+            URL_SAFE_NO_PAD.decode(req["value"].as_str().unwrap_or_default())
+        } else {
+            return refuse(StatusCode::BAD_REQUEST, "not a signing request");
+        };
+        let signature = digest
+            .ok()
+            .and_then(|d| Digest::import_less_safe(&d, &SHA256).ok())
+            .and_then(|d| key.sign_digest(&d).ok());
+        let Some(signature) = signature else {
+            return refuse(StatusCode::BAD_REQUEST, "not a SHA-256 digest");
+        };
+        if google {
+            json!({ "signature": STANDARD.encode(signature) })
+        } else {
+            json!({ "value": URL_SAFE_NO_PAD.encode(signature) })
+        }
+    };
     (StatusCode::OK, answer.to_string().into())
 }
 
