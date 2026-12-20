@@ -60,7 +60,7 @@ Nothing here starts without the owner's approval of the phase it belongs to.
 ## Amendment: lead with AI agents (2026-12-19)
 The owner decided to aim Limen's marketing and website at AI agents first, and to keep everything people use today.
 
-- **The lead:** "Let AI agents in. Keep the recording." Pillar 4 moves to the front. The other pillars are the reasons to believe it: an agent's access is short-lived, limited by policy, and provable afterwards.
+- **The lead:** "Your engineers and their AI agents. One door, on the record." (Changed on 2026-12-20 from "Let AI agents in. Keep the recording.", which read as a tool only for agents.) Agents are the reason to look now; everyday access for engineers is the reason to stay. Pillar 4 moves to the front. The other pillars are the reasons to believe it: an agent's access is short-lived, limited by policy, and provable afterwards.
 - **People stay full users.** No human feature is removed or hidden. The same policy, sessions and audit trail serve both, and that is part of the pitch.
 - **What the site may say today:** an agent uses the login of wherever it runs: its person's on a laptop, the job's in CI, the workload's on a server. Agents and bots are not the same thing: bots are for CI and similar automation, and the site and console keep that name for them.
 - **What it must also say:** this has not been run with a real agent runtime, the trail names the login and not the agent, and marking sessions by agent and approval per action (ADR-0032) are planned. `check-site.mjs` used to fail on any mention of AI agents. It now fails if the homepage stops saying what is unverified or planned for them.

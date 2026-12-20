@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<p align="center"><b>Let AI agents in. Keep the recording.</b><br>Short-lived, recorded access to your infrastructure, for AI agents and people. Self-hosted.</p>
+<p align="center"><b>Your engineers and their AI agents. One door, on the record.</b><br>Short-lived, recorded access to your infrastructure. Open source and self-hosted.</p>
 
 <p align="center">
   <a href="https://github.com/limen-dev/limen/actions/workflows/rust.yml"><img alt="CI" src="https://github.com/limen-dev/limen/actions/workflows/rust.yml/badge.svg?branch=main"></a>

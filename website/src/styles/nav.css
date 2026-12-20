@@ -1,0 +1,20 @@
+/* The top bar's parts, shared by the homepage, the 404 page and the docs. */
+.brand { display: inline-flex; align-items: center; gap: 0.6rem; text-decoration: none; color: var(--lm-text); font-weight: 650; font-size: 1.25rem; letter-spacing: -0.02em; }
+.brand svg { width: 1.9rem; height: 1.9rem; }
+.nav-links { display: flex; gap: 0.15rem; }
+.nav-links a { text-decoration: none; padding: 0.45rem 0.85rem; border-radius: 99px; font-size: 0.95rem; font-weight: 500; color: var(--lm-text-dim); transition: color 0.15s, background 0.15s; }
+.nav-links a:hover { color: var(--lm-text); background: color-mix(in srgb, var(--lm-text) 7%, transparent); }
+.nav-links a[aria-current='true'] { color: var(--lm-text); }
+.nav-actions { display: flex; align-items: center; justify-content: flex-end; gap: 0.15rem; }
+/* Quiet beside the hero's own button; solid once that one has scrolled away. */
+.nav-cta { margin-left: 0.6rem; padding: 0.5rem 1.05rem; border-radius: 99px; border: 1px solid var(--lm-text); color: var(--lm-text); font-size: 0.95rem; font-weight: 600; text-decoration: none; white-space: nowrap; transition: background 0.2s, color 0.2s; }
+.nav-cta:hover, .nav.scrolled .nav-cta { background: var(--lm-text); color: var(--lm-bg); }
+.menu-only { display: none; }
+.icon-btn {
+  display: inline-flex; align-items: center; justify-content: center; width: 2.25rem; height: 2.25rem; padding: 0;
+  background: transparent; border: 1px solid transparent; border-radius: 99px;
+  color: var(--lm-text-dim); cursor: pointer; text-decoration: none; transition: background 0.15s, color 0.15s;
+}
+.icon-btn:hover { color: var(--lm-text); background: color-mix(in srgb, var(--lm-text) 7%, transparent); }
+.icon-btn svg { width: 1.1rem; height: 1.1rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+:root[data-theme='dark'] .i-sun, :root[data-theme='light'] .i-moon { display: none; }

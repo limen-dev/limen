@@ -16,7 +16,7 @@ await page.goto(process.env.SITE_URL ?? 'http://localhost:4341', { waitUntil: 'n
 await page.addStyleTag({
   content: `.nav, .hero-copy .lede, .hero-copy .cta, .threshold-cap, .hero-note { display: none !important; }
     .hero { height: 630px; padding: 56px 0 0 !important; } .hero .wrap { width: 1072px; }
-    .hero h1 { font-size: 80px !important; } .rec { margin-top: 44px !important; }`,
+    .hero h1 { font-size: 60px !important; } .rec { margin-top: 44px !important; }`,
 });
 await page.evaluate(() => document.fonts.ready);
 await page.screenshot({ path: out });
