@@ -1141,7 +1141,7 @@ h2 .ml-auto { font-size: 13px; letter-spacing: 0; }
 .setup-blocks p { margin: 0; }
 .setup-code { position: relative; }
 .setup-code pre { padding-right: 56px; min-height: 60px; }
-.setup-code button { position: absolute; top: 16px; right: 8px; padding: 6px 10px; }
+.setup-code button { position: absolute; top: 8px; right: 8px; padding: 6px 10px; }
 .setup-code pre.yaml { padding-top: 52px; }
 .conn-test { margin-bottom: 20px; }
 .conn-test .row { justify-content: space-between; }
