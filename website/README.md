@@ -36,7 +36,7 @@ npm run preview              # serve dist/ (SITE_BASE=/limen/ npm run build to t
 
 ## Retaking the console screenshots
 
-The homepage shows 15 pages of the real console, in both themes. Retake them when the console changes enough to notice, and say what a picture shows in its caption (`consolePages`), not what you hope it shows.
+The homepage shows 8 pages of the real console, in both themes. Retake them when the console changes enough to notice, and say what a picture shows in its caption (`consolePages`), not what you hope it shows.
 
 1. **A dev stack with the features on.** `deploy/compose/setup.sh --stacks ssh,db,redis,mongo,search` (more is fine), then `limen admin apply examples/policy examples/policy-workflows` so `orders-prod` can be requested.
 2. **Give it something to show, as different people.** Sign each dev user in once with the CLI (`deploy/compose/scripts/dev-login.sh`, one `LIMEN_HOME` each) and use them:
@@ -52,7 +52,7 @@ The homepage shows 15 pages of the real console, in both themes. Retake them whe
    CONSOLE_CA=<repo>/deploy/compose/.state/internal-ca.pem PREP=1 node <repo>/website/scripts/console-shots.mjs
    ```
 
-   It signs in as the admin, trusts only the dev CA (no warning is bypassed and no trust store is touched), steps through the pages at 1440x880 and 1.4x, and writes JPEGs into `./console-shots`. `PREP=1` also stars three resources and disables `contractor@example.com`. Name the sessions you want for Replay and Commands with `REPLAY_SESSION` and `COMMANDS_SESSION`.
+   It signs in as the admin, trusts only the dev CA (no warning is bypassed and no trust store is touched), steps through the pages at 1440x880 and 1.4x, and writes JPEGs into `./console-shots`. `PREP=1` also stars three resources and disables `contractor@example.com`. Name the session you want for Replay with `REPLAY_SESSION`.
 4. **Look at every picture**, in both themes: no half-loaded player, nothing cut off, no password or token, no stale worker clutter. Copy them to `public/console/`, and run `npm run build`, which fails on a missing file or a missing twin. If you change the size, change `width` and `height` on the images in `index.astro` too.
 
 ## Checking it in other browsers and on phones

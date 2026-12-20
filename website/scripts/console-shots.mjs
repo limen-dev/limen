@@ -15,8 +15,7 @@
 //   OUT               where the pictures go, default ./console-shots
 //   PREP=1            first do the console steps some pictures need: star three resources, disable the user
 //                     `contractor@example.com` with a reason. It changes the stack.
-//   REPLAY_SESSION, COMMANDS_SESSION   session ids for the Replay and Commands pictures, when the newest
-//                     SSH session and the newest database session are not the ones you want.
+//   REPLAY_SESSION    session id for the Replay picture, when the newest SSH session is not the one you want.
 //   CHROMIUM_EXECUTABLE   a browser to use instead of Playwright's own.
 // Arguments: ids to retake (for example `overview replay`); none means all.
 //
@@ -58,7 +57,7 @@ await page.waitForLoadState('networkidle');
 const settle = async (ms = 700) => { await page.waitForLoadState('networkidle'); await page.waitForTimeout(ms); };
 const go = async (path) => { await page.goto(BASE + path, { waitUntil: 'networkidle' }); await settle(); };
 
-/** The newest session whose row has this link text ("Replay" for a recording, "Details" for the rest). */
+/** The newest session whose row has this link text ("Replay" for a recording). */
 async function newestSession(linkText) {
   await go('/console/sessions');
   return page.$$eval('main tr', (rows, text) => {
@@ -88,7 +87,6 @@ if (process.env.PREP === '1') {
 // id -> where to go, and what to do there. The ids are the homepage tabs (consolePages in src/pages/index.astro).
 const pages = {
   overview: { path: '/console/' },
-  resources: { path: '/console/resources' },
   connect: { path: '/console/resources/orders-staging?who=limen_read' },
   sessions: { path: '/console/sessions' },
   replay: {
@@ -100,7 +98,6 @@ const pages = {
       await page.waitForTimeout(300);
     },
   },
-  commands: { find: async () => process.env.COMMANDS_SESSION ? `/console/sessions/${process.env.COMMANDS_SESSION}` : newestSession('Details') },
   access: {
     path: '/console/access',
     prep: async () => {
@@ -111,8 +108,6 @@ const pages = {
     },
   },
   reviews: { find: () => firstLink('/console/reviews', '/console/reviews/') },
-  controls: { path: '/console/controls' },
-  users: { path: '/console/users' },
   audit: {
     path: '/console/audit',
     prep: async () => {
@@ -121,9 +116,6 @@ const pages = {
       await settle(1000);
     },
   },
-  dashboards: { path: '/console/dashboards' },
-  policy: { path: '/console/policy' },
-  simulator: { path: '/console/simulator?person=developer%40example.com' },
   palette: {
     path: '/console/',
     prep: async () => {

@@ -245,12 +245,12 @@ type Step =
   | { ev: Ev };
 
 const ME = 'admin@example.com';
-const AGENT = 'ana@example.com'; // a laptop agent works with its person's login
+const AGENT = 'you@example.com'; // a laptop agent works with its person's login
 const scenarios: Record<string, Step[]> = {
   agent: [
     { o: '# You sign in once. Then your coding agent works in your terminal.', cls: 'dim' },
     { c: 'limen login' },
-    { o: '✔ Signed in to limen.example.com as ana@example.com\n  Server   limen.example.com\n  User     ana@example.com\n  Roles    staging-diagnose\n  Expires  in 1h 0m', cls: 'ok' },
+    { o: '✔ Signed in to limen.example.com as you@example.com\n  Server   limen.example.com\n  User     you@example.com\n  Roles    staging-diagnose\n  Expires  in 1h 0m', cls: 'ok' },
     { ev: { ty: 'auth.login', who: AGENT, detail: 'oidc, roles=staging-diagnose' } },
     { c: 'limen ssh web-staging-1 -- systemctl status nginx' },
     { ev: { ty: 'session.start', who: AGENT, detail: 'web-staging-1 as ubuntu' } },
@@ -496,7 +496,7 @@ const scenarios: Record<string, Step[]> = {
 // CONSOLE TABS: one page of the console at a time.
 // On a phone the picture scrolls sideways; start past the sidebar, on the page itself.
 // Each panel has one picture. Its address is set for the current theme only when the panel is shown,
-// so a visitor downloads one screenshot, not all thirty.
+// so a visitor downloads one screenshot, not all sixteen.
 const showPic = (fig: HTMLElement | null | undefined, now = false) => {
   const img = fig?.querySelector<HTMLImageElement>('img.shot-pic');
   const want = img?.dataset[document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'];
@@ -557,27 +557,4 @@ const focusShot = (box: HTMLElement | null) => {
   showPic(box?.querySelector<HTMLElement>('figure[data-panel]:not([hidden])'));
   new MutationObserver(() => showPic(box?.querySelector<HTMLElement>('figure[data-panel]:not([hidden])'))).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   focusShot(box);
-}
-
-// PROTOCOL FILTER: show all tiles, only fully tested ones, or only those with an unverified cloud path.
-{
-  const bar = $('.pfilter');
-  const tiles = [...document.querySelectorAll<HTMLElement>('.proto[data-status]')];
-  const groups = [...document.querySelectorAll<HTMLElement>('.pgroup')];
-  const count = $('#pcount');
-  const apply = (f: string) => {
-    let shown = 0;
-    tiles.forEach((t) => {
-      const on = f === 'all' || t.dataset.status === f;
-      t.hidden = !on;
-      if (on) shown++;
-    });
-    groups.forEach((g) => (g.hidden = !g.querySelector('.proto:not([hidden])')));
-    if (count) count.textContent = f === 'all' ? '' : `${shown} of ${tiles.length}`;
-    bar?.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.f === f)));
-  };
-  bar?.addEventListener('click', (e) => {
-    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-f]');
-    if (b) apply(b.dataset.f!);
-  });
 }

@@ -11,6 +11,7 @@ const { chromium } = createRequire(`${process.cwd()}/`)('playwright-core');
 const out = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'og.png');
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1200, height: 630 }, reducedMotion: 'reduce' });
+await page.addInitScript(() => localStorage.setItem('starlight-theme', 'dark'));
 await page.goto(process.env.SITE_URL ?? 'http://localhost:4341', { waitUntil: 'networkidle' });
 await page.addStyleTag({
   content: `.nav, .hero-copy .lede, .hero-copy .cta, .threshold-cap, .hero-note { display: none !important; }

@@ -6,10 +6,10 @@ const base = import.meta.env.BASE_URL;
 const docs = (p: string) => docsUrl(base, p);
 
 const steps = [
-  { n: '01', t: 'Sign in', d: 'People use the identity provider you already run. Pipelines and servers use the token their platform gives them. An agent uses the login of wherever it runs. Each login is tied to a key that never leaves the machine.', c: 'limen login' },
-  { n: '02', t: 'Policy decides', d: 'A person has the roles of their IdP groups, a pipeline the roles you list for it. Roles reach resources by label. Anything no rule allows is denied, and you can ask why.', c: 'limen explain orders-prod' },
-  { n: '03', t: 'Connect', d: 'A certificate lasts an hour for a person and 15 minutes for a pipeline, unless you choose otherwise. A worker inside your network dials out to Limen, so your targets open no inbound port.', c: 'limen db connect orders-staging' },
-  { n: '04', t: 'Prove', d: 'Every session is recorded or audited into a signed, hash-chained trail. Auditors can search it, and check that nothing in it was changed.', c: 'limen audit search user:ana@example.com' },
+  { n: '1', t: 'Sign in', d: 'People use your identity provider. Pipelines and servers use the token their platform gives them. The login is tied to a key that never leaves the machine.', c: 'limen login' },
+  { n: '2', t: 'Policy decides', d: 'Roles reach resources by label. Anything no rule allows is denied, and you can ask why.', c: 'limen explain orders-prod' },
+  { n: '3', t: 'Connect', d: 'A worker inside your network dials out to Limen, so your targets open no inbound port.', c: 'limen db connect orders-staging' },
+  { n: '4', t: 'Prove', d: 'The session is recorded or audited into a signed trail that auditors can search and check.', c: 'limen audit verify' },
 ];
 
 import postgresql from '../assets/logos/postgresql.svg?raw';
@@ -34,17 +34,9 @@ const plug = line('<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0V8ZM12 17v4"/>'
 
 const svg = (d: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const ico = {
-  chain: svg('<rect x="2.5" y="8" width="7" height="8" rx="2"/><rect x="14.5" y="8" width="7" height="8" rx="2"/><path d="M9.5 12h5"/>'),
-  test: svg('<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4A2 2 0 0 0 19 18l-5-9V3"/><path d="m9.5 15 1.8 1.8 3.2-3.6"/>'),
-  clock: svg('<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M9.5 2.5h5"/>'),
   laptop: svg('<rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M2.5 19h19"/>'),
   ci: svg('<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 8.5v7M8.5 6H12a4 4 0 0 1 4 4"/>'),
   server: svg('<rect x="4" y="4" width="16" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="16" height="6.5" rx="1.5"/><path d="M8 7.2v.1M8 16.7v.1"/>'),
-  bot: svg('<rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 8V4M9 13v1M15 13v1"/><circle cx="12" cy="3.5" r="1"/>'),
-  rec: svg('<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3" fill="currentColor"/>'),
-  pack: svg('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 14.5l2 2 4-4"/>'),
-  stop: svg('<circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/>'),
-  open: svg('<path d="M8 8 3.5 12 8 16M16 8l4.5 4-4.5 4M13.5 5l-3 14"/>'),
 };
 
 type Proto = { logos: Logo[]; name: string; sub: string; warn?: string; href: string };
@@ -75,7 +67,7 @@ const groups: Group[] = [
     ],
   },
   {
-    id: 'apps', title: 'Apps, networks and automation', blurb: 'Everything else, and the pipelines that use it.',
+    id: 'apps', title: 'Apps and automation', blurb: 'Everything else, and the pipelines that use it.',
     items: [
       { logos: [globe], name: 'Internal web apps', sub: 'SSO in front of any web UI, every request audited', href: 'guides/web-apps/' },
       { logos: [plug], name: 'Raw TCP', sub: 'Anything else, through a local port', href: 'guides/tcp/' },
@@ -84,31 +76,15 @@ const groups: Group[] = [
   },
 ];
 const consolePages = [
-  { id: 'overview', t: 'Overview', alt: 'The console overview: counts, a card of what needs you, favourite resources and where you left off, beside a sidebar grouped into everyday pages, approvals, record and administration.', cap: 'What needs you comes first: reviews and requests waiting and, for admins, disabled accounts and resources no worker serves. Then your favourites, and where you left off.' },
-  { id: 'resources', t: 'Resources', alt: 'The console Resources page: every resource with its labels, the roles that grant access, whether a worker serves it, errors in the last 24 hours and when it was last used.', cap: 'Every resource, filtered by kind or label. Admins also see whether a worker serves it, its errors in the last 24 hours and what needs attention.' },
-  { id: 'connect', t: 'Connect', alt: 'A resource page in the console: the status of orders-staging, one connect command per database role, and a builder that composes the command.', cap: 'A resource page leads with how to get in: one command per login or role. The builder offers only what your own access allows.' },
   { id: 'sessions', t: 'Sessions', alt: 'The console Sessions page: live and past sessions, people and CI bots, with filters and a Replay link on SSH sessions.', cap: 'Live and past sessions, people and bots apart, filtered by user, resource, kind, outcome or time. SSH sessions have a recording to replay.' },
   { id: 'replay', t: 'Replay', alt: 'An SSH recording playing in the console, with links to the resource, the person and the audit trail of the session.', cap: 'Replay an SSH recording in the browser, and copy a link to the exact moment you want someone to see.' },
-  { id: 'commands', t: 'Commands', alt: 'A PostgreSQL session in the console: the three statements that ran, with literals replaced, and the one that returned an error.', cap: 'SQL, Redis, MongoDB, search and broker sessions list the statements or commands (up to 500 a session) with their outcome, errors and refusals included. Literals and values are left out by default.' },
   { id: 'access', t: 'Access', alt: 'An access request in the console: the reason, the time asked for, and Approve and Deny buttons with a comment box.', cap: 'Approvers decide here, signed in, with the reason and the duration in front of them, and what the requester did on that resource in the past 30 days.' },
-  { id: 'reviews', t: 'Reviews', alt: 'An access review in the console: each person or bot with the role they hold, what it reaches and whether it was used, with Keep and Remove buttons.', cap: 'Keep or remove each role a person or bot holds, with their use of it beside the buttons.' },
-  { id: 'controls', t: 'Controls', alt: 'The console Controls page: the result of Limen\'s own self-test, eight checks, each with what it found.', cap: 'Limen tests its own controls on a schedule and keeps a signed report of what each check found.' },
-  { id: 'users', t: 'Users', alt: 'The console Users page: who has signed in, their groups and roles, whether the identity provider still vouches for them, and one disabled user.', cap: 'Who has signed in, from where, and whether your identity provider still vouches for them. A disabled person is marked, with who disabled them.' },
   { id: 'audit', t: 'Audit trail', alt: 'The console Audit trail page searching for the word select: each matching SQL statement with who ran it, on what, and a link to open the session.', cap: 'Search every statement and command, and open the session it came from. Every search is recorded too.' },
-  { id: 'dashboards', t: 'Dashboards', alt: 'The console Dashboards page: sessions over time, sign-ins and denials, and the busiest resources and people.', cap: 'Sessions, sign-ins and denials over 24 hours, 7 days or 30 days, plus security and reliability views. Every number links to the events behind it.' },
-  { id: 'policy', t: 'Policy', alt: 'The console Policy page: the active version, its digest and who applied it, and every role with its owner.', cap: 'Every policy document with its owner. What Git defines stays read-only here.' },
-  { id: 'simulator', t: 'Simulator', alt: 'The console access simulator: pick a person, a bot or some groups and see what they can reach and as whom.', cap: 'Pick a person, a bot or some IdP groups and see what they can reach, with the same decision code as enforcement. It changes nothing.' },
+  { id: 'reviews', t: 'Reviews', alt: 'An access review in the console: each person or bot with the role they hold, what it reaches and whether it was used, with Keep and Remove buttons.', cap: 'Keep or remove each role a person or bot holds, with their use of it beside the buttons.' },
+  { id: 'connect', t: 'Connect', alt: 'A resource page in the console: the status of orders-staging, one connect command per database role, and a builder that composes the command.', cap: 'A resource page leads with how to get in: one command per login or role. The builder offers only what your own access allows.' },
+  { id: 'overview', t: 'Overview', alt: 'The console overview: counts, a card of what needs you, favourite resources and where you left off, beside a sidebar grouped into everyday pages, approvals, record and administration.', cap: 'What needs you comes first: reviews and requests waiting and, for admins, disabled accounts and resources no worker serves. Then your favourites, and where you left off.' },
   { id: 'palette', t: 'Jump to', alt: 'The console command palette open over the overview, listing resources that match the word orders.', cap: 'Press Ctrl+K (⌘K on a Mac) to jump to a page or a resource. It offers only what your menu and your roles already show.' },
 ];
-const consoleFeatures = [
-  { t: 'Watch it happen', d: 'Follow a live SSH session in the browser, and end it if you don\'t like what you see.' },
-  { t: 'Connect-first resources', d: 'Each resource page leads with the command to get in, one per login or role, and a builder that offers only what your access allows.' },
-  { t: 'What needs you', d: 'Reviews and requests waiting and, for admins, disabled accounts and resources no worker serves: on the first page you see.' },
-  { t: 'Replay a session', d: 'Watch an SSH recording once the control plane has checked its hash. SQL, Redis and other sessions list what ran.' },
-  { t: 'Reviews and evidence', d: 'Run access reviews and download a signed evidence pack for an auditor.' },
-  { t: 'Disable and end', d: 'Disable a person or a bot, or end a live session, always with a reason that goes into the audit trail.' },
-];
-
 // The hero's recorder: one agent's work across several sessions. Seconds, prompt, command, output, event.
 const recording = [
   { t: 1, p: '$', c: 'limen ssh web-staging-1 -- systemctl status nginx', o: 'Active: failed (Result: exit-code)', on: 'web-staging-1', e: 'SSH, recorded' },
@@ -116,6 +92,19 @@ const recording = [
   { t: 19, p: 'orders=>', c: "delete from orders where status = 'stuck';", o: 'ERROR: permission denied for table orders', on: 'orders-staging', e: 'SQL statement', no: true },
   { t: 27, p: '$', c: 'kubectl get pods -n payments', o: 'payments-api-6d8f7c9b4-x2k9p   1/1   Running', on: 'eks-staging', e: 'Kubernetes request' },
   { t: 35, p: '$', c: 'limen ssh web-prod-1 -- systemctl restart nginx', o: 'access denied to ubuntu@web-prod-1', on: 'web-prod-1', e: 'SSH', no: true },
+];
+
+const ways = [
+  { i: ico.laptop, t: 'On your laptop', d: 'Claude Code, or any agent that can run a command, works with your login. It reaches what you can reach, for an hour or less, on record under your name.', h: 'guides/ai-agents/', l: 'Agents on a laptop' },
+  { i: ico.ci, t: 'In a pipeline', d: 'An agent in GitHub Actions or GitLab CI signs in as its job. It reaches only what you list, and the trail keeps the repository, run and commit.', h: 'guides/bots/', l: 'Logins for pipelines' },
+  { i: ico.server, t: 'On a server', d: 'In Kubernetes, or on any platform that issues OIDC tokens, it signs in with that token. You store no secret, and each token works once.', h: 'guides/ai-agents/', l: 'Agents on a server' },
+];
+
+const reasons = [
+  { t: 'Access that ends when the need does', d: 'Ask with a reason and a duration. When the grant ends, so do the sessions it allowed.', h: 'guides/access-requests/' },
+  { t: 'Answers before the change ships', d: 'Policy is YAML in Git. See who gains access, and replay last month\'s sessions against it.', h: 'guides/policy-tooling/' },
+  { t: 'Evidence in one file', d: 'Export a signed pack. An auditor checks it offline, with just your CA certificate.', h: 'guides/access-reviews/' },
+  { t: 'A way to stop it', d: 'Lock a user or a bot, and their sessions end within about ten seconds.', h: 'guides/console/' },
 ];
 
 // The ⌘K palette. Plain data, no third-party search.
@@ -132,7 +121,7 @@ const recording = [
           <div class="hero-inner">
             <div class="hero-copy">
               <h1><span>Let AI agents in.</span> <span>Keep the recording.</span></h1>
-              <p class="lede">Your agent runs on a laptop, in CI or on a server. Wherever that is, it reaches your servers, databases and clusters through Limen: a login that expires, only what your policy allows, and a trail you can verify. SSH sessions are recorded, and every SQL statement is logged.</p>
+              <p class="lede">Give an agent a login that expires and reaches only what your policy allows. SSH sessions are recorded and every SQL statement is logged, whether the agent runs on a laptop, in CI or on a server.</p>
               <div class="cta">
                 <a class="btn primary" href={docs('quickstart/')}>Try it on your laptop
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
@@ -145,19 +134,21 @@ const recording = [
                   <radialGradient id="g-light" cx="50%" cy="78%" r="65%">
                     <stop offset="0" stop-color="var(--lm-accent)" stop-opacity=".55"/><stop offset=".55" stop-color="var(--lm-accent-2)" stop-opacity=".12"/><stop offset="1" stop-color="transparent"/>
                   </radialGradient>
-                  <clipPath id="c-arch"><path d="M128 438 V212 a82 82 0 0 1 164 0 V438 Z"/></clipPath>
+                  <filter id="f-glow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="10"/></filter>
+                <clipPath id="c-arch"><path d="M128 438 V212 a82 82 0 0 1 164 0 V438 Z"/></clipPath>
                 </defs>
-                <path class="doorway" d="M128 438 V212 a82 82 0 0 1 164 0 V438 Z"/>
+                <path class="glow" d="M96 438 V210 a114 114 0 0 1 228 0 V438 M40 438 H380" filter="url(#f-glow)"/>
+              <path class="doorway" d="M128 438 V212 a82 82 0 0 1 164 0 V438 Z"/>
                 <g clip-path="url(#c-arch)"><rect x="60" y="80" width="300" height="360" fill="url(#g-light)" class="light"/></g>
-                <path class="arch" d="M96 438 V210 a114 114 0 0 1 228 0 V438" fill="none" stroke="var(--ink)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
-                <line x1="40" y1="438" x2="380" y2="438" stroke="var(--ink)" stroke-width="11" stroke-linecap="round"/>
+                <path class="arch" d="M96 438 V210 a114 114 0 0 1 228 0 V438" fill="none" stroke="var(--door)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+                <line x1="40" y1="438" x2="380" y2="438" stroke="var(--door)" stroke-width="11" stroke-linecap="round"/>
                 <g class="ring" transform="translate(210 300)">
                   <circle r="62" fill="var(--lm-glass)" stroke="var(--lm-line-strong)" stroke-width="1.5"/>
                   <circle r="62" fill="none" stroke="var(--lm-accent)" stroke-width="5" stroke-linecap="round" stroke-dasharray="389.6" stroke-dashoffset="0" transform="rotate(-90)" id="ring-arc"/>
                   <text id="ttl" y="8" text-anchor="middle" class="ttl">60:00</text>
                   <text y="30" text-anchor="middle" class="ttl-sub" id="ttl-sub">expires in</text>
                 </g>
-                <circle cx="210" cy="438" r="6" fill="var(--lm-accent-strong)" class="beacon"/>
+                <circle cx="210" cy="438" r="6" fill="var(--door-dot)" class="beacon"/>
               </svg>
               <div class="threshold-cap"><span class="live-dot"></span><span id="ttl-note">Credentials that expire. By design.</span></div>
             </div>
@@ -166,8 +157,8 @@ const recording = [
           <div class="rec" id="rec" role="group" aria-label="Example: a recorded agent session">
             <div class="rec-bar">
               <span class="rec-dot" aria-hidden="true"></span>
-              <b>ana@example.com</b>
-              <span class="rec-meta">a coding agent, using Ana's login</span>
+              <b>you@example.com</b>
+              <span class="rec-meta">your coding agent, with your login</span>
               <span class="rec-time"><span id="rec-now">00:42</span> / 00:42</span>
             </div>
             <div class="rec-body">
@@ -200,129 +191,67 @@ const recording = [
       <!-- AGENTS -->
       <section class="section" id="agents">
         <div class="wrap">
-          <div class="eyebrow reveal">For AI agents</div>
           <h2 class="reveal">Wherever your agent runs, it uses the same door.</h2>
-          <p class="sub reveal">An agent isn't one kind of user. It can work for a person, inside a pipeline or on a server of its own. Limen gives it the login that fits the place, so you never paste a key into a prompt.</p>
-          <div class="people">
-            <article class="person reveal">
-              <div class="person-top"><span class="pico" set:html={ico.laptop} /><span class="who-tag">On your laptop</span></div>
-              <h3>It works with your login.</h3>
-              <ul class="plist">
-                <li>Claude Code, or any agent that can run a command, uses <code>limen</code> as you do.</li>
-                <li>It can reach what you can reach, and no more. Your login expires in an hour, or sooner.</li>
-                <li>What it does is on record under your name.</li>
-              </ul>
-              <a class="more" href={docs('guides/ai-agents/')}>Agents on a laptop →</a>
-            </article>
-            <article class="person reveal">
-              <div class="person-top"><span class="pico" set:html={ico.ci} /><span class="who-tag">In a pipeline</span></div>
-              <h3>It works with the job's login.</h3>
-              <ul class="plist">
-                <li>An agent in GitHub Actions or GitLab CI signs in with the token of the job it runs in.</li>
-                <li>The job reaches only the resources you list for it, for 15 minutes by default.</li>
-                <li>The trail keeps the repository, the run and the commit.</li>
-              </ul>
-              <a class="more" href={docs('guides/bots/')}>Logins for pipelines →</a>
-            </article>
-            <article class="person reveal">
-              <div class="person-top"><span class="pico" set:html={ico.server} /><span class="who-tag">On a server</span></div>
-              <h3>It works with its own login.</h3>
-              <ul class="plist">
-                <li>An agent in Kubernetes, or on any platform that issues OIDC tokens, signs in with that token.</li>
-                <li>You store no secret for it, and each token signs in once.</li>
-                <li>Lock it, and its open sessions end within about ten seconds.</li>
-              </ul>
-              <a class="more" href={docs('guides/ai-agents/')}>Agents on a server →</a>
-            </article>
-          </div>
+          <p class="sub reveal">It signs in with the login that fits the place, so you never paste a key into a prompt.</p>
+          <ul class="ways">
+            {ways.map((w) => (
+              <li class="reveal">
+                <span class="pico" set:html={w.i} />
+                <h3>{w.t}</h3>
+                <p>{w.d}</p>
+                <a class="more" href={docs(w.h)}>{w.l} →</a>
+              </li>
+            ))}
+          </ul>
 
-          <div class="mcp" id="mcp">
-            <div class="mcp-text">
-              <div class="mcp-col reveal">
-                <h3>Let it look before it connects</h3>
-                <p class="mcp-lead">The CLI has a read-only MCP server that uses your login. Through it, your assistant can tell you:</p>
-                <ul class="plist">
-                  <li>What you can reach, and how to connect to it.</li>
-                  <li>Why you can't reach something, and what would let you.</li>
-                </ul>
-              </div>
-              <div class="mcp-col reveal">
-                <h3>It cannot</h3>
-                <ul class="plist no">
-                  <li>Connect, request, approve, lock or change anything through it.</li>
-                  <li>Sign in for you. When your login expires it says <code>run limen login</code>.</li>
-                </ul>
-              </div>
+          <div class="mcp reveal" id="mcp">
+            <div>
+              <h3>Let it look before it connects</h3>
+              <p>A read-only MCP server in the CLI tells your assistant what you can reach, how to connect, and why something is refused. It can't connect, approve or change anything.</p>
+              <a class="more" href={docs('guides/ai-agents/')}>Set it up →</a>
             </div>
-            <div class="mcp-side reveal">
-              <div class="install">
-                <div class="install-bar"><span>terminal</span></div>
-<pre tabindex="0"><span class="p">$</span> limen login
+            <pre class="snip" tabindex="0"><span class="p">$</span> limen login
 <span class="p">$</span> limen config mcp
 <span class="c"># prints the line to add to your assistant</span></pre>
-              </div>
-              <ul class="chips tools" aria-label="The five read-only tools">
-                <li>limen_status</li><li>limen_ls</li><li>limen_show</li><li>limen_explain</li><li>limen_requests</li>
-              </ul>
-              <p class="mcp-note">The audit trail shows you here, not the assistant: its calls are your calls.</p>
-            </div>
           </div>
 
-          <div class="agent-next reveal">
-            <h3>Planned, not built</h3>
-            <p>Today the trail names the login, not the agent: when an agent uses your login, its work looks like yours. Next on the list: marking each session with the agent that ran it, giving that agent less access than the person it works for, and a person's approval for single risky actions.</p>
-            <a class="more" href={docs('architecture/adr/0032-ai-agents-as-principals/')}>The design →</a>
-          </div>
+          <p class="agent-next reveal"><b>Planned, not built.</b> Today the trail names the login, not the agent. Next: marking each session with the agent that ran it, giving it less access than the person it works for, and a person's approval for single risky actions. <a href={docs('architecture/adr/0032-ai-agents-as-principals/')}>Read the design</a></p>
         </div>
       </section>
 
       <!-- PROTOCOLS -->
       <section class="section" id="protocols">
         <div class="wrap">
-          <div class="eyebrow reveal">What it connects to</div>
-          <h2 class="reveal">Everything your agents touch, behind one door.</h2>
-          <p class="sub reveal">One policy and one audit trail cover all of it. Internal web apps are for people only. Every tile is tested against a local copy of the software. A tile marked <span class="chip warn">unverified</span> also has a cloud-specific path that is written but has not yet run against the real service.</p>
-          <div class="pfilter" role="group" aria-label="Filter integrations by what has been verified">
-            <button type="button" aria-pressed="true" data-f="all">All</button>
-            <button type="button" aria-pressed="false" data-f="verified">Nothing unverified</button>
-            <button type="button" aria-pressed="false" data-f="unverified">Has unverified paths</button>
-            <span class="pcount" id="pcount" aria-live="polite"></span>
-          </div>
-          <div class="pgroups">
-          {groups.map((g) => (
-            <div class={`pgroup n${g.items.length}`}>
-              <div class="pgroup-head"><h3>{g.title}</h3><p>{g.blurb}</p></div>
-              <div class="protos">
-                {g.items.map((p) => (
-                  <a class="proto reveal" href={docs(p.href)} data-status={p.warn ? 'unverified' : 'verified'}>
-                    <span class="proto-top">
-                      <span class="logos">
-                        {p.logos.map((l) => <span class={`logo${l.wide ? ' wide' : ''}`} style={`--brand:${l.color}`} role="img" aria-label={l.label} set:html={l.svg} />)}
-                      </span>
-                    </span>
-                    <span class="pname">{p.name}</span>
-                    <span class="psub">{p.sub}</span>
-                    {p.warn ? <span class="pwarn"><i aria-hidden="true"></i><span><b>Unverified:</b> {p.warn}</span></span> : <span class="pwarn ok"><i aria-hidden="true"></i><span>Tested locally</span></span>}
-                  </a>
-                ))}
+          <h2 class="reveal">One access layer for all of your infrastructure.</h2>
+          <p class="sub reveal">People, agents and pipelines go through one policy and leave one audit trail. Everything here is tested against a local copy of the software. Where a cloud service hasn't been tried yet, it says <em>unverified</em>.</p>
+          <div class="matrix">
+            {groups.map((g) => (
+              <div class="mrow reveal">
+                <h3>{g.title}</h3>
+                <ul>
+                  {g.items.map((p) => (
+                    <li><a href={docs(p.href)}>
+                      <span class="logos">{p.logos.map((l) => <span class={`logo${l.wide ? ' wide' : ''}`} style={`--brand:${l.color}`} role="img" aria-label={l.label} set:html={l.svg} />)}</span>
+                      <span class="pname">{p.name}{p.warn && <small>Unverified: {p.warn}</small>}</span>
+                    </a></li>
+                  ))}
+                </ul>
               </div>
-            </div>
-          ))}
+            ))}
           </div>
         </div>
       </section>
 
       <!-- LIVE SESSION -->
-      <section class="section" id="session">
+      <section class="section band" id="session">
         <div class="wrap">
-          <div class="eyebrow reveal">See it work</div>
           <h2 class="reveal">Try to rewrite what an agent did.</h2>
-          <p class="sub reveal">Every command writes an audit event, and each event's hash covers the one before it. Change anything in the past and the chain stops verifying. Press the tamper button and see.</p>
+          <p class="sub reveal">Each audit event's hash covers the one before it. Change anything in the past and the chain breaks. Go ahead, tamper with it.</p>
 
           <div class="theater" id="theater">
             <div class="term" role="group" aria-label="Terminal demo">
               <div class="term-bar">
-                <span class="lights"><i></i><i></i><i></i></span>
+                
                 <div class="tabs" role="tablist" aria-label="Demo scenario">
                   <button role="tab" aria-selected="true" data-scn="agent" type="button">Agent</button>
                   <button role="tab" aria-selected="false" data-scn="ssh" type="button">SSH</button>
@@ -362,13 +291,12 @@ const recording = [
       <!-- CONSOLE -->
       <section class="section" id="console">
         <div class="wrap">
-          <div class="eyebrow reveal">The console</div>
-          <h2 class="reveal">Watch over agents and people in one place.</h2>
-          <p class="sub reveal">The same policy, in a web console the proxy serves. See what your agents and people are doing, replay sessions, approve requests, and disable a person or a bot with a reason. Your roles decide what you see, and everything you change is audited as you.</p>
+          <h2 class="reveal">See who did what, and stop it if you need to.</h2>
+          <p class="sub reveal">Replay a session, approve a request, or cut off access, all from the web console. Everything you change there is audited too.</p>
 
           <div class="shotbox reveal">
             <div class="term-bar">
-              <span class="lights"><i></i><i></i><i></i></span>
+              
               <div class="tabs" role="tablist" aria-label="Console pages" hidden>
                 {consolePages.map((pg, i) => <button role="tab" id={`shot-tab-${pg.id}`} aria-controls={`shot-panel-${pg.id}`} aria-selected={i === 0 ? 'true' : 'false'} tabindex={i === 0 ? 0 : -1} data-pg={pg.id} type="button">{pg.t}</button>)}
               </div>
@@ -384,12 +312,6 @@ const recording = [
             ))}
             <p class="shot-note">The real console, with sample data.<span class="swipe"> Swipe the picture to look around.</span></p>
           </div>
-
-          <ul class="cfeat">
-            {consoleFeatures.map((f) => (
-              <li class="reveal"><b>{f.t}</b><span>{f.d}</span></li>
-            ))}
-          </ul>
           <div class="diagram-link reveal"><a href={docs('guides/console/')}>The console guide →</a></div>
         </div>
       </section>
@@ -397,8 +319,7 @@ const recording = [
       <!-- HOW -->
       <section class="section" id="how">
         <div class="wrap">
-          <div class="eyebrow reveal">Zero trust for infrastructure</div>
-          <h2 class="reveal">Being on the network gets you nothing.</h2>
+          <h2 class="reveal">Zero trust: being on the network gets you nothing.</h2>
           <p class="sub reveal">Person, agent or pipeline, every new session needs a live login and a policy that allows it. Limen doesn't check the health of the device it comes from.</p>
           <ol class="steps" id="steps">
             {steps.map((s) => (
@@ -407,7 +328,6 @@ const recording = [
                 <h3>{s.t}</h3>
                 <p>{s.d}</p>
                 <code>{s.c}</code>
-                {s.n === '04' && <div class="minichain" aria-hidden="true"><i></i><i></i><i></i><i></i><i class="head"></i></div>}
               </li>
             ))}
           </ol>
@@ -418,67 +338,21 @@ const recording = [
       </section>
 
       <!-- PILLARS -->
-      <section class="section" id="why">
+      <section class="section band" id="why">
         <div class="wrap">
-          <div class="eyebrow reveal">Why Limen</div>
           <h2 class="reveal">When someone asks what the agent did, you can show them.</h2>
-          <p class="sub reveal">Limen leaves evidence that a person who doesn't trust it can check.</p>
-          <div class="bento">
-            <article class="card w4 reveal">
-              <div class="pillar">Provable</div>
-              <h3><span class="ico" set:html={ico.chain} /> A trail you can check yourself</h3>
-              <p>Audit events are signed and chained. Delete or alter one, and verification fails.</p>
-              <pre class="snip one"><span class="p">$</span> limen audit verify
-<span class="ok out">OK: every batch is present, unmodified, signed, and chained</span></pre>
+          <div class="why">
+            <article class="proof reveal">
+              <h3>A trail you can check yourself</h3>
+              <p>Audit events are signed and chained. Delete or alter one, and verification fails. Nobody has to take your word for it, or ours.</p>
               <div class="minichain" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i class="head"></i></div>
+              <pre class="snip" tabindex="0"><span class="p">$</span> limen audit verify
+<span class="ok">OK: every batch is present, unmodified, signed, and chained</span></pre>
               <a class="more" href={docs('runbooks/audit-verify/')}>Verifying the chain →</a>
             </article>
-            <article class="card reveal">
-              <div class="pillar">Explainable</div>
-              <h3><span class="ico" set:html={ico.test} /> Know why, before anyone asks</h3>
-              <p>Policy is YAML in Git, tested in CI. See who gains access before a change ships, and replay last month's sessions against it.</p>
-              <pre class="snip one"><span class="p">$</span> limen policy test policy/
-<span class="p">$</span> limen explain orders-prod</pre>
-              <a class="more" href={docs('guides/policy-tooling/')}>Policy tooling →</a>
-            </article>
-            <article class="card half reveal">
-              <div class="pillar">Short-lived</div>
-              <h3><span class="ico" set:html={ico.clock} /> Access that ends when the need does</h3>
-              <p>Ask with a reason. When the grant ends, so do the sessions it allowed.</p>
-              <pre class="snip one"><span class="p">$</span> limen request orders-prod --for 30m</pre>
-              <div class="grant" aria-hidden="true"><div class="grant-track"><i></i></div><div class="grant-row"><span>30m grant</span><span class="grant-end">0:00 · sessions close</span></div></div>
-              <a class="more" href={docs('guides/access-requests/')}>Requests and break-glass →</a>
-            </article>
-            <article class="card half reveal">
-              <div class="pillar">Machines are principals too</div>
-              <h3><span class="ico" set:html={ico.bot} /> Pipelines get identities, not secrets</h3>
-              <p>A CI job signs in with its own token and gets a short-lived bot login. Nothing long-lived sits in the repository.</p>
-              <pre class="snip one"><span class="p">$</span> limen login --bot github_actions</pre>
-              <ol class="flow" aria-hidden="true"><li>CI token</li><li>bot login</li><li>audit event <small>+ run id</small></li></ol>
-              <a class="more" href={docs('guides/bots/')}>Bots →</a>
-            </article>
-            <article class="card mini reveal">
-              <h3><span class="ico" set:html={ico.rec} /> Replays you can trust</h3>
-              <p>Each recording's hash is in the audit trail, and checked before playback.</p>
-              <a class="more" href={docs('guides/console/')}>Replaying a session →</a>
-            </article>
-            <article class="card mini reveal">
-              <h3><span class="ico" set:html={ico.pack} /> Evidence in one file</h3>
-              <p>Export a signed pack. An auditor checks it offline, with just your CA certificate.</p>
-              <a class="more" href={docs('guides/access-reviews/')}>Reviews and evidence →</a>
-            </article>
-            <article class="card mini reveal">
-              <h3><span class="ico" set:html={ico.stop} /> Cut access off, and say why</h3>
-              <p>Lock a user and their sessions end within about ten seconds. Deactivate someone in your identity provider and Limen ends their logins at its next check. The reason is audited.</p>
-              <a class="more" href={docs('guides/console/')}>The console →</a>
-            </article>
-            <article class="card full reveal plain">
-              <h3><span class="ico" set:html={ico.open} /> The whole thing, in the open</h3>
-              <p>Approvals, auditing, discovery and reviews are all in the Apache-2.0 build, with no paid tier.</p>
-              <ul class="chips">
-                <li>Apache-2.0</li><li>Rust, static binaries</li><li>PostgreSQL only</li><li>Outbound-only workers</li><li>Docker Compose to try it</li><li>Terraform modules <em>(unverified on AWS)</em></li><li>Prometheus and OpenTelemetry</li><li>OCSF export for SIEMs <em>(unverified with a real SIEM)</em></li>
-              </ul>
-            </article>
+            <ul class="reasons">
+              {reasons.map((r) => <li class="reveal"><a href={docs(r.h)}><h3>{r.t}</h3><p>{r.d}</p></a></li>)}
+            </ul>
           </div>
         </div>
       </section>
@@ -487,8 +361,8 @@ const recording = [
       <section class="section" id="people">
         <div class="wrap duo">
           <div>
-            <h2 class="reveal">One access layer for people, agents and pipelines.</h2>
-            <p class="sub reveal">One policy and one audit trail cover people and agents, so there is no second system for them to learn or for you to run.</p>
+            <h2 class="reveal">Your engineers keep the tools they know.</h2>
+            <p class="sub reveal">Limen sits behind the commands they already type, so there is little to learn and no key to lose.</p>
           </div>
           <ul class="plist reveal">
             <li>They sign in once, through the identity provider you already run.</li>
@@ -502,11 +376,10 @@ const recording = [
       <!-- HONESTY -->
       <section class="section honest" id="honest">
         <div class="wrap">
-          <div class="honest-card reveal">
+          <div class="honest-card duo reveal">
             <div class="honest-text">
-              <div class="honest-mark" aria-hidden="true">!</div>
               <h2>We tell you what isn't proven.</h2>
-              <p>Limen is tested thoroughly against local stand-ins. <b>It has not yet been verified against real AWS, Okta or Datadog, or with a real AI agent runtime.</b> Those checks are on the roadmap, one issue per service, and every page that describes a capability says whether it has met the real thing.</p>
+              <p>Limen is tested thoroughly against local stand-ins. <b>It has not yet been verified against real AWS, Okta or Datadog, or with a real AI agent runtime.</b> Those checks are on the roadmap, one issue per service.</p>
               <div class="cta left">
                 <a class="btn" href={docs('status/')}>The status page</a>
                 <a class="btn ghost" href={`${GH}/milestone/21`}>Verification roadmap</a>
@@ -526,8 +399,8 @@ const recording = [
       <!-- START -->
       <section class="section start" id="start">
         <div class="wrap narrow">
-          <div class="eyebrow reveal">Try it</div>
           <h2 class="reveal">From clone to a recorded session, on your laptop.</h2>
+          <p class="sub reveal">Apache-2.0, with no paid tier. Static Rust binaries and PostgreSQL, on your own machines.</p>
           <div class="install">
             <div class="install-bar"><span>terminal</span><button class="copy" id="copy" type="button">Copy</button></div>
 <pre id="install-code" tabindex="0"><span class="p">$</span> git clone https://github.com/limen-dev/limen &amp;&amp; cd limen
