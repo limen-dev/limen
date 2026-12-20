@@ -68,6 +68,32 @@ fn instance(id: &str, ip: &str, managed: bool) -> fake_aws::Instance {
 }
 
 #[tokio::test]
+async fn all_means_the_regions_the_account_has_enabled() {
+    let (url, world) = fake_aws::start("111122223333").await;
+    world.lock().expect("lock").regions = vec![
+        "eu-west-1".into(),
+        "us-east-2".into(),
+        // Would end up in a host name.
+        "evil.example/#".into(),
+    ];
+    let aws = Aws::new(Some(url)).expect("client");
+    let mut doc = doc();
+    assert_eq!(
+        super::regions(&aws, &creds(), &doc).await.expect("listed"),
+        ["eu-west-1"]
+    );
+    doc.spec.regions = vec!["all".into()];
+    assert_eq!(
+        super::regions(&aws, &creds(), &doc).await.expect("all"),
+        ["eu-west-1", "us-east-2"]
+    );
+    world.lock().expect("lock").regions.clear();
+    super::regions(&aws, &creds(), &doc)
+        .await
+        .expect_err("no regions is a failure, not an empty account");
+}
+
+#[tokio::test]
 async fn every_source_is_read_through_signed_describe_calls() {
     let (url, world) = fake_aws::start("111122223333").await;
     {

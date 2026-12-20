@@ -1,7 +1,7 @@
 //! Access requests, policy tooling, and discovery documents (ADR-0025,
 //! ADR-0027, ADR-0028).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::tooling::{ChangeKind, Subject, Via};
@@ -977,12 +977,117 @@ fn discovery_documents_refuse_what_a_tag_could_abuse() {
         (
             "    - type: rds\n      labels: { source: aws }",
             "    - type: rds\n      ssh: {}",
-            "ec2 matchers only",
+            "matchers only",
         ),
     ] {
         let yaml = DISCOVERY.replace(from, to);
         let err = Policy::parse_yaml([("d.yaml", yaml.as_str())]).expect_err(expect);
         assert!(err.to_string().contains(expect), "{expect}: {err}");
+    }
+}
+
+const GKE: &str = r"
+kind: discovery
+version: v1
+metadata: { name: gke }
+spec:
+  provider: gcp
+  accounts: [{ project: acme-prod, service_account: reader@acme-prod.iam.gserviceaccount.com }]
+  regions: [europe-west1]
+  match: [{ type: gke }]
+";
+
+const AKS: &str = r"
+kind: discovery
+version: v1
+metadata: { name: aks }
+spec:
+  provider: azure
+  accounts: [{ subscription: 0a1b2c3d-0000-1111-2222-333344445555 }]
+  regions: [westeurope]
+  match: [{ type: aks }]
+";
+
+#[test]
+fn cloud_discovery_documents_take_only_their_own_providers_fields() {
+    with(GKE);
+    with(AKS);
+    for (doc, from, to, expect) in [
+        (
+            GKE,
+            "type: gke",
+            "type: eks",
+            "not a source of provider gcp",
+        ),
+        (
+            AKS,
+            "type: aks",
+            "type: gke",
+            "not a source of provider azure",
+        ),
+        (
+            DISCOVERY,
+            "type: rds",
+            "type: aks",
+            "not a source of provider aws",
+        ),
+        (GKE, "[europe-west1]", "[eu-west-1]", "invalid region"),
+        (AKS, "[westeurope]", "['west/../x']", "invalid region"),
+        (
+            GKE,
+            "project: acme-prod",
+            "project: 'acme/../x'",
+            "not a project id",
+        ),
+        (GKE, "reader@", "a/b@", "service_account"),
+        (AKS, "0a1b2c3d-", "0A1B2C3D-", "lower case"),
+        (GKE, "project: acme-prod,", "", "takes project"),
+        (AKS, "accounts:", "accounts: [] #", "accounts must list"),
+    ] {
+        let yaml = doc.replace(from, to);
+        let err = Policy::parse_yaml([("d.yaml", yaml.as_str())]).expect_err(expect);
+        assert!(err.to_string().contains(expect), "{expect}: {err}");
+    }
+}
+
+#[test]
+fn a_gke_or_aks_cluster_is_named_in_full_whatever_the_worker_says() {
+    use crate::discovery::{Found, Source, propose};
+    for (yaml, source, account, region, id) in [
+        (
+            GKE,
+            Source::Gke,
+            "acme-prod",
+            "europe-west1",
+            "europe-west1-b/main",
+        ),
+        (
+            AKS,
+            Source::Aks,
+            "0a1b2c3d-0000-1111-2222-333344445555",
+            "westeurope",
+            "blue/main",
+        ),
+    ] {
+        let policy = with(yaml);
+        let doc = policy.discovery().next().expect("doc");
+        let mut found = Found {
+            source,
+            account: account.into(),
+            region: region.into(),
+            provider_id: id.into(),
+            target: "someone-elses-cluster".into(),
+            tags: BTreeMap::new(),
+            facts: BTreeMap::new(),
+        };
+        let p = propose(doc, 0, &found).expect("proposal");
+        let full = format!("{account}/{id}");
+        assert_eq!(p.target, full);
+        assert_eq!(p.spec["kubernetes"]["cluster_name"], full.as_str());
+        assert_eq!(p.blockers, Vec::<String>::new());
+        assert!(found.key().starts_with(doc.spec.provider.as_str()));
+        found.account = "another".into();
+        assert!(propose(doc, 0, &found).is_err(), "not in the document");
     }
 }
 

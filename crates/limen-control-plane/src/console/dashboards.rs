@@ -779,7 +779,7 @@ const RANKINGS: [Spec; 25] = [
         title: "Discovered resources",
         sub: "By state, now",
         class: "bar-bot",
-        drill: Drill::Page("/console/discovered"),
+        drill: Drill::Page("/console/clouds"),
         windowed: false,
         sql: "SELECT CASE WHEN change_pending THEN 'accepted, change pending' ELSE state END, count(*)
               FROM discovered_resources GROUP BY 1 ORDER BY 2 DESC, 1",

@@ -571,6 +571,62 @@ async fn only_admins_and_auditors_get_verifier_access_and_each_grant_is_audited(
     );
 }
 
+/// On Cloud Storage and Blob Storage the caller gets the token of a read-only
+/// identity, never the control plane's own.
+#[tokio::test]
+async fn cloud_verifiers_get_a_read_only_identitys_token() {
+    use limen_testkit::fake_clouds::{self, World};
+    for (store, verifier, want) in [
+        (
+            "--audit-gcs-bucket=trail",
+            "--audit-verifier-service-account=reader@acme-prod.iam.gserviceaccount.com",
+            ("gcs", "", "gcp-reader"),
+        ),
+        (
+            "--audit-azure-container=acmeaudit/trail",
+            "--audit-verifier-azure-client-id=verifier",
+            ("azure", "acmeaudit", "azure-reader"),
+        ),
+    ] {
+        let (url, _world) = fake_clouds::start(World {
+            service_account: "reader@acme-prod.iam.gserviceaccount.com".into(),
+            ..World::default()
+        })
+        .await;
+        let endpoint = format!("--audit-s3-endpoint={url}");
+        let Some(bare) = rig(&[store.to_owned(), endpoint.clone()]).await else {
+            return;
+        };
+        let err = bare
+            .verifier_access(&bare.auditor)
+            .await
+            .expect_err("no verifier identity");
+        assert_eq!(err.code(), Code::FailedPrecondition);
+
+        let Some(r) = rig(&[store.to_owned(), endpoint, verifier.to_owned()]).await else {
+            return;
+        };
+        assert_eq!(
+            r.verifier_access(&r.dev).await.expect_err("dev").code(),
+            Code::PermissionDenied
+        );
+        let g = r.verifier_access(&r.auditor).await.expect("auditor");
+        assert_eq!(
+            (
+                g.store.as_str(),
+                g.account.as_str(),
+                g.bearer_token.as_str()
+            ),
+            want
+        );
+        assert_eq!(g.bucket, "trail");
+        assert!(g.expires_unix > 0 && g.access_key_id.is_empty());
+        let logged = serde_json::to_string(&r.h.audit_events().await).expect("json");
+        assert!(logged.contains("audit.verify_access"), "{logged}");
+        assert!(!logged.contains(want.2), "the token is not audited");
+    }
+}
+
 #[tokio::test]
 async fn verifier_access_needs_a_bucket_and_a_way_to_read_it() {
     // No bucket at all.

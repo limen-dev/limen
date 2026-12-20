@@ -1,0 +1,23 @@
+# Written by `limen admin connect`. What it finds waits for an admin,
+# and nobody can reach it until then.
+kind: discovery
+version: v1
+metadata: { name: "azure-0a1b2c3d-0000-1111-2222-333344445555" }
+spec:
+  provider: azure
+  accounts:
+    - subscription: "0a1b2c3d-0000-1111-2222-333344445555"
+  regions: [all]
+  worker_selector:
+    "pool": "clouds"
+  match:
+    - type: azure_vm
+      labels_from_tags: ["env"]
+    - type: aks
+      labels_from_tags: ["env"]
+    - type: azure_database
+      labels_from_tags: ["env"]
+    - type: azure_redis
+      labels_from_tags: ["env"]
+    - type: event_hubs
+      labels_from_tags: ["env"]

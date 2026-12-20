@@ -10,7 +10,8 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use limen_core::names::NAME_LABEL;
-use limen_policy::Document;
+use limen_policy::origin::Origin;
+use limen_policy::{Document, discovery};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
@@ -268,7 +269,7 @@ async fn attention_items(
     Ok(items)
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(super) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
@@ -686,6 +687,7 @@ fn matching_workers(
 
 #[derive(Deserialize)]
 pub struct ResourcesQuery {
+    cloud: Option<String>,
     kind: Option<String>,
     q: Option<String>,
     sort: Option<String>,
@@ -763,6 +765,7 @@ async fn resource_rows(state: &AppState, auth: &Auth) -> Result<Vec<ResourceRow>
             .is_admin
             .then(|| matching_workers(&components, &tunnels, &r.spec.worker_selector));
         rows.push(ResourceRow {
+            origin: Origin::of(&r),
             roles: if auth.is_admin {
                 access_roles(&loaded.policy, &name)
             } else {
@@ -803,6 +806,35 @@ async fn resource_rows(state: &AppState, auth: &Auth) -> Result<Vec<ResourceRow>
     Ok(rows)
 }
 
+/// The viewer's saved views of the resources page.
+async fn saved_views(state: &AppState, auth: &Auth) -> Result<Vec<views::SavedView>, Response> {
+    let favourites = store::list_favourites(&state.db, &auth.username)
+        .await
+        .map_err(|e| db_error("reading your saved views", &e))?;
+    Ok(favourites
+        .into_iter()
+        .filter(|p| p.kind == "view" && p.target.starts_with("/console/resources"))
+        .map(|p| {
+            let (page, icon) = favourites::view_page(&p.target);
+            views::SavedView {
+                label: p.label,
+                href: p.target,
+                page,
+                icon,
+            }
+        })
+        .collect())
+}
+
+/// Where discovery found a resource: its region and account.
+fn place_of(resource: &limen_policy::model::ResourceDoc) -> String {
+    [discovery::LABEL_REGION, discovery::LABEL_ACCOUNT]
+        .iter()
+        .filter_map(|k| resource.metadata.labels.get(k))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 pub async fn resources(
     State(state): State<AppState>,
     auth: Auth,
@@ -819,6 +851,7 @@ pub async fn resources(
             .map(str::to_lowercase)
             .filter(|s| !s.is_empty());
     let kind_filter = q.kind.clone().filter(|k| !k.is_empty());
+    let cloud_filter = q.cloud.clone().filter(|c| !c.is_empty());
     let label_filter = label_filters(raw.as_deref());
     let query_text = q.q.clone().unwrap_or_default();
     let sort = ResourceSort::parse(q.sort.as_deref(), auth.is_admin);
@@ -831,13 +864,17 @@ pub async fn resources(
     let mut kinds: Vec<String> = rows.iter().map(|r| r.kind.clone()).collect();
     kinds.sort();
     kinds.dedup();
+    let origins: Vec<_> = rows.iter().map(|r| r.origin).collect();
     rows.retain(|r| {
         kind_filter.as_deref().is_none_or(|k| k == r.kind)
+            && resource_ui::in_cloud(r.origin, cloud_filter.as_deref())
             && label_filter.iter().all(|l| r.labels.contains(l))
             && (!attention || r.needs_attention())
             && (!favourites_only || r.favourite)
             && needle.as_deref().is_none_or(|n| {
                 r.name.to_lowercase().contains(n)
+                    || r.origin
+                        .is_some_and(|o| o.to_string().to_lowercase().contains(n))
                     || r.labels.iter().any(|l| l.to_lowercase().contains(n))
             })
     });
@@ -845,38 +882,36 @@ pub async fn resources(
     // Favourites come first whatever the sort is; the sort still orders each group (the sort above
     // is stable under this one).
     rows.sort_by_key(|r| !r.favourite);
+    let selected = resource_ui::Filters {
+        kind: kind_filter.as_deref(),
+        cloud: cloud_filter.as_deref(),
+        q: &query_text,
+        labels: &label_filter,
+        sort,
+        attention,
+        favourites: favourites_only,
+    };
     let filters = |kind: Option<&str>, labels: &[String], attention: bool| {
         resource_ui::Filters {
             kind,
-            q: &query_text,
             labels,
-            sort,
             attention,
-            favourites: favourites_only,
+            ..selected
         }
         .href()
     };
     let here = filters(kind_filter.as_deref(), &label_filter, attention);
-    let saved: Vec<views::SavedView> = match store::list_favourites(&state.db, &auth.username).await
-    {
-        Ok(p) => p
-            .into_iter()
-            .filter(|p| p.kind == "view" && p.target.starts_with("/console/resources"))
-            .map(|p| {
-                let (page, icon) = favourites::view_page(&p.target);
-                views::SavedView {
-                    label: p.label,
-                    href: p.target,
-                    page,
-                    icon,
-                }
-            })
-            .collect(),
-        Err(e) => return db_error("reading your saved views", &e),
+    let saved = match saved_views(&state, &auth).await {
+        Ok(v) => v,
+        Err(r) => return r,
     };
     html(
         ResourcesPage {
             chrome: chrome(&state, &auth, "resources"),
+            clouds: resource_ui::cloud_tabs(&origins, cloud_filter.as_deref(), |cloud| {
+                resource_ui::Filters { cloud, ..selected }.href()
+            }),
+            cloud_value: cloud_filter.clone().unwrap_or_default(),
             kinds: kinds
                 .into_iter()
                 .map(|k| {
@@ -922,12 +957,8 @@ pub async fn resources(
             attention_count,
             favourites_on: favourites_only,
             favourites_href: resource_ui::Filters {
-                kind: kind_filter.as_deref(),
-                q: &query_text,
-                labels: &label_filter,
-                sort,
-                attention,
                 favourites: !favourites_only,
+                ..selected
             }
             .href(),
             favourite_count,
@@ -1239,6 +1270,8 @@ pub async fn resource_detail(
         .map_or_else(String::new, |t| t.href.clone());
     html(
         ResourcePage {
+            origin: Origin::of(r),
+            place: place_of(r),
             can_request: may_ask && mine.is_none(),
             who_can,
             chrome: chrome(&state, &auth, "resources"),
@@ -1780,7 +1813,7 @@ pub async fn favourite_toggle(
 
 /// A bulk form: the CSRF token, the reason, and every `id`. A field repeated (`id=..&id=..`) is not
 /// a struct, so the pairs are read by hand.
-fn read_bulk(body: &[u8]) -> (String, String, Vec<String>) {
+pub(super) fn read_bulk(body: &[u8]) -> (String, String, Vec<String>) {
     let (mut csrf, mut reason, mut ids) = (String::new(), String::new(), Vec::new());
     for (k, v) in url::form_urlencoded::parse(body) {
         match k.as_ref() {
@@ -3734,6 +3767,7 @@ mod label_filter_tests {
     fn href_round_trips() {
         let labels = ["note=a,b".to_owned(), "env=prod".to_owned()];
         let href = resource_ui::Filters {
+            cloud: None,
             kind: Some("ssh"),
             q: "web",
             labels: &labels,

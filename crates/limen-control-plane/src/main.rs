@@ -29,7 +29,7 @@ async fn main() -> anyhow::Result<()> {
     });
 
     let listener = tokio::net::TcpListener::bind(args.config.listen).await?;
-    let state = limen_control_plane::build_state(args.config).await?;
+    let state = Box::pin(limen_control_plane::build_state(args.config)).await?;
     limen_control_plane::run(state, listener, rx).await?;
     tracing::info!("control plane stopped");
     Ok(())

@@ -76,6 +76,8 @@ pub struct SessionConfig {
     /// What the worker may dial, for a resource from a profile (ADR-0042).
     /// Brokers the cluster names are checked too.
     pub guard: Option<limen_policy::model::Delegated>,
+    /// Tokens of the users' identities on Google Cloud and Azure.
+    pub logins: Arc<limen_cloud::Logins>,
 }
 
 impl SessionConfig {
@@ -97,6 +99,7 @@ impl SessionConfig {
             slot,
             dedupe_window: DEDUPE_WINDOW,
             guard: None,
+            logins: Arc::default(),
         }
     }
 }
@@ -138,10 +141,19 @@ pub fn prepare(
         .credential(&config.resource, &config.kafka_user)
         .cloned();
     let mech = upstream::mechanism(&config.target);
-    let needs_password = matches!(
-        mech,
-        KafkaSasl::Plain | KafkaSasl::ScramSha256 | KafkaSasl::ScramSha512
-    );
+    let identity = upstream::uses_identity(&config.target);
+    if identity && !config.target.identities.contains_key(&config.kafka_user) {
+        bail!(
+            "no cloud identity is mapped to {:?} on {:?}",
+            config.kafka_user,
+            config.resource
+        );
+    }
+    let needs_password = !identity
+        && matches!(
+            mech,
+            KafkaSasl::Plain | KafkaSasl::ScramSha256 | KafkaSasl::ScramSha512
+        );
     let credential = match credential {
         Some(c) if !needs_password || c.password.is_some() => c,
         None if !needs_password => Credential::default(),
@@ -398,6 +410,7 @@ async fn broker_address(prepared: &Prepared) -> anyhow::Result<(String, Vec<Brok
     };
     let mut brokers = upstream::cluster_brokers(
         &prepared.settings,
+        &c.logins,
         &c.resource,
         &c.kafka_user,
         &c.target,
@@ -441,6 +454,7 @@ where
         OPEN,
         upstream::connect(
             &prepared.settings,
+            &c.logins,
             &c.target,
             &prepared.credential,
             &address,
@@ -1632,6 +1646,7 @@ async fn transform_response<'a>(
                     // The client hasn't asked for Metadata on this connection yet.
                     let fresh = upstream::cluster_brokers(
                         &cx.settings,
+                        &cx.config.logins,
                         &cx.config.resource,
                         &cx.config.kafka_user,
                         &cx.config.target,

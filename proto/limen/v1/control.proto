@@ -662,6 +662,12 @@ message VerifierAccessResponse {
   // When they stop working. 0 means they do not expire (a static key from an
   // S3-compatible store without STS; development only).
   int64 expires_unix = 9;
+  // Which service the bucket is in: "gcs", "azure", or empty for S3.
+  string store = 10;
+  // Azure: the storage account (`bucket` is the container).
+  string account = 11;
+  // Cloud Storage and Azure: a read-only OAuth token. Never log or print it.
+  string bearer_token = 12;
 }
 
 // Cloud discovery (ADR-0027). Workers describe a cloud account with a
@@ -679,11 +685,22 @@ message ReportDiscoveryRequest {
   // that was not seen count towards going stale; a scan that failed halfway
   // proves nothing about what is missing.
   repeated ScanScope complete = 3;
+  // What went wrong, for an admin to read. Empty when all of it worked.
+  repeated ScanError errors = 4;
+}
+
+message ScanError {
+  // Empty when the failure is not about one of them.
+  string account = 1;
+  string region = 2;
+  string source = 3;
+  string message = 4;
 }
 
 message ScanScope {
   uint32 matcher = 1;
   string account = 2;
+  // Or "all", for a document that asks for all and a scan that covered them.
   string region = 3;
 }
 
@@ -732,6 +749,9 @@ message DiscoveredInfo {
   string accepted_name = 18;
   string accepted_by = 19;
   string reported_by = 20;
+  // Stands for the name, kind, labels and target above. Send it back with an
+  // accept, so that it covers what was shown and nothing that came after.
+  string shown = 21;
 }
 
 message ListDiscoveredRequest {
@@ -741,6 +761,16 @@ message ListDiscoveredRequest {
 
 message ListDiscoveredResponse {
   repeated DiscoveredInfo items = 1;
+  // The last scan of each document by each worker.
+  repeated ScanStatus scans = 2;
+}
+
+message ScanStatus {
+  string document = 1;
+  string worker = 2;
+  int64 scanned_at_unix = 3;
+  uint32 found = 4;
+  repeated ScanError errors = 5;
 }
 
 message ReviewDiscoveredRequest {
@@ -748,6 +778,9 @@ message ReviewDiscoveredRequest {
   // Accept the resource (or its pending change), or reject it.
   bool accept = 2;
   string note = 3;
+  // DiscoveredInfo.shown. If set and the resource has changed since, an
+  // accept is refused.
+  string shown = 4;
 }
 
 // Access reviews, deny overrides, and evidence (ADR-0029).

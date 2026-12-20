@@ -75,9 +75,22 @@ Locking a user or killing a session ends open streams and long-running responses
    ```
 4. **Audit.** The worker needs the control plane reachable to audit; if the trail is unavailable it answers `503` instead of the cluster's response (fail closed, ADR-0009). A request that fails on the way to or from the API server (it may already have been applied) is audited with status `502` and an `error` field. The cluster rejecting the worker's own token is a `503`, not a login prompt.
 
+## In a managed cluster
+
+Nothing in this path is specific to a cloud: the worker runs in the cluster under a Kubernetes service account and impersonates, so it needs no cloud identity for access. The cluster's name and discovery differ:
+
+| | |
+|---|---|
+| AWS | [EKS](cloud-aws.md#kubernetes) |
+| Google Cloud | [GKE](cloud-google.md#kubernetes) |
+| Azure | [AKS](cloud-azure.md#kubernetes) |
+
+- **RBAC must be the cluster's own.** Limen's groups are bound with `RoleBinding` and `ClusterRoleBinding`. Permissions given through a cloud's IAM apply to cloud identities, not to the impersonated `limen:*` groups.
+- **A worker outside the cluster** needs `--kube-api-server`, `--kube-ca-file` and `--kube-token-file`, and a network path to the API server.
+
 ## Limits
 
-- **Verification.** Tested on **kind** (kubectl 1.35, Kubernetes 1.37, WebSocket and SPDY) and on the compose stack's **k3s** 1.35 (read, create, exec, port-forward and RBAC denials, single and scaled). **Unverified on Amazon EKS**: private endpoints need the worker inside the VPC, and the worker's token and CA may differ there.
+- **Verification.** Tested on **kind** (kubectl 1.35, Kubernetes 1.37, WebSocket and SPDY) and on the compose stack's **k3s** 1.35 (read, create, exec, port-forward and RBAC denials, single and scaled). **Unverified on EKS, GKE and AKS.**
 - Policy picks groups, not verbs or namespaces; use RBAC for those.
 - Constrained impersonation (Kubernetes 1.36+) isn't used yet.
 - Each request is a session with a one-time grant, and a worker remembers 100,000 grants for a minute: about 1,700 requests a second per worker before it refuses new ones (fail closed). That suits `kubectl` but not a controller issuing thousands of requests a second; give those a service account in the cluster.

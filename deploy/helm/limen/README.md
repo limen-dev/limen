@@ -63,8 +63,11 @@ Values without a default fail the install with a message naming them: the OIDC i
 | controlPlaneDefaults.terminationGracePeriodSeconds | int | `45` | Must exceed drainTimeout by enough to finish the drain and the handoff. |
 | controlPlaneDefaults.oidc.issuer | string | `""` | OIDC issuer URL. REQUIRED. |
 | controlPlaneDefaults.oidc.clientId | string | `""` | OIDC client id. REQUIRED. |
-| controlPlaneDefaults.auditS3Bucket | string | `""` | Audit S3 bucket name. REQUIRED. |
-| controlPlaneDefaults.kms | object | `{"internalCaKey":"","sshHostCaKey":"","sshUserCaKey":"","userCaKey":""}` | ARNs of the four KMS signing keys of the KMS CA backend (ADR-0020). |
+| controlPlaneDefaults.auditS3Bucket | string | `""` | S3 bucket for the audit trail and recordings. Exactly one of this, auditGcsBucket and auditAzureContainer is REQUIRED. |
+| controlPlaneDefaults.auditGcsBucket | string | `""` | Cloud Storage bucket for the audit trail and recordings, instead of S3. |
+| controlPlaneDefaults.auditAzureContainer | string | `""` | Azure Blob Storage container for the audit trail and recordings, instead of S3: `<storage account>/<container>`. |
+| controlPlaneDefaults.caBackend | string | `"kms"` | Where the CA keys are: `kms` (AWS KMS), `gcp-kms` (Google Cloud KMS) or `azure-key-vault`. |
+| controlPlaneDefaults.kms | object | `{"internalCaKey":"","sshHostCaKey":"","sshUserCaKey":"","userCaKey":""}` | The four CA signing keys. AWS KMS: key ARNs. Google Cloud KMS: key version resource names. Azure Key Vault: key version URLs. |
 | controlPlaneDefaults.databaseSecret | string | `""` | Secret with the database URL. Empty uses existingSecrets.database. |
 | controlPlaneDefaults.spool.size | string | `"10Gi"` | Size of the volume that holds the audit spool (`durable` mode). |
 | controlPlaneDefaults.spool.storageClassName | string | `""` | Storage class of that volume. Empty uses the cluster default. |
@@ -75,8 +78,9 @@ Values without a default fail the install with a message naming them: the OIDC i
 | controlPlaneDefaults.securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}` | Container security context. |
 | controlPlaneDefaults.nodeSelector | object | `{}` | Node selector. |
 | controlPlaneDefaults.podAnnotations | object | `{}` | Pod annotations, e.g. prometheus.io/scrape, /port (the admin port) and /path: /metrics. |
+| controlPlaneDefaults.podLabels | object | `{}` | Extra pod labels. On AKS, azure.workload.identity/use: "true" is needed for Key Vault and Blob Storage. |
 | controlPlaneDefaults.tolerations | list | `[]` | Tolerations. |
-| controlPlaneDefaults.serviceAccount | object | `{"annotations":{},"create":true}` | Service account. Annotate it with the IRSA role for KMS and S3. |
+| controlPlaneDefaults.serviceAccount | object | `{"annotations":{},"create":true}` | Service account. Annotate it with the IRSA role (EKS), iam.gke.io/gcp-service-account (GKE) or azure.workload.identity/client-id (AKS). |
 | proxies | object | `{}` | Proxy groups, by key. One Deployment and LoadBalancer Service per entry. REQUIRED unless you run no proxy. |
 | proxyDefaults.replicas | int | `3` | Replicas per group. |
 | proxyDefaults.drainTimeoutSecs | int | `20` | How long a proxy drains on SIGTERM (LIMEN_DRAIN_TIMEOUT_SECS). |
@@ -116,6 +120,7 @@ Values without a default fail the install with a message naming them: the OIDC i
 | workerDefaults.securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}` | Container security context. |
 | workerDefaults.nodeSelector | object | `{}` | Node selector. |
 | workerDefaults.podAnnotations | object | `{}` | Pod annotations, e.g. prometheus.io/scrape, /port (the admin port) and /path: /metrics. |
+| workerDefaults.podLabels | object | `{}` | Extra pod labels, e.g. azure.workload.identity/use: "true" on AKS. |
 | workerDefaults.tolerations | list | `[]` | Tolerations. |
 
 ----------------------------------------------

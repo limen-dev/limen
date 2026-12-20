@@ -82,7 +82,7 @@ spec:
 
 **Where the worker follows.** A member names the primary and the worker goes there with the login, so it only follows a host in the same domain as `endpoint` (an address stays in its /16) unless the resource lists `hosts` (exact names, `*.suffix` patterns, IP literals). A primary outside that is refused with a message naming `mongodb.hosts`. An `endpoint` of two labels, such as `kafka.corp`, shares no domain below the top level, so the worker follows only to names under it (`b-2.kafka.corp`) unless `hosts` says more. The same goes for an `endpoint` directly under a cloud domain every customer shares, such as `myns.servicebus.windows.net` or `ec2-…compute-1.amazonaws.com`: another tenant's hosts sit there too, so list `hosts`. The field is part of the resource, not of a delegated writer's reach (ADR-0042).
 
-**DocumentDB.** `flavor: documentdb`, the AWS global bundle as `tls_ca_file`, and `auth: scram` (5.0), `scram_sha1` (4.0) or `aws` (the worker's IAM identity, `$external`, instance clusters on 5.0, not the primary user). X.509 isn't supported by DocumentDB. Use the cluster endpoint. DocumentDB implements a subset of commands, so some `mongosh` helpers fail server-side. *Unverified against a real cluster.*
+**DocumentDB.** Set `flavor: documentdb`; see [AWS](cloud-aws.md#other-services).
 
 **IAM (`auth: aws`).** The worker signs an STS `GetCallerIdentity` request with its IAM identity (default AWS credential chain). Map the MongoDB user to that IAM role ARN (`$external` user in Atlas, an IAM user in DocumentDB). *Unverified against the real services.*
 

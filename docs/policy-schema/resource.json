@@ -9,6 +9,10 @@
           "description": "Amazon MQ or `MSK`.",
           "type": "boolean"
         },
+        "cloud": {
+          "$ref": "#/$defs/Provider",
+          "description": "Where the server runs, which decides whose identities are used\n(ADR-0057). Left out of the snapshot when default, like `identities`."
+        },
         "endpoint": {
           "description": "`host:port` of one broker or bootstrap address.",
           "type": "string"
@@ -19,6 +23,13 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "identities": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CloudIdentity"
+          },
+          "description": "Google Cloud and Azure: the identity the worker logs in with for each\nKafka user a role names. One that isn't here is refused.",
+          "type": "object"
         },
         "region": {
           "type": [
@@ -45,6 +56,34 @@
       "required": [
         "endpoint"
       ],
+      "type": "object"
+    },
+    "CloudIdentity": {
+      "additionalProperties": false,
+      "description": "`service_account` on Google Cloud; `client_id` and `object_id` of a\nuser-assigned managed identity on Azure.",
+      "properties": {
+        "client_id": {
+          "description": "What the worker asks a token for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "object_id": {
+          "description": "What the server knows the identity by (its principal id).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service_account": {
+          "description": "The worker's own identity must be allowed to impersonate it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "DbAccess": {
@@ -103,6 +142,17 @@
     "DbTarget": {
       "additionalProperties": false,
       "properties": {
+        "admin_identity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloudIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The identity role bootstrap logs in with, instead of\n`admin_password_file`. Azure needs it: only an Entra administrator can\ncreate the users."
+        },
         "admin_password_file": {
           "type": [
             "string",
@@ -130,6 +180,10 @@
           },
           "type": "array"
         },
+        "cloud": {
+          "$ref": "#/$defs/Provider",
+          "description": "Where the database runs, which decides what `iam_auth` means\n(ADR-0057). This and the two below are left out of the snapshot when\ndefault, so older components still read it during an upgrade."
+        },
         "cluster_identifier": {
           "description": "Redshift (provisioned): the cluster to ask for temporary credentials\n(`GetClusterCredentials`).",
           "type": [
@@ -151,6 +205,13 @@
         "iam_auth": {
           "default": true,
           "type": "boolean"
+        },
+        "identities": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CloudIdentity"
+          },
+          "description": "Google Cloud and Azure with `iam_auth`: the identity the worker logs in\nwith for each `limen_*` role. A role that isn't here is refused.",
+          "type": "object"
         },
         "insecure_dev": {
           "default": false,
@@ -396,6 +457,14 @@
       ],
       "type": "object"
     },
+    "Provider": {
+      "enum": [
+        "aws",
+        "gcp",
+        "azure"
+      ],
+      "type": "string"
+    },
     "RedisAudit": {
       "additionalProperties": false,
       "description": "What a `redis.command` event may contain (ADR-0034). Values are never\nlogged unless `log_values` is set, and credential commands never are.",
@@ -426,12 +495,23 @@
             "null"
           ]
         },
+        "cloud": {
+          "$ref": "#/$defs/Provider",
+          "description": "Where the server runs, which decides whose identities are used\n(ADR-0057). Left out of the snapshot when default, like `identities`."
+        },
         "endpoint": {
           "type": "string"
         },
         "iam_auth": {
           "default": true,
           "type": "boolean"
+        },
+        "identities": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CloudIdentity"
+          },
+          "description": "Google Cloud and Azure: the identity the worker logs in with for each\nRedis user a role names. One that isn't here is refused.",
+          "type": "object"
         },
         "region": {
           "type": [

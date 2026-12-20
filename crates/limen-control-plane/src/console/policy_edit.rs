@@ -43,7 +43,7 @@ pub enum Done {
 
 impl Done {
     /// The `done=` code the policy page turns into a notice.
-    fn code(&self) -> String {
+    pub(super) fn code(&self) -> String {
         match self {
             Done::Applied(v) => format!("applied-{v}"),
             Done::Unchanged => "unchanged".into(),
@@ -119,6 +119,15 @@ async fn write(state: &AppState, auth: &Auth, changes: Vec<Change>) -> Result<Do
     } else {
         Done::Unchanged
     })
+}
+
+/// Add one document the console will own, for a page that wrote it.
+pub(super) async fn create(state: &AppState, auth: &Auth, yaml: &str) -> Result<Done, String> {
+    let change = Change::Create {
+        owner: console_owner(),
+        input: one_document(yaml)?,
+    };
+    write(state, auth, vec![change]).await
 }
 
 fn store_message(e: &StoreError) -> String {

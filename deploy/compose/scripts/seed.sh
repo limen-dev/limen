@@ -52,3 +52,8 @@ seed_messaging() {
   "$here/config/targets/messaging/provision.sh" "kafka-1-messaging-${LIMEN_ENV}" >/dev/null || fail "Kafka provisioning failed"
   mark_done kafka "kafka-1-messaging-${LIMEN_ENV}" "kafka-2-messaging-${LIMEN_ENV}" "kafka-3-messaging-${LIMEN_ENV}"
 }
+
+# Fills the stand-in AWS account once; fake-clouds reads its world from config/fake-clouds.
+seed_clouds() {
+  "${compose[@]}" exec -T cloud-aws python - <"$here/config/fake-clouds/seed-aws.py" 2>&1 | grep -v 'already filled' || true
+}

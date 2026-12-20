@@ -59,9 +59,15 @@ fn spec(env: &Env, dir: &std::path::Path, bootstrap: &str) -> DbTarget {
 }
 
 async fn plan(env: &Env, dir: &std::path::Path, roles: &str) -> Plan {
-    Plan::from_spec("orders-my", Engine::Mysql, &spec(env, dir, roles), false)
-        .await
-        .expect("plan")
+    Plan::from_spec(
+        "orders-my",
+        Engine::Mysql,
+        &spec(env, dir, roles),
+        false,
+        &limen_cloud::Logins::default(),
+    )
+    .await
+    .expect("plan")
 }
 
 async fn admin(env: &Env, dir: &std::path::Path) -> Client {

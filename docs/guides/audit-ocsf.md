@@ -11,6 +11,7 @@ The export writes gzipped NDJSON (one OCSF event per line) to an S3 bucket of it
 | Flag (environment) | Meaning |
 |---|---|
 | `--audit-ocsf-s3-bucket` (`LIMEN_AUDIT_OCSF_S3_BUCKET`) | The OCSF bucket. Turns the export on. **Must not be the audit bucket.** |
+| `--audit-ocsf-gcs-bucket` (`LIMEN_AUDIT_OCSF_GCS_BUCKET`), `--audit-ocsf-azure-container` (`LIMEN_AUDIT_OCSF_AZURE_CONTAINER`) | A Cloud Storage bucket, or an Azure container as `<storage account>/<container>`, instead of S3. The prefix, endpoint and flush settings below apply to them too; the KMS key does not (set the bucket's default key). Unverified against the real services. |
 | `--audit-ocsf-s3-kms-key` (`LIMEN_AUDIT_OCSF_S3_KMS_KEY`) | SSE-KMS key for the objects. **Must not be the audit KMS key.** With the Terraform module this flag is **required and must be the `ocsf_kms_key_arn` output, the full ARN**: the bucket policy denies any write that names no key or another one (an alias or a bare key id does not match). |
 | `--audit-ocsf-s3-prefix` (`LIMEN_AUDIT_OCSF_S3_PREFIX`) | Key prefix: empty, or ending in `/`. |
 | `--audit-ocsf-s3-endpoint` (`LIMEN_AUDIT_OCSF_S3_ENDPOINT`) | Endpoint if it differs from `--audit-s3-endpoint` (another account or region, S3-compatible store). Path-style addressing follows `--audit-s3-path-style`. |

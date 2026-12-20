@@ -12,6 +12,7 @@ name = "limen"
 path = "src/main.rs"
 
 [dependencies]
+limen-cloud.workspace = true
 limen-core.workspace = true
 limen-policy.workspace = true
 limen-proto.workspace = true

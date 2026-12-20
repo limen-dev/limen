@@ -85,7 +85,9 @@ spec:
 |---|---|
 | `endpoint` | `host:port` the **worker** can reach. |
 | `default_database` | Used when the user names none. |
-| `iam_auth` | `true` (default) for IAM on RDS, Aurora, Redshift; `false` for secret mode. |
+| `iam_auth` | `true` (default) to log in with a cloud identity; `false` for secret mode. |
+| `cloud` | `aws` (default), `gcp` or `azure`: whose identities `iam_auth` uses. |
+| `identities`, `admin_identity` | Google Cloud and Azure: see [Google Cloud](cloud-google.md#databases) and [Azure](cloud-azure.md#databases). |
 | `region` | AWS region (IAM only). |
 | `password_dir` | Secret mode: a worker directory with one file per role, named for the role. |
 | `tls_ca_file` | PEM bundle that signs the database's certificate. **Required**: certificate and name are verified. |
@@ -105,18 +107,15 @@ allow:
 
 Role names must be `limen_` plus lowercase letters, digits or underscores. The prefix is reserved: Limen never creates or changes any other role.
 
-## Aurora
+## Managed databases
 
-Same code. The cluster **writer** and **reader** endpoints are separate `postgres` or `mysql` resources, each with its own `endpoint`. With IAM, set `region` and use the cluster endpoint.
+**Unverified against the real services**: the relay is tested against real PostgreSQL and MySQL servers, and each cloud's sign-in against a local stand-in. How the worker signs in, and who creates the users, differ:
 
-## Redshift
-
-`redshift` resources use the PostgreSQL relay, with these differences:
-
-- **Login.** Password mode works as for PostgreSQL, with SCRAM or the legacy MD5 exchange. With IAM, the worker calls `GetClusterCredentials` (set `cluster_identifier`) or Serverless `GetCredentials` (set `workgroup`) and logs in as the user the API returns (`IAM:<role>`, `IAMR:<role>`). Policy and audit still show `<role>`.
-- **Compatibility.** Only the startup, simple query, extended query, `COPY` and cancel messages are relayed. Features Redshift lacks (`LISTEN`/`NOTIFY`, large objects, many catalog functions) fail on the cluster, not in Limen.
-- **Bootstrap** works in password mode. Redshift has no `rds_iam`, so IAM mode creates the user and relies on the credential API.
-- **Unverified.** There is no Redshift emulator. The credential APIs and MD5 against a real cluster are untested; the shared PostgreSQL suite runs against vanilla PostgreSQL with the Redshift profile.
+| | |
+|---|---|
+| AWS | [RDS, Aurora, Redshift](cloud-aws.md#databases) |
+| Google Cloud | [Cloud SQL, AlloyDB](cloud-google.md#databases) |
+| Azure | [Azure Database for PostgreSQL and MySQL](cloud-azure.md#databases) |
 
 ## Limits
 

@@ -106,6 +106,9 @@ const PROFILE_ONLY: &[(&str, &[&str])] = &[
         &[
             "region",
             "iam_auth",
+            "cloud",
+            "identities",
+            "admin_identity",
             "admin_secret_arn",
             "cluster_identifier",
             "workgroup",
@@ -121,7 +124,15 @@ const PROFILE_ONLY: &[(&str, &[&str])] = &[
     ),
     (
         "redis",
-        &["region", "iam_auth", "cache_name", "tls", "audit"],
+        &[
+            "region",
+            "iam_auth",
+            "cloud",
+            "identities",
+            "cache_name",
+            "tls",
+            "audit",
+        ],
     ),
     ("kubernetes", &["cluster_name"]),
     (
@@ -143,7 +154,18 @@ const PROFILE_ONLY: &[(&str, &[&str])] = &[
         "opensearch",
         &["region", "aws", "serverless", "tls", "audit"],
     ),
-    ("rabbitmq", &["region", "aws", "tls", "sasl", "hosts"]),
+    (
+        "rabbitmq",
+        &[
+            "region",
+            "aws",
+            "cloud",
+            "identities",
+            "tls",
+            "sasl",
+            "hosts",
+        ],
+    ),
     (
         "web",
         &[

@@ -102,6 +102,7 @@ const pages = {
   overview: { path: '/console/', as: member },
   connect: { path: '/console/resources/orders-staging?who=limen_read' },
   sessions: { path: '/console/sessions' },
+  clouds: { path: '/console/clouds' },
   replay: {
     find: async () => process.env.REPLAY_SESSION ? `/console/sessions/${process.env.REPLAY_SESSION}` : newestSession('Replay'),
     prep: async () => {

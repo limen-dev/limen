@@ -53,6 +53,13 @@ pub fn plain(user: &str, password: &str) -> Vec<u8> {
     out
 }
 
+/// `OAUTHBEARER` (RFC 7628): the client's one message, with no authorization
+/// id. The broker answers it with nothing, or with JSON that says why not.
+#[must_use]
+pub fn oauth_bearer(token: &str) -> Vec<u8> {
+    format!("n,,\u{1}auth=Bearer {token}\u{1}\u{1}").into_bytes()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScramHash {
     Sha256,
@@ -391,6 +398,11 @@ mod tests {
             Err(AuthError::Server("unknown-user".into()))
         );
         assert_eq!(c.verify(b"nonsense"), Err(AuthError::Malformed));
+    }
+
+    #[test]
+    fn oauth_bearer_is_the_rfc_7628_message() {
+        assert_eq!(oauth_bearer("t0k"), b"n,,\x01auth=Bearer t0k\x01\x01");
     }
 
     #[test]

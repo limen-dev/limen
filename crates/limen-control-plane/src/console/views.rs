@@ -5,6 +5,7 @@
 use askama::Template;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use limen_policy::origin::Origin;
 use time::OffsetDateTime;
 
 use super::store::{SessionRow, UserRow};
@@ -23,6 +24,8 @@ pub struct Chrome {
     pub sees_access: bool,
     pub sees_reviews: bool,
     pub sees_changes: bool,
+    /// Discovered resources waiting for an admin.
+    pub clouds_waiting: i64,
     pub csrf: String,
     /// This page can be saved as a view (and the viewer may open the page).
     pub saveable: bool,
@@ -49,6 +52,7 @@ impl Chrome {
             sees_access: auth.sees_access,
             sees_reviews: auth.sees_reviews,
             sees_changes: auth.sees_changes,
+            clouds_waiting: auth.clouds_waiting,
             csrf: auth.csrf.clone(),
             // The script shows the control only where the address is exactly one of these pages.
             saveable: matches!(active, "resources" | "sessions" | "audit" | "dashboards"),
@@ -1593,6 +1597,16 @@ pub struct KindTab {
     pub current: bool,
 }
 
+/// One choice of the provider filter.
+pub struct CloudTab {
+    pub href: String,
+    pub name: &'static str,
+    /// The provider, when the tab is one: its logo is the `c-*` icon.
+    pub logo: Option<&'static str>,
+    pub count: usize,
+    pub current: bool,
+}
+
 /// A `key=value` label that links to the resources page filtered by it.
 pub struct LabelLink {
     pub text: String,
@@ -1617,6 +1631,8 @@ impl Stamp {
 
 pub struct ResourceRow {
     pub name: String,
+    /// The cloud and service it is in, where that is known.
+    pub origin: Option<Origin>,
     pub path: String,
     pub kind: String,
     pub icon: &'static str,
@@ -1660,6 +1676,8 @@ pub struct SortOption {
 #[template(path = "resources.html")]
 pub struct ResourcesPage {
     pub chrome: Chrome,
+    pub clouds: Vec<CloudTab>,
+    pub cloud_value: String,
     pub kinds: Vec<KindTab>,
     pub all_selected: bool,
     pub all_href: String,
@@ -1709,6 +1727,9 @@ pub struct DetailTab {
 #[template(path = "resource.html")]
 pub struct ResourcePage {
     pub chrome: Chrome,
+    pub origin: Option<Origin>,
+    /// Discovered resources: the account and region they were found in.
+    pub place: String,
     /// The viewer can ask for this resource (ADR-0025).
     pub can_request: bool,
     /// Who can reach it, for admins and auditors (ADR-0028).

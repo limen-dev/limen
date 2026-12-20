@@ -27,7 +27,7 @@ Create the OIDC client for the CLI (a native or public app with PKCE) and, if yo
 
 ## 2. The infrastructure and the control plane
 
-Follow [Deploying Limen on AWS](deploy.md): Terraform creates the database, the KMS signing keys, the audit store and the join tokens; the chart or the ECS example installs Limen itself.
+Follow [Deploying Limen](deploy.md): Terraform creates the database, the KMS signing keys, the audit store and the join tokens; the chart or the ECS example installs Limen itself.
 
 Things people miss:
 - **Install the control plane first.** It creates the internal CA, which proxies and workers must have before they enroll. The Kubernetes steps in the guide cover publishing it.

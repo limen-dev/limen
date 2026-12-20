@@ -1,4 +1,4 @@
-//! Verifying the S3 audit trail (ADR-0009): every writer's manifests must be
+//! Verifying the audit trail in its bucket (ADR-0009): every writer's manifests must be
 //! signed by a control plane, numbered without gaps, chained by hash, and
 //! point at batch objects whose content matches. Any deleted, reordered, or
 //! modified batch shows up as a problem.
@@ -27,6 +27,7 @@ use rustls_pki_types::CertificateDer;
 use sha2::{Digest, Sha256};
 
 use crate::manifest::{Manifest, SignedManifest};
+use crate::store::Store;
 
 #[derive(Debug, Default)]
 pub struct VerifyReport {
@@ -189,49 +190,36 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
-async fn get(client: &aws_sdk_s3::Client, bucket: &str, key: &str) -> anyhow::Result<Vec<u8>> {
-    let out = client
-        .get_object()
-        .bucket(bucket)
-        .key(key)
-        .send()
-        .await
-        .map_err(|e| anyhow::anyhow!("{}", aws_sdk_s3::error::DisplayErrorContext(&e)))?;
-    Ok(out.body.collect().await?.into_bytes().to_vec())
+/// The manifest keys under `<prefix>manifests/`, by writer.
+async fn manifests_by_writer(
+    store: &Store,
+    manifests: &str,
+) -> anyhow::Result<BTreeMap<String, Vec<String>>> {
+    let mut by_writer: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for key in store.list(manifests).await.map_err(anyhow::Error::msg)? {
+        if let Some(writer) = key
+            .strip_prefix(manifests)
+            .and_then(|r| r.split('/').next())
+        {
+            by_writer.entry(writer.to_owned()).or_default().push(key);
+        }
+    }
+    Ok(by_writer)
+}
+
+async fn get(store: &Store, key: &str) -> anyhow::Result<Vec<u8>> {
+    Ok(store.get(key, usize::MAX).await?)
 }
 
 /// Check every manifest chain under `prefix`.
 #[allow(clippy::too_many_lines)] // one pass over each chain, check by check
-pub async fn verify_bucket(
-    client: &aws_sdk_s3::Client,
-    bucket: &str,
+pub async fn verify_store(
+    store: &Store,
     prefix: &str,
     internal_ca: &CertificateDer<'_>,
 ) -> anyhow::Result<VerifyReport> {
-    let mut by_writer: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let manifests = format!("{prefix}manifests/");
-    let mut pages = client
-        .list_objects_v2()
-        .bucket(bucket)
-        .prefix(&manifests)
-        .into_paginator()
-        .send();
-    while let Some(page) = pages.next().await {
-        let page =
-            page.map_err(|e| anyhow::anyhow!("{}", aws_sdk_s3::error::DisplayErrorContext(&e)))?;
-        for obj in page.contents() {
-            if let Some(key) = obj.key()
-                && let Some(writer) = key
-                    .strip_prefix(&manifests)
-                    .and_then(|r| r.split('/').next())
-            {
-                by_writer
-                    .entry(writer.to_owned())
-                    .or_default()
-                    .push(key.to_owned());
-            }
-        }
-    }
+    let by_writer = manifests_by_writer(store, &manifests).await?;
 
     let b64 = base64::engine::general_purpose::STANDARD;
     let mut report = VerifyReport {
@@ -242,7 +230,7 @@ pub async fn verify_bucket(
     if by_writer.is_empty() {
         report
             .problems
-            .push(format!("no manifests under s3://{bucket}/{manifests}"));
+            .push(format!("no manifests under {}/{manifests}", store.root()));
     }
     let mut tally = Tally::default();
     for (writer, mut keys) in by_writer {
@@ -250,7 +238,7 @@ pub async fn verify_bucket(
         let mut prev_sha = String::new();
         let mut prev_at: Option<time::OffsetDateTime> = None;
         for (expected_seq, key) in (0u64..).zip(keys) {
-            let file = get(client, bucket, &key).await?;
+            let file = get(store, &key).await?;
             let problem = |what: String| format!("{writer} #{expected_seq} ({key}): {what}");
             let signed: SignedManifest = match serde_json::from_slice(&file) {
                 Ok(s) => s,
@@ -326,7 +314,7 @@ pub async fn verify_bucket(
                     "chain broken: previous manifest hash doesn't match".into(),
                 ));
             }
-            match get(client, bucket, &manifest.object).await {
+            match get(store, &manifest.object).await {
                 Ok(object) => {
                     if hex(&Sha256::digest(&object)) == manifest.sha256 {
                         let mut text = String::new();
@@ -375,6 +363,16 @@ pub async fn verify_bucket(
     Ok(report)
 }
 
+/// [`verify_store`] for an S3 bucket.
+pub async fn verify_bucket(
+    client: &aws_sdk_s3::Client,
+    bucket: &str,
+    prefix: &str,
+    internal_ca: &CertificateDer<'_>,
+) -> anyhow::Result<VerifyReport> {
+    verify_store(&Store::s3(client.clone(), bucket), prefix, internal_ca).await
+}
+
 /// What a check of the newest manifests found.
 #[derive(Debug, Default)]
 pub struct TailReport {
@@ -403,42 +401,19 @@ const MAX_TAIL_PROBLEMS: usize = 20;
 /// with the control plane's own write role (ADR-0053). It lists every manifest
 /// key to find each writer's newest, so it grows with the number of manifests;
 /// the reads are bounded to `last + 1` per writer. It therefore can't see a modified batch or a
-/// gap in the events' own numbering; [`verify_bucket`] does, with read access
+/// gap in the events' own numbering; [`verify_store`] does, with read access
 /// to the batches.
 ///
 /// # Errors
 /// If the bucket can't be listed or a manifest can't be read.
 pub async fn verify_manifest_tail(
-    client: &aws_sdk_s3::Client,
-    bucket: &str,
+    store: &Store,
     prefix: &str,
     internal_ca: &CertificateDer<'_>,
     last: usize,
 ) -> anyhow::Result<TailReport> {
-    let mut by_writer: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let manifests = format!("{prefix}manifests/");
-    let mut pages = client
-        .list_objects_v2()
-        .bucket(bucket)
-        .prefix(&manifests)
-        .into_paginator()
-        .send();
-    while let Some(page) = pages.next().await {
-        let page =
-            page.map_err(|e| anyhow::anyhow!("{}", aws_sdk_s3::error::DisplayErrorContext(&e)))?;
-        for obj in page.contents() {
-            if let Some(key) = obj.key()
-                && let Some(writer) = key
-                    .strip_prefix(&manifests)
-                    .and_then(|r| r.split('/').next())
-            {
-                by_writer
-                    .entry(writer.to_owned())
-                    .or_default()
-                    .push(key.to_owned());
-            }
-        }
-    }
+    let by_writer = manifests_by_writer(store, &manifests).await?;
     let b64 = base64::engine::general_purpose::STANDARD;
     let mut report = TailReport {
         writers: by_writer.len(),
@@ -457,7 +432,7 @@ pub async fn verify_manifest_tail(
                     report.problems.push(what);
                 }
             };
-            let file = get(client, bucket, key).await?;
+            let file = get(store, key).await?;
             let file_sha = hex(&Sha256::digest(&file));
             let this = (|| -> Result<(Manifest, time::OffsetDateTime), String> {
                 let signed: SignedManifest = serde_json::from_slice(&file)

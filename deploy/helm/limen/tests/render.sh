@@ -85,5 +85,21 @@ for d in "StatefulSet control-plane-core" "Deployment proxy-public" "Deployment 
   doc ${d% *} ${d#* } <<<"$out" | grep -q 'allowPrivilegeEscalation: false' || fail "${d}: privilege escalation is not disabled"
 done
 
+# 7. The audit trail goes to exactly one bucket, in any of the three clouds.
+out="$(render "${base[@]}" --set controlPlanes.core.auditS3Bucket= --set controlPlanes.core.auditAzureContainer=acmeaudit/trail)"
+grep -q 'name: LIMEN_AUDIT_AZURE_CONTAINER, value: "acmeaudit/trail"' <<<"$out" || fail "auditAzureContainer was ignored"
+grep -q 'LIMEN_AUDIT_S3_BUCKET' <<<"$out" && fail "an S3 bucket was set next to the Azure container"
+render "${base[@]}" --set controlPlanes.core.auditGcsBucket=b >/dev/null 2>&1 && fail "two audit buckets rendered"
+render "${base[@]}" --set controlPlanes.core.auditS3Bucket= >/dev/null 2>&1 && fail "no audit bucket rendered"
+
+# 8. The CA backend is one of the key services; key files are for development.
+out="$(render "${base[@]}" --set controlPlanes.core.caBackend=gcp-kms)"
+grep -q 'name: LIMEN_CA_BACKEND, value: gcp-kms' <<<"$out" || fail "caBackend was ignored"
+render "${base[@]}" --set controlPlanes.core.caBackend=file >/dev/null 2>&1 && fail "the file CA backend rendered"
+
+# 9. On AKS the control plane needs a pod label to reach Key Vault and Blob Storage.
+out="$(render "${base[@]}" --set-string 'controlPlanes.core.podLabels.azure\.workload\.identity/use=true')"
+doc StatefulSet control-plane-core <<<"$out" | grep -q '^        azure.workload.identity/use: "true"' || fail "the control plane ignored podLabels"
+
 if [ "$failures" -ne 0 ]; then echo "$failures check(s) failed" >&2; exit 1; fi
 echo "chart render checks ok"

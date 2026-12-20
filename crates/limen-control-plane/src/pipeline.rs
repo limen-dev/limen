@@ -9,6 +9,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use limen_audit::ship::{ConsumerConfig, ShipError, run_consumer};
 use limen_audit::spool::{Spool, SpoolConfig};
+use limen_verify::store::GetError;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 
@@ -16,6 +17,8 @@ use crate::config::Config;
 use crate::sinks::{DatadogSink, OcsfSink, S3Sink, SignerSlot};
 
 pub const JSONL: &str = "jsonl";
+/// The bucket with the trail. The name predates the other stores and stays:
+/// the spool keeps its position under it.
 pub const S3: &str = "s3";
 pub const DATADOG: &str = "datadog";
 /// The OCSF projection for SIEMs (ADR-0049).
@@ -77,31 +80,17 @@ impl RecordingStore {
                 Ok(tokio::fs::read(path).await?)
             }
             RecordingStore::S3(sink) => {
-                let rest = uri
-                    .strip_prefix("s3://")
-                    .ok_or_else(|| anyhow::anyhow!("not an S3 recording: {uri}"))?;
-                let (bucket, key) = rest
-                    .split_once('/')
-                    .ok_or_else(|| anyhow::anyhow!("malformed recording URI"))?;
-                anyhow::ensure!(
-                    bucket == sink.bucket && key.contains("recordings/"),
-                    "recording is outside the store"
-                );
-                let out = sink
-                    .client
-                    .get_object()
-                    .bucket(bucket)
-                    .key(key)
-                    .send()
+                let key = uri
+                    .strip_prefix(&format!("{}/", sink.store.root()))
+                    .filter(|k| k.contains("recordings/"))
+                    .ok_or_else(|| anyhow::anyhow!("recording is outside the store"))?;
+                sink.store
+                    .get(key, MAX_PLAYBACK_BYTES)
                     .await
-                    .map_err(|e| {
-                        anyhow::anyhow!("{}", aws_sdk_s3::error::DisplayErrorContext(&e))
-                    })?;
-                let len = out.content_length().unwrap_or(0);
-                if usize::try_from(len).map_or(true, |n| n > MAX_PLAYBACK_BYTES) {
-                    return Err(TooLarge(u64::try_from(len).unwrap_or(0)).into());
-                }
-                Ok(out.body.collect().await?.into_bytes().to_vec())
+                    .map_err(|e| match e {
+                        GetError::TooLarge(n) => TooLarge(n).into(),
+                        GetError::Failed(e) => anyhow::Error::msg(e),
+                    })
             }
         }
     }
@@ -221,13 +210,13 @@ pub fn consumer_names(config: &Config) -> Vec<&'static str> {
     if config.audit_file.is_some() {
         consumers.push(JSONL);
     }
-    if config.audit_s3_bucket.is_some() {
+    if config.audit_store().is_some() {
         consumers.push(S3);
     }
     if config.datadog_logs_url.is_some() && config.datadog_api_key.is_some() {
         consumers.push(DATADOG);
     }
-    if config.audit_ocsf_s3_bucket.is_some() {
+    if config.audit_ocsf_store().is_some() {
         consumers.push(OCSF);
     }
     consumers
@@ -235,28 +224,26 @@ pub fn consumer_names(config: &Config) -> Vec<&'static str> {
 
 /// The OCSF sink, if a bucket is configured (ADR-0049). Kept out of
 /// [`Pipeline::open`] so that function's future stays small.
-async fn open_ocsf(config: &Config) -> Option<Arc<OcsfSink>> {
-    let bucket = config.audit_ocsf_s3_bucket.as_ref()?;
+async fn open_ocsf(config: &Config) -> anyhow::Result<Option<Arc<OcsfSink>>> {
+    let Some(spec) = config.audit_ocsf_store() else {
+        return Ok(None);
+    };
     let endpoint = config
         .audit_ocsf_s3_endpoint
         .as_deref()
         .or(config.audit_s3_endpoint.as_deref());
-    let client = crate::sinks::s3_client(endpoint, config.audit_s3_path_style).await;
-    if config.audit_s3_create_bucket && client.head_bucket().bucket(bucket).send().await.is_err() {
-        match client.create_bucket().bucket(bucket).send().await {
-            Ok(_) => tracing::info!(%bucket, "created the OCSF bucket"),
-            Err(e) => {
-                tracing::warn!(%bucket, error = %aws_sdk_s3::error::DisplayErrorContext(&e), "couldn't create the OCSF bucket; will retry when shipping");
-            }
-        }
-    }
-    Some(Arc::new(OcsfSink {
-        client,
-        bucket: bucket.clone(),
+    let store = Box::pin(crate::store::open(
+        config,
+        &spec,
+        endpoint,
+        config.audit_ocsf_s3_kms_key.clone(),
+    ))
+    .await?;
+    Ok(Some(Arc::new(OcsfSink {
+        store,
         prefix: config.audit_ocsf_s3_prefix.clone(),
-        kms_key: config.audit_ocsf_s3_kms_key.clone(),
         writer: config.id.clone(),
-    }))
+    })))
 }
 
 impl Pipeline {
@@ -266,29 +253,19 @@ impl Pipeline {
         internal_ca: Vec<u8>,
     ) -> anyhow::Result<Self> {
         let consumers = consumer_names(config);
-        let s3 = match &config.audit_s3_bucket {
-            Some(bucket) => {
-                let client = crate::sinks::s3_client(
+        let s3 = match config.audit_store() {
+            Some(spec) => {
+                let store = Box::pin(crate::store::open(
+                    config,
+                    &spec,
                     config.audit_s3_endpoint.as_deref(),
-                    config.audit_s3_path_style,
-                )
-                .await;
-                if config.audit_s3_create_bucket
-                    && client.head_bucket().bucket(bucket).send().await.is_err()
-                {
-                    match client.create_bucket().bucket(bucket).send().await {
-                        Ok(_) => tracing::info!(%bucket, "created the audit bucket"),
-                        Err(e) => {
-                            tracing::warn!(%bucket, error = %aws_sdk_s3::error::DisplayErrorContext(&e), "couldn't create the audit bucket; will retry when shipping");
-                        }
-                    }
-                }
+                    config.audit_s3_kms_key.clone(),
+                ))
+                .await?;
                 Some(
-                    S3Sink::new(
-                        client,
-                        bucket.clone(),
+                    S3Sink::with_store(
+                        store,
                         config.audit_s3_prefix.clone(),
-                        config.audit_s3_kms_key.clone(),
                         config.id.clone(),
                         signer,
                     )
@@ -314,12 +291,12 @@ impl Pipeline {
             (Some(_), None) => anyhow::bail!("--datadog-logs-url needs DD_API_KEY"),
             _ => None,
         };
-        let ocsf = Box::pin(open_ocsf(config)).await;
+        let ocsf = Box::pin(open_ocsf(config)).await?;
         // The console store and the OCSF projection are not an audit trail: the
         // OCSF sink may skip a batch (ADR-0049), so something durable must hold it.
         if !consumers.iter().any(|c| matches!(*c, JSONL | S3 | DATADOG)) {
             anyhow::bail!(
-                "no audit sink is configured: set --audit-file, an S3 bucket, or Datadog"
+                "no audit sink is configured: set --audit-file, a bucket (S3, Cloud Storage, or Blob Storage), or Datadog"
             );
         }
         let mut spool_config = SpoolConfig::new(&config.audit_spool_dir, &consumers);

@@ -228,8 +228,9 @@ impl Admin for AdminService {
         request: Request<ListDiscoveredRequest>,
     ) -> Result<Response<ListDiscoveredResponse>, Status> {
         caller::resolve_current(&request, &self.0).await?.admin()?;
-        let items = crate::discovery::list(&self.0.db, &request.into_inner().state).await?;
-        Ok(Response::new(ListDiscoveredResponse { items }))
+        let items = crate::discovery::list(&self.0.db, &request.into_inner().state, "").await?;
+        let scans = crate::discovery::scans(&self.0).await?;
+        Ok(Response::new(ListDiscoveredResponse { items, scans }))
     }
 
     async fn review_discovered(
@@ -248,7 +249,7 @@ impl Admin for AdminService {
             &r.key,
             r.accept,
             &r.note,
-            None,
+            Some(r.shown.as_str()).filter(|s| !s.is_empty()),
         )
         .await
         .map(Response::new)
