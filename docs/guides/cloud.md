@@ -17,6 +17,8 @@ What Limen supports in each cloud, and where to read about it. Every provider pa
 | Audit dashboards | Athena | BigQuery | Synapse serverless SQL |
 | Running Limen | [EKS, ECS, EC2](cloud-aws.md#deploy-limen) | [GKE, Compute Engine](cloud-google.md#deploy-limen) | [AKS, virtual machines](cloud-azure.md#deploy-limen) |
 
+What works with each service, how the worker signs in, and what each part was tested against: [compatibility](compatibility.md).
+
 An empty cell has no managed service that Limen supports there. Self-hosted servers work in any cloud.
 
 > **Nothing here has run against a real AWS, Google Cloud or Azure account.** Each is tested against local stand-ins only. Expect to fix things on the first real run, and tell us what.

@@ -93,6 +93,7 @@ export default defineConfig({
           label: 'Cloud providers',
           items: [
             { slug: 'docs/guides/cloud' },
+            { slug: 'docs/guides/compatibility' },
             { slug: 'docs/guides/cloud-aws' },
             { slug: 'docs/guides/cloud-google' },
             { slug: 'docs/guides/cloud-azure' },
