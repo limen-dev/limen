@@ -38,6 +38,8 @@ npm run preview              # serve dist/ (SITE_BASE=/limen/ npm run build to t
 
 The homepage shows 9 pages of the real console, in both themes. The Cloud accounts picture comes from a stack whose workers scan stand-ins of AWS, Google Cloud and Azure (Moto, and `fake-clouds` from `limen-testkit`): say so in its caption. Retake them when the console changes enough to notice, and say what a picture shows in its caption (`consolePages`), not what you hope it shows.
 
+`scripts/seed-console-shots.sh` does steps 1 and 2 on a stack of its own (project `limen-shots`, ports 53xxx), then says how to run step 3; `scripts/seed-console-shots.sh down` removes it. By hand:
+
 1. **A dev stack with the features on.** `deploy/compose/setup.sh --stacks ssh,db,redis,mongo,search` (more is fine), then `limen admin apply examples/policy examples/policy-workflows` so `orders-prod` can be requested.
 2. **Give it something to show, as different people.** Sign each dev user in once with the CLI (`deploy/compose/scripts/dev-login.sh`, one `LIMEN_HOME` each) and use them:
    - a recorded SSH session with some output, from a real terminal sized 100x24 (a script without one records an unusable size), and one with a pause;
