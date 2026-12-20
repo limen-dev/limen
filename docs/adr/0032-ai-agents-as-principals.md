@@ -34,3 +34,24 @@ The status stays Proposed. This records what was built and what reading Limen at
 - **Blocker found:** bots cannot request access (ADR-0025, as built), so approval per action for an agent is impossible until Limen lets agents request. Bots also never hold built-in roles, which should stay true for agents.
 - **First action tool, when allowed:** a wrapper over `limen request --wait`, because approval is the control that matters most; then SSH.
 - **Stop condition (unchanged):** if `limen config mcp serve` proves little used, drop the idea.
+
+## Amendment: an agent is not a kind of user (2026-12-19)
+The owner pointed out that bots and agents serve different purposes. A bot is a CI job or similar automation. An agent can run anywhere: on a person's machine, inside a CI job, or on a server. "An agent is a bot with a `kind: agent` flavour", in the decision above, is therefore wrong: it covers only agents that have a workload of their own, and misses the most common case, a coding agent working on a laptop with its person's login.
+
+The status stays Proposed. The direction below replaces that bullet. **Nothing here is approved or built.**
+
+- **The identity stays who it is today:** a person, or a bot for a pipeline or workload. There is no `agent:<name>` user.
+- **The agent is a fact about the session:** "ana@example.com, through an agent". The gap this closes: when an agent uses a person's login, nothing in the audit trail says so, and "did Ana run this, or did Ana's agent?" has no answer.
+
+Proposed steps, each useful alone:
+
+1. **An agent login derived from an existing one.** A person (or a bot) starts a separate, shorter login for an agent. Its certificate carries the agent marker and a name, and it can never hold more than its parent login. Events, sessions and the console show both: who, and through which agent.
+2. **Less access than the parent.** Policy can narrow what any login with the marker may do, for example read-only database roles, or nothing in production.
+3. **Approval.** Policy can require a person's approval for an agent login where the person alone wouldn't need one. The agent asks, and the person it works for, or someone else, decides. Holding a single statement while a person decides needs its own design and comes last.
+4. **Tools that act.** `limen config mcp serve` can then open sessions, using the agent login.
+
+**What the marker proves.** It proves that the login was issued for an agent, not that every unmarked login is a human. An agent that can run commands as the person can also use that person's ordinary login. Making the marker dependable needs the ordinary login out of the agent's reach, for example behind a hardware key or a touch prompt. That is the first question for a spike.
+
+**Exit criteria for steps 1 and 2:** a real agent runtime on a laptop gets an agent login, reads staging, and is refused a write its person could make. The audit trail names the person and the agent.
+
+**Open for the owner:** whether to build this, whether it comes before Phase 15 (hardening), and which agent runtime to verify against first.

@@ -1,6 +1,6 @@
-# ADR-0031: Positioning: access you can prove
+# ADR-0031: Positioning: access for AI agents and people, that you can prove
 
-- Status: Proposed (owner asked for a differentiator 2026-10-14; the direction below is the recommendation made then and is **not yet confirmed** by the owner)
+- Status: Accepted 2026-12-19, as amended below (owner: lead with AI agents, keep people as full users). The original direction was proposed 2026-10-14
 - Date: 2026-10-15
 
 ## Context
@@ -56,3 +56,14 @@ Nothing here starts without the owner's approval of the phase it belongs to.
 - Receipts, explanations, and approvals move up in priority within Phase 13; protocol breadth stays on its own phases.
 - Marketing copy is reviewed against this list of claims and the "will not claim" list.
 - The owner can replace the direction (for example, to lead with agents) by amending this ADR; the pillars are independent enough to reorder.
+
+## Amendment: lead with AI agents (2026-12-19)
+The owner decided to aim Limen's marketing and website at AI agents first, and to keep everything people use today.
+
+- **The lead:** "Let AI agents in. Keep the recording." Pillar 4 moves to the front. The other pillars are the reasons to believe it: an agent's access is short-lived, limited by policy, and provable afterwards.
+- **People stay full users.** No human feature is removed or hidden. The same policy, sessions and audit trail serve both, and that is part of the pitch.
+- **What the site may say today:** an agent uses the login of wherever it runs: its person's on a laptop, the job's in CI, the workload's on a server. Agents and bots are not the same thing: bots are for CI and similar automation, and the site and console keep that name for them.
+- **What it must also say:** this has not been run with a real agent runtime, the trail names the login and not the agent, and marking sessions by agent and approval per action (ADR-0032) are planned. `check-site.mjs` used to fail on any mention of AI agents. It now fails if the homepage stops saying what is unverified or planned for them.
+- **The console** is unchanged. It has nothing specific to agents to show until sessions carry an agent marker (ADR-0032).
+- **"Zero trust" explains, it doesn't lead.** Every access vendor says it, so it doesn't set Limen apart, but security buyers search for it and it fits: every new session is checked against identity and policy, logins are short, and targets open no inbound port. Limen doesn't check device health, so the homepage says so next to the term. Never claim "complete" or "certified" zero trust.
+- **The order of the pillars above is superseded** by this amendment; the "What we will not claim" list still applies in full.

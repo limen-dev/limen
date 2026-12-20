@@ -35,7 +35,7 @@ Each ADR's status line gives its approval date.
 | [0028](0028-policy-tooling.md) | Policy tooling: test, simulate, diff, explain | Accepted (built in Phase 13) |
 | [0029](0029-access-reviews-and-evidence.md) | Access reviews and compliance evidence packs | Accepted (built in Phase 13) |
 | [0030](0030-live-session-watch.md) | Watching a live session (read-only) | Accepted (built in Phase 13) |
-| [0031](0031-positioning.md) | Positioning: access you can prove (provable, explainable, justified, agent-ready, open) | Proposed |
+| [0031](0031-positioning.md) | Positioning: access for AI agents and people, that you can prove | Accepted (amended 2026-12-19: lead with agents) |
 | [0032](0032-ai-agents-as-principals.md) | AI agents as principals: a bot flavour with accountable owners and per-action approval | Proposed |
 | [0033](0033-sql-database-access.md) | SQL database access: PostgreSQL, MySQL, Aurora, Redshift (Phase 6) | Accepted |
 | [0034](0034-redis-and-valkey-access.md) | Redis and Valkey access (Phase 7): RESP codec in the worker, ACL users, redacted values | Accepted |
