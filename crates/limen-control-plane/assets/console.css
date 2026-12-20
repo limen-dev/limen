@@ -1134,6 +1134,12 @@ form.card.card-pad.bulk-form { padding: 18px 20px; }
 .cloud-logo.c-aws { color: var(--text); } .cloud-logo.c-gcp { color: #4285f4; } .cloud-logo.c-azure { color: #0078d4; }
 :root[data-theme="dark"] .cloud-logo.c-azure { color: #3a9bea; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .cloud-logo.c-azure { color: #3a9bea; } }
+/* AWS service marks, in the colours AWS gives them (simple-icons). */
+.cloud-logo.s-ec2, .cloud-logo.s-eks { color: #ff9900; } .cloud-logo.s-rds { color: #527fff; }
+.cloud-logo.s-elasticache, .cloud-logo.s-docdb { color: #c925d1; } .cloud-logo.s-redshift { color: #8c4fff; }
+.cloud-logo.k-opensearch { color: #005eb8; }
+:root[data-theme="dark"] .cloud-logo.k-opensearch { color: #3a9bea; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .cloud-logo.k-opensearch { color: #3a9bea; } }
 .tabs .cloud-logo { margin-right: 7px; } .tabs .cloud-logo .i { width: 18px; height: 18px; }
 .cloud-cell { display: flex; align-items: center; gap: 8px; }
 .cloud-logo.lg .i { width: 40px; height: 40px; }

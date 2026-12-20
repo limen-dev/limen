@@ -52,6 +52,26 @@ impl From<Source> for Origin {
     }
 }
 
+impl Origin {
+    /// The console's icon for it: the service's own logo where there is one
+    /// (simple-icons has AWS's), else the cloud's.
+    #[must_use]
+    pub fn icon(&self) -> &'static str {
+        match (self.provider, self.service) {
+            (Provider::Aws, "EC2") => "s-ec2",
+            (Provider::Aws, "RDS") => "s-rds",
+            (Provider::Aws, "EKS") => "s-eks",
+            (Provider::Aws, "ElastiCache") => "s-elasticache",
+            (Provider::Aws, "Redshift") => "s-redshift",
+            (Provider::Aws, "DocumentDB") => "s-docdb",
+            (Provider::Aws, "OpenSearch Service" | "OpenSearch Serverless") => "k-opensearch",
+            (Provider::Aws, _) => "c-aws",
+            (Provider::Gcp, _) => "c-gcp",
+            (Provider::Azure, _) => "c-azure",
+        }
+    }
+}
+
 impl std::fmt::Display for Origin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.provider.label())?;
@@ -210,6 +230,18 @@ fn declared(spec: &ResourceSpec) -> Option<Origin> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_service_has_its_own_logo_where_there_is_one_else_its_clouds() {
+        assert_eq!(Origin::from(Source::Ec2).icon(), "s-ec2");
+        assert_eq!(Origin::from(Source::Gke).icon(), "c-gcp");
+        assert_eq!(Origin::from(Source::AzureVm).icon(), "c-azure");
+        let msk = Origin {
+            provider: Provider::Aws,
+            service: "MSK",
+        };
+        assert_eq!(msk.icon(), "c-aws");
+    }
 
     fn of(labels: &str, spec: &str) -> String {
         let doc: ResourceDoc = serde_json::from_value(serde_json::json!({

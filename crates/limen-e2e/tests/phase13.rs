@@ -1041,7 +1041,12 @@ async fn cloud_accounts_in_the_console(r: &Rig, admin: &mut Browser, dev: &mut B
     assert!(all.contains("3 found in your cloud accounts"), "{all}");
     assert!(all.contains("orders-db") && all.contains("web-prod"));
     assert!(!all.contains(">payments<"), "not accepted yet");
-    assert!(all.contains("aria-label=\"AWS\"") && all.contains("</span>RDS</div>"));
+    // The service's own logo where there is one.
+    assert!(
+        all.contains("aria-label=\"AWS · RDS\"")
+            && all.contains("#s-rds")
+            && all.contains("</span>RDS</div>")
+    );
     let aws = admin.get("/console/resources?cloud=aws").await.body;
     assert!(aws.contains("orders-db") && !aws.contains("/console/resources/web-prod"));
     let found = admin.get("/console/resources?q=rds").await.body;
