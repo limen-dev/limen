@@ -1,0 +1,54 @@
+# Cloud accounts to connect, all stand-ins (ADR-0057, ADR-0058): a made-up AWS
+# account in Moto, and a Google Cloud project and an Azure subscription in
+# limen-testkit's fake-clouds. Each has a discovery worker of its own, since a
+# worker points discovery at one endpoint. Only started when named
+# (setup.sh --stacks ...,clouds). Nothing here calls a real cloud.
+x-limen-image: &limen-build
+  context: ../..
+  dockerfile: deploy/docker/Dockerfile
+  args:
+    RUST_IMAGE: ${RUST_IMAGE:?set in deploy/compose/.env}
+    DISTROLESS_IMAGE: ${DISTROLESS_IMAGE:?set in deploy/compose/.env}
+    LIMEN_BUILD_CACHE: ${LIMEN_BUILD_CACHE:-limen-target}
+services:
+  cloud-aws:
+    container_name: cloud-aws${LIMEN_SUFFIX:-}
+    image: ${MOTO_IMAGE}
+    profiles: [clouds]
+  fake-clouds:
+    container_name: fake-clouds${LIMEN_SUFFIX:-}
+    build: { <<: *limen-build, target: fake-clouds }
+    image: limen-fake-clouds:${LIMEN_IMAGE_TAG:-dev}
+    profiles: [clouds]
+    environment:
+      FAKE_CLOUDS_WORLD: /etc/fake-clouds/world.json
+      FAKE_CLOUDS_URL: http://fake-clouds:8140
+    volumes: [./config/fake-clouds/world.json:/etc/fake-clouds/world.json:ro]
+  # Scans the AWS account (pool=cloud-aws). Dummy credentials: Moto takes any.
+  worker-cloud-aws:
+    extends: { file: docker-compose.yml, service: worker }
+    container_name: limen-worker-cloud-aws${LIMEN_SUFFIX:-}
+    profiles: [clouds]
+    depends_on: [proxy, cloud-aws]
+    environment:
+      LIMEN_JOIN_TOKEN: dev-only-cloud-aws-worker-join-token-3b7d1e9f
+      LIMEN_DISCOVERY: "true"
+      LIMEN_DISCOVERY_ENDPOINT_URL: http://cloud-aws:5000
+      AWS_ACCESS_KEY_ID: stand-in-only
+      AWS_SECRET_ACCESS_KEY: stand-in-only
+      AWS_REGION: eu-west-1
+    volumes: [worker-cloud-aws-data:/var/lib/limen/worker]
+  # Scans the Google Cloud project and the Azure subscription (pool=clouds).
+  worker-clouds:
+    extends: { file: docker-compose.yml, service: worker }
+    container_name: limen-worker-clouds${LIMEN_SUFFIX:-}
+    profiles: [clouds]
+    depends_on: [proxy, fake-clouds]
+    environment:
+      LIMEN_JOIN_TOKEN: dev-only-clouds-worker-join-token-5e1f9a7c3b
+      LIMEN_DISCOVERY: "true"
+      LIMEN_DISCOVERY_ENDPOINT_URL: http://fake-clouds:8140
+    volumes: [worker-clouds-data:/var/lib/limen/worker]
+volumes:
+  worker-cloud-aws-data:
+  worker-clouds-data:

@@ -293,6 +293,10 @@ demos/demo-phase11.sh         # pika and librdkafka: refusals, a consumer group 
 
 The demo runs project `limen-messaging` on ports 39xxx and needs `python3` (it installs `pika` and `confluent-kafka` into a virtualenv under `.state/`). The first image build takes several minutes, and it isn't run in CI. Amazon MQ, Amazon MSK and `AWS_MSK_IAM` are **unverified**.
 
+## Cloud accounts to connect
+
+`deploy/compose/setup.sh --stacks ssh,clouds` (`stacks/clouds.yml`) adds three cloud accounts that are stand-ins, already connected: a made-up AWS account in Moto, and a Google Cloud project and an Azure subscription in `fake-clouds` from `limen-testkit`, which answers the documented calls and refuses the rest. Each has a discovery worker of its own (`pool=cloud-aws`, `pool=clouds`), since a worker points discovery at one endpoint. The documents are in `examples/policy/stacks/clouds`, as `limen admin connect` writes them; what the stand-ins hold is in `config/fake-clouds`. Open **Administration → Cloud accounts** in the console, or run `limen admin discovery status`. Only started when named: `--yes` does not enable it. Nothing here calls a real cloud. `demos/demo-cloud-accounts.sh` runs it on its own ports and checks what each account finds.
+
 ## A public certificate on the proxy
 
 `deploy/compose/setup.sh --stacks public-cert` (`stacks/public-cert.yml`) gives the proxy a certificate from a throwaway CA that stands in for a public one ([ADR-0043](../../docs/adr/0043-public-proxy-certificate.md)): the CLI and browsers see it, workers and peers still see the internal CA's. It is never part of `--yes`, because it changes what every client has to trust, and it does not work with `--scale`.

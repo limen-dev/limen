@@ -1,0 +1,316 @@
+{
+ "service_account": "limen-discovery@acme-prod.iam.gserviceaccount.com",
+ "gke": {
+  "clusters": [
+   {
+    "name": "apps",
+    "location": "europe-west1",
+    "status": "RUNNING",
+    "resourceLabels": {
+     "env": "prod"
+    }
+   }
+  ]
+ },
+ "aks": [
+  [
+   {
+    "id": "/subscriptions/0a1b2c3d-0000-1111-2222-333344445555/resourceGroups/platform/providers/Microsoft.ContainerService/managedClusters/main",
+    "name": "main",
+    "location": "westeurope",
+    "tags": {
+     "env": "prod"
+    },
+    "properties": {
+     "provisioningState": "Succeeded",
+     "powerState": {
+      "code": "Running"
+     }
+    }
+   }
+  ]
+ ],
+ "serial_logs": {
+  "api-1": "Booting\n-----BEGIN SSH HOST KEY KEYS-----\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK0yZ2V0bWUtbm90LWEtcmVhbC1rZXktb25seS1sb2NhbA root@api-1\n-----END SSH HOST KEY KEYS-----\n"
+ },
+ "lists": {
+  "/aggregated/instances": [
+   {
+    "items": {
+     "zones/europe-west1-b": {
+      "instances": [
+       {
+        "name": "web-eu",
+        "status": "RUNNING",
+        "zone": "https://www.googleapis.com/compute/v1/projects/acme-prod/zones/europe-west1-b",
+        "networkInterfaces": [
+         {
+          "networkIP": "10.20.0.4"
+         }
+        ],
+        "labels": {
+         "env": "prod"
+        }
+       },
+       {
+        "name": "jobs",
+        "status": "RUNNING",
+        "zone": "https://www.googleapis.com/compute/v1/projects/acme-prod/zones/europe-west1-b",
+        "networkInterfaces": [
+         {
+          "networkIP": "10.20.0.5"
+         }
+        ],
+        "labels": {
+         "env": "staging"
+        }
+       }
+      ]
+     }
+    }
+   }
+  ],
+  "/zones/europe-west1-b/instances/web-eu/getGuestAttributes": [
+   {
+    "queryValue": {
+     "items": [
+      {
+       "namespace": "hostkeys",
+       "key": "ssh-ed25519",
+       "value": "AAAAC3NzaC1lZDI1NTE5AAAAIGdjcC1sb2NhbC1vbmx5LW5vdC1hLXJlYWwta2V5LWF0LWFsbA"
+      }
+     ]
+    }
+   }
+  ],
+  "/instances": [
+   {
+    "items": [
+     {
+      "name": "orders-eu",
+      "region": "europe-west1",
+      "state": "RUNNABLE",
+      "databaseVersion": "POSTGRES_16",
+      "dnsName": "orders-eu.a1b2.europe-west1.sql.goog.",
+      "settings": {
+       "userLabels": {
+        "env": "prod"
+       },
+       "databaseFlags": [
+        {
+         "name": "cloudsql_iam_authentication",
+         "value": "on"
+        }
+       ],
+       "ipConfiguration": {
+        "serverCaMode": "GOOGLE_MANAGED_CAS_CA"
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "/locations/-/clusters/-/instances": [
+   {
+    "instances": []
+   }
+  ],
+  "/locations/-/instances": [
+   {
+    "instances": [
+     {
+      "name": "projects/acme-prod/locations/europe-west1/instances/cache",
+      "state": "ACTIVE",
+      "mode": "CLUSTER_DISABLED",
+      "authorizationMode": "IAM_AUTH",
+      "transitEncryptionMode": "SERVER_AUTHENTICATION",
+      "endpoints": [
+       {
+        "connections": [
+         {
+          "pscAutoConnection": {
+           "ipAddress": "10.20.0.9",
+           "port": 6379,
+           "connectionType": "CONNECTION_TYPE_PRIMARY"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "/locations": [
+   {
+    "locations": [
+     {
+      "locationId": "europe-west1"
+     }
+    ]
+   }
+  ],
+  "/locations/europe-west1/clusters": [
+   {
+    "clusters": [
+     {
+      "name": "projects/1/locations/europe-west1/clusters/events",
+      "state": "ACTIVE",
+      "bootstrapAddress": "bootstrap.events.europe-west1.managedkafka.acme-prod.cloud.goog:9092"
+     }
+    ]
+   }
+  ],
+  "/providers/Microsoft.Compute/virtualMachines": [
+   {
+    "value": [
+     {
+      "id": "/subscriptions/0a1b2c3d-0000-1111-2222-333344445555/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/api-1",
+      "name": "api-1",
+      "location": "westeurope",
+      "tags": {
+       "env": "prod"
+      },
+      "properties": {
+       "instanceView": {
+        "statuses": [
+         {
+          "code": "PowerState/running"
+         }
+        ]
+       }
+      }
+     },
+     {
+      "id": "/subscriptions/0a1b2c3d-0000-1111-2222-333344445555/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/worker-1",
+      "name": "worker-1",
+      "location": "westeurope",
+      "tags": {
+       "env": "prod"
+      },
+      "properties": {
+       "instanceView": {
+        "statuses": [
+         {
+          "code": "PowerState/running"
+         }
+        ]
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "/providers/Microsoft.Network/networkInterfaces": [
+   {
+    "value": [
+     {
+      "properties": {
+       "primary": true,
+       "virtualMachine": {
+        "id": "/subscriptions/0a1b2c3d-0000-1111-2222-333344445555/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/api-1"
+       },
+       "ipConfigurations": [
+        {
+         "properties": {
+          "primary": true,
+          "privateIPAddress": "10.30.0.4"
+         }
+        }
+       ]
+      }
+     },
+     {
+      "properties": {
+       "primary": true,
+       "virtualMachine": {
+        "id": "/subscriptions/0a1b2c3d-0000-1111-2222-333344445555/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/worker-1"
+       },
+       "ipConfigurations": [
+        {
+         "properties": {
+          "primary": true,
+          "privateIPAddress": "10.30.0.5"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  ],
+  "/providers/Microsoft.DBforPostgreSQL/flexibleServers": [
+   {
+    "value": [
+     {
+      "id": "/subscriptions/0a1b2c3d-0000-1111-2222-333344445555/resourceGroups/shop/providers/Microsoft.DBforPostgreSQL/flexibleServers/billing",
+      "name": "billing",
+      "location": "West Europe",
+      "tags": {
+       "env": "prod"
+      },
+      "properties": {
+       "state": "Ready",
+       "fullyQualifiedDomainName": "billing.postgres.database.azure.com",
+       "authConfig": {
+        "activeDirectoryAuth": "Enabled"
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "/providers/Microsoft.DBforMySQL/flexibleServers": [
+   {
+    "value": []
+   }
+  ],
+  "/providers/Microsoft.Cache/redis": [
+   {
+    "value": [
+     {
+      "id": "/subscriptions/0a1b2c3d-0000-1111-2222-333344445555/resourceGroups/shop/providers/Microsoft.Cache/Redis/sessions",
+      "name": "sessions",
+      "location": "West Europe",
+      "tags": {
+       "env": "prod"
+      },
+      "properties": {
+       "provisioningState": "Succeeded",
+       "hostName": "sessions.redis.cache.windows.net",
+       "sslPort": 6380,
+       "redisConfiguration": {
+        "aad-enabled": "true"
+       }
+      }
+     }
+    ]
+   }
+  ],
+  "/providers/Microsoft.Cache/redisEnterprise": [
+   {
+    "value": []
+   }
+  ],
+  "/providers/Microsoft.EventHub/namespaces": [
+   {
+    "value": [
+     {
+      "id": "/subscriptions/0a1b2c3d-0000-1111-2222-333344445555/resourceGroups/shop/providers/Microsoft.EventHub/namespaces/orders",
+      "name": "orders",
+      "location": "westeurope",
+      "tags": {
+       "env": "prod"
+      },
+      "sku": {
+       "name": "Standard"
+      },
+      "properties": {
+       "status": "Active"
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

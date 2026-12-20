@@ -1,0 +1,26 @@
+# Written by `limen admin connect`. What it finds waits for an admin,
+# and nobody can reach it until then.
+kind: discovery
+version: v1
+metadata: { name: "gcp-acme-prod" }
+spec:
+  provider: gcp
+  accounts:
+    - project: "acme-prod"
+      service_account: "limen-discovery@acme-prod.iam.gserviceaccount.com"
+  regions: [all]
+  worker_selector:
+    "pool": "clouds"
+  match:
+    - type: gce
+      labels_from_tags: ["env"]
+    - type: gke
+      labels_from_tags: ["env"]
+    - type: cloud_sql
+      labels_from_tags: ["env"]
+    - type: alloydb
+      labels_from_tags: ["env"]
+    - type: memorystore
+      labels_from_tags: ["env"]
+    - type: managed_kafka
+      labels_from_tags: ["env"]

@@ -26,6 +26,7 @@ stack_policy_files() {
     case "$s" in
       db) kind=database ;;
       ssh|redis|mongo|search|messaging|bots|kube|tcp|web) kind="$s" ;;
+      clouds) kind=clouds ;;
       observability|tracing|public-cert) continue ;;
       *) echo "unknown stack '$s' (choose from: ${STACK_NAMES[*]})" >&2; return 2 ;;
     esac
@@ -113,6 +114,10 @@ stack_setup() {
             export LIMEN_KUBE_DIR="$STACK_STATE/kube"
             export LIMEN_EXTRA_JOIN_TOKENS=",worker:dev-only-kube-worker-join-token-9d4b7e1a6c3f2058:pool=kube" ;;
       tcp) files+=(-f "$here/stacks/tcp.yml") ;;
+      clouds)
+        # Not in STACK_NAMES: it adds two discovery workers and builds a stand-in, so only when named.
+        files+=(-f "$here/stacks/clouds.yml")
+        export LIMEN_EXTRA_JOIN_TOKENS="${LIMEN_EXTRA_JOIN_TOKENS:-},worker:dev-only-cloud-aws-worker-join-token-3b7d1e9f:pool=cloud-aws,worker:dev-only-clouds-worker-join-token-5e1f9a7c3b:pool=clouds" ;;
       public-cert)
         # Not in STACK_NAMES: it changes how every client trusts the proxy, so it is only on when named.
         if $scale; then echo "public-cert is not available with --scale" >&2; return 2; fi
@@ -159,6 +164,7 @@ stack_describe() {
     bots) echo "a fake CI identity issuer, to log in as a bot" ;;
     kube) echo "a Kubernetes cluster (k3s) and a worker that serves it (limen kube login)" ;;
     tcp) echo "a raw TCP echo target (limen tcp)" ;;
+    clouds) echo "stand-in AWS, Google Cloud and Azure accounts, connected, with discovery workers; only when named" ;;
     public-cert) echo "a stand-in public certificate on the proxy (ADR-0043); only when named, never by --yes" ;;
     web) echo "an HTTP app target for browser SSO and request auditing" ;;
   esac
@@ -422,13 +428,13 @@ YAML
 # Commands for what is running, ending with how to sign in. Needs stack_setup to have run.
 stack_endpoints() {
   ui_init
-  local scale=() s has_ssh=false has_db=false has_redis=false has_mongo=false has_search=false has_messaging=false has_obs=false has_tracing=false has_bots=false has_kube=false has_tcp=false has_web=false
+  local scale=() s has_ssh=false has_db=false has_redis=false has_mongo=false has_search=false has_messaging=false has_obs=false has_tracing=false has_bots=false has_kube=false has_tcp=false has_web=false has_clouds=false
   if [ "${1:-}" = --scale ]; then scale=(--scale); shift; fi
   for s in "$@"; do
-    case "$s" in ssh) has_ssh=true ;; db) has_db=true ;; redis) has_redis=true ;; mongo) has_mongo=true ;; search) has_search=true ;; messaging) has_messaging=true ;; observability) has_obs=true ;; tracing) has_tracing=true ;; bots) has_bots=true ;; kube) has_kube=true ;; tcp) has_tcp=true ;; web) has_web=true ;; esac
+    case "$s" in ssh) has_ssh=true ;; db) has_db=true ;; redis) has_redis=true ;; mongo) has_mongo=true ;; search) has_search=true ;; messaging) has_messaging=true ;; observability) has_obs=true ;; tracing) has_tracing=true ;; bots) has_bots=true ;; kube) has_kube=true ;; tcp) has_tcp=true ;; web) has_web=true ;; clouds) has_clouds=true ;; esac
   done
   local ca="${STACK_PUBLIC_CA:-$STACK_STATE/internal-ca.pem}" kc="$STACK_STATE/kubeconfig.json" row="  ${C_CYAN}%-12s${C_RESET} %s\n"
-  if $has_ssh || $has_db || $has_redis || $has_mongo || $has_search || $has_messaging || $has_kube || $has_tcp || $has_web; then
+  if $has_ssh || $has_db || $has_redis || $has_mongo || $has_search || $has_messaging || $has_kube || $has_tcp || $has_web || $has_clouds; then
     ui_section "Resources"
     $has_ssh && printf "$row" "SSH" "limen ssh web-staging-1"
     $has_db && printf "$row" "PostgreSQL" "limen db connect orders-staging" "MySQL" "limen db connect orders-mysql-staging"
@@ -438,6 +444,7 @@ stack_endpoints() {
     $has_messaging && printf "$row" "RabbitMQ" "limen mq connect events-rabbit-staging" "Kafka" "limen kafka connect events-kafka-staging"
     $has_kube && printf "$row" "Kubernetes" "limen kube login eks-staging --kubeconfig $kc && kubectl --kubeconfig $kc get pods -A"
     $has_tcp && printf "$row" "TCP" "limen tcp tcp-echo"
+    $has_clouds && printf "$row" "Clouds" "https://$STACK_PROXY/console/clouds (what discovery found, to accept), or limen admin discovery status"
     $has_web && printf "$row" "Web app" "limen web open web-demo"
   fi
   if $has_obs || $has_tracing || $has_bots; then
