@@ -19,12 +19,15 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
+use limen_policy::discovery::Source;
+use limen_policy::origin::Origin;
 use limen_proto::v1::{ListAccessRequestsRequest, ReviewInfo, ReviewItemInfo};
 use serde::Deserialize;
 use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
 use super::pages::{action_error, chrome, console, db_error};
+use super::resource_ui::{cloud_tabs, in_cloud};
 use super::views::{Chip, Chrome, chip_color, error_page, path_segment, time_text};
 use super::{Auth, html};
 use crate::access::{self, Who as AccessWho};
@@ -106,6 +109,8 @@ fn done_text(code: Option<&str>) -> Option<&'static str> {
 
 #[derive(Deserialize)]
 pub struct PageQuery {
+    /// Discovered resources: only this provider.
+    cloud: Option<String>,
     tab: Option<String>,
     resource: Option<String>,
     done: Option<String>,
@@ -934,6 +939,9 @@ fn shown_error(e: &str) -> String {
 }
 
 pub struct DiscoveredView {
+    pub origin: Option<Origin>,
+    /// The account and region it was found in.
+    pub place: String,
     pub key: String,
     pub name: String,
     pub kind: String,
@@ -959,6 +967,7 @@ pub struct DiscoveredView {
 #[template(path = "discovered.html")]
 pub struct DiscoveredPage {
     pub chrome: Chrome,
+    pub clouds: Vec<super::views::CloudTab>,
     pub notice: Option<&'static str>,
     pub error: Option<String>,
     pub items: Vec<DiscoveredView>,
@@ -1001,8 +1010,12 @@ pub async fn discovered_page(
         .iter()
         .filter(|i| i.state == "pending" || i.change_pending)
         .count();
+    let cloud = q.cloud.as_deref().filter(|c| !c.is_empty());
+    let origin = |i: &limen_proto::v1::DiscoveredInfo| Source::parse(&i.source).map(Origin::from);
+    let origins: Vec<_> = items.iter().map(origin).collect();
     let views: Vec<DiscoveredView> = items
         .iter()
+        .filter(|i| in_cloud(origin(i), cloud))
         .map(|i| {
             let (icon, kclass) = super::views::kind_icon(&i.kind);
             let mut labels: Vec<String> = i
@@ -1013,6 +1026,8 @@ pub async fn discovered_page(
                 .collect();
             labels.sort();
             DiscoveredView {
+                origin: origin(i),
+                place: format!("{} · {}", i.region, i.account),
                 key: i.key.clone(),
                 name: i.name.clone(),
                 kind: i.kind.clone(),
@@ -1044,6 +1059,12 @@ pub async fn discovered_page(
     html(
         DiscoveredPage {
             chrome: chrome(&state, &auth, "resources"),
+            clouds: cloud_tabs(&origins, cloud, |c| {
+                c.map_or_else(
+                    || "/console/discovered".to_owned(),
+                    |c| format!("/console/discovered?cloud={c}"),
+                )
+            }),
             notice: done_text(q.done.as_deref()),
             error: q.err.as_deref().map(shown_error),
             new: views.iter().filter(|v| v.ready).count(),

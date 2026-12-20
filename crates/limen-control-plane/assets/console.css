@@ -1121,3 +1121,9 @@ h2 .ml-auto { font-size: 13px; letter-spacing: 0; }
   table.workers td[data-label="Labels"] { flex-wrap: wrap; }
   table.workers .serves { flex: 1 0 100%; }
 }
+
+/* Cloud provider: its own row of tabs, and an account that never widens the table. */
+.tabs.clouds { display: flex; width: fit-content; }
+.place { max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hint.linked a { text-decoration: underline; text-underline-offset: 3px; }
+form.card.card-pad.bulk-form { padding: 18px 20px; }

@@ -37,3 +37,6 @@ Discovery (ADR-0027, ADR-0057) finds resources, but setting it up takes work tha
 
 ## Not verified
 - A check on a real account. **Everything here is unverified against real AWS, Google Cloud and Azure**; the Terraform passes `terraform validate`.
+
+## Addendum: showing where a resource is
+The console's resource pages and `limen admin discovery status` name the provider and service, and the console filters by provider. It comes from the discovery label, else the cloud's own domain in the address, else the cloud settings (`limen_policy::origin`). Nothing is shown rather than guessed, and no access decision uses it.

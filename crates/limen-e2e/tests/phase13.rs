@@ -29,6 +29,12 @@ spec:
   ssh: {{ address: "{target_addr}", host_key: "{host_key}" }}
   worker_selector: {{ pool: dev }}
 ---
+kind: resource
+version: v1
+metadata: {{ name: orders-db, labels: {{ env: prod }} }}
+spec:
+  postgres: {{ endpoint: "orders.abc.eu-west-1.rds.amazonaws.com:5432", region: eu-west-1, tls_ca_file: /etc/limen/rds.pem }}
+---
 kind: role
 version: v1
 metadata: {{ name: dev }}
@@ -868,6 +874,115 @@ async fn signed_in(r: &Rig, email: &str, groups: &[&str]) -> Browser {
     b
 }
 
+/// One resource found in each cloud, next to one written in policy: both pages
+/// name the provider and the service, and filter by it.
+async fn the_console_says_which_cloud(r: &Rig, admin: &mut Browser) {
+    let mut db = sqlx::PgConnection::connect(&r.d.db_url).await.expect("db");
+    for (source, account, region, name, kind, target) in [
+        (
+            "ec2",
+            "111122223333",
+            "eu-west-1",
+            "web-1",
+            "ssh",
+            "10.0.0.5:22",
+        ),
+        (
+            "gke",
+            "acme-prod",
+            "europe-west1",
+            "payments",
+            "kubernetes",
+            "acme-prod/europe-west1/payments",
+        ),
+        (
+            "azure_database",
+            "0a1b2c3d-0000-1111-2222-333344445555",
+            "westeurope",
+            "ledger",
+            "postgres",
+            "ledger.postgres.database.azure.com:5432",
+        ),
+    ] {
+        let proposal = serde_json::json!({
+            "name": name, "kind": kind, "target": target, "spec": {}, "blockers": [],
+            "labels": { "env": "prod", "limen.io/source": source },
+        });
+        let found = serde_json::json!({
+            "source": source, "account": account, "region": region, "provider_id": name,
+            "target": target, "tags": {}, "facts": {},
+        });
+        sqlx::query(
+            "INSERT INTO discovered_resources (key, document, matcher, source, account, region, provider_id, found, proposal, state, reported_by)
+             VALUES ($1, 'clouds', 0, $2, $3, $4, $5, $6, $7, 'pending', 'worker-1')",
+        )
+        .bind(format!("test:{source}:{name}"))
+        .bind(source)
+        .bind(account)
+        .bind(region)
+        .bind(name)
+        .bind(found)
+        .bind(proposal)
+        .execute(&mut db)
+        .await
+        .expect("a discovered resource");
+    }
+    let all = admin.get("/console/discovered").await.body;
+    for text in [
+        "EC2",
+        "GKE",
+        "Google Cloud",
+        "Azure",
+        "europe-west1 · acme-prod",
+    ] {
+        assert!(all.contains(text), "{text}: {all}");
+    }
+    let gcp = admin.get("/console/discovered?cloud=gcp").await.body;
+    assert!(gcp.contains("payments"), "{gcp}");
+    assert!(!gcp.contains("web-1") && !gcp.contains("ledger"), "{gcp}");
+
+    let all = admin.get("/console/resources").await.body;
+    assert!(all.contains("orders-db") && all.contains("web-prod"));
+    assert!(all.contains(">RDS<"), "{all}");
+    let aws = admin.get("/console/resources?cloud=aws").await.body;
+    assert!(aws.contains("orders-db") && !aws.contains("/console/resources/web-prod"));
+    let found = admin.get("/console/resources?q=rds").await.body;
+    assert!(found.contains("orders-db") && !found.contains("/console/resources/web-prod"));
+    let other = admin.get("/console/resources?cloud=none").await.body;
+    assert!(!other.contains("/console/resources/orders-db") && other.contains("web-prod"));
+    let detail = admin.get("/console/resources/orders-db").await.body;
+    assert!(detail.contains("AWS · RDS"), "{detail}");
+
+    // To look at them in a browser (docs/runbooks/console.md).
+    if let Ok(dir) = std::env::var("LIMEN_SAVE_CONSOLE_PAGES") {
+        let connect = "/console/discovered/connect?cloud=azure&account=0a1b2c3d-0000-1111-2222-333344445555&worker=0a1b2c3d-0000-1111-2222-333344445556&labels=pool%3Dprod";
+        for (page, path) in [
+            ("console/discovered", "/console/discovered"),
+            ("console/discovered/connect", connect),
+            ("console/resources", "/console/resources"),
+            (
+                "console/resources/orders-db",
+                "/console/resources/orders-db",
+            ),
+        ] {
+            let body = admin.get(path).await.body;
+            let csrf = body
+                .split("name=\"csrf\" value=\"")
+                .nth(1)
+                .and_then(|s| s.split('"').next());
+            let body = csrf.map_or_else(|| body.clone(), |c| body.replace(c, "fixture"));
+            let dir = std::path::Path::new(&dir).join(page);
+            std::fs::create_dir_all(&dir).expect("folder");
+            std::fs::write(dir.join("index.html"), body.trim_end().to_owned() + "\n")
+                .expect("page");
+        }
+    }
+    sqlx::query("DELETE FROM discovered_resources WHERE document = 'clouds'")
+        .execute(&mut db)
+        .await
+        .expect("cleanup");
+}
+
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_console_pages_for_the_workflows() {
@@ -1292,6 +1407,7 @@ async fn the_console_pages_for_the_workflows() {
         )
         .await;
     assert_eq!(forged.status, 403, "{}", forged.body);
+    the_console_says_which_cloud(&r, &mut admin).await;
     let discovered = admin.get("/console/discovered").await;
     let csrf = csrf_of(&discovered);
     let denied = dev

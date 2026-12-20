@@ -3,7 +3,10 @@
 
 use time::OffsetDateTime;
 
-use super::views::{Health, SortOption};
+use limen_policy::discovery::Provider;
+use limen_policy::origin::Origin;
+
+use super::views::{CloudTab, Health, SortOption};
 
 /// How the resources list is ordered. The default is by name; the other three need what only
 /// admins see (everyone's sessions, worker health), except `Recent`, which for everyone else is
@@ -106,9 +109,45 @@ pub fn sort_keys(keys: &mut [SortKey<'_>], sort: ResourceSort) {
     }
 }
 
+/// The `cloud` filter for what no provider is known for.
+pub const NO_CLOUD: &str = "none";
+
+/// Whether something from `origin` passes the `cloud` filter.
+#[must_use]
+pub fn in_cloud(origin: Option<Origin>, cloud: Option<&str>) -> bool {
+    cloud.is_none_or(|c| origin.map_or(NO_CLOUD, |o| o.provider.as_str()) == c)
+}
+
+/// The provider tabs for these resources, each with the link `href` gives it.
+/// Empty when none of them is known to be in a cloud: there is nothing to pick.
+#[must_use]
+pub fn cloud_tabs(
+    origins: &[Option<Origin>],
+    current: Option<&str>,
+    href: impl Fn(Option<&str>) -> String,
+) -> Vec<CloudTab> {
+    if origins.iter().all(Option::is_none) {
+        return Vec::new();
+    }
+    let tab = |value: Option<&str>, name| CloudTab {
+        href: href(value),
+        name,
+        count: origins.iter().filter(|o| in_cloud(**o, value)).count(),
+        current: current == value,
+    };
+    let mut tabs = vec![tab(None, "Any cloud")];
+    tabs.extend(Provider::ALL.map(|p| tab(Some(p.as_str()), p.label())));
+    tabs.push(tab(Some(NO_CLOUD), "Other"));
+    tabs.retain(|t| t.count > 0 || t.current);
+    tabs
+}
+
 /// The filters of one resources page, as a link.
+#[derive(Clone, Copy)]
 pub struct Filters<'a> {
     pub kind: Option<&'a str>,
+    /// A provider, or [`NO_CLOUD`].
+    pub cloud: Option<&'a str>,
     pub q: &'a str,
     pub labels: &'a [String],
     pub sort: ResourceSort,
@@ -124,6 +163,9 @@ impl Filters<'_> {
         let mut ser = url::form_urlencoded::Serializer::new(String::new());
         if let Some(k) = self.kind {
             ser.append_pair("kind", k);
+        }
+        if let Some(c) = self.cloud {
+            ser.append_pair("cloud", c);
         }
         if !self.q.is_empty() {
             ser.append_pair("q", self.q);
@@ -250,6 +292,7 @@ mod tests {
     fn the_unfiltered_page_is_the_plain_address() {
         let f = Filters {
             kind: None,
+            cloud: None,
             q: "",
             labels: &[],
             sort: ResourceSort::Name,
@@ -264,6 +307,7 @@ mod tests {
         let labels = vec!["env=prod".to_owned()];
         let f = Filters {
             kind: Some("ssh"),
+            cloud: Some("gcp"),
             q: "a&b c",
             labels: &labels,
             sort: ResourceSort::Recent,
@@ -272,7 +316,38 @@ mod tests {
         };
         assert_eq!(
             f.href(),
-            "/console/resources?kind=ssh&q=a%26b+c&label=env%3Dprod&sort=recent&attention=1&favourites=1"
+            "/console/resources?kind=ssh&cloud=gcp&q=a%26b+c&label=env%3Dprod&sort=recent&attention=1&favourites=1"
         );
+    }
+
+    #[test]
+    fn the_cloud_tabs_count_each_provider_and_need_one() {
+        use limen_policy::discovery::Source;
+        let href = |c: Option<&str>| c.unwrap_or("all").to_owned();
+        assert!(cloud_tabs(&[None, None], None, href).is_empty());
+        let origins = [
+            Some(Source::Ec2.into()),
+            Some(Source::Rds.into()),
+            Some(Source::Aks.into()),
+            None,
+        ];
+        let tabs = |current| {
+            cloud_tabs(&origins, current, href)
+                .into_iter()
+                .map(|t| (t.href, t.count, t.current))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            tabs(Some("azure")),
+            [
+                ("all".to_owned(), 4, false),
+                ("aws".to_owned(), 2, false),
+                ("azure".to_owned(), 1, true),
+                ("none".to_owned(), 1, false),
+            ]
+        );
+        // A filter that matches nothing still shows, so it can be turned off.
+        assert!(tabs(Some("gcp")).contains(&("gcp".to_owned(), 0, true)));
+        assert!(!in_cloud(origins[0], Some("made-up")));
     }
 }

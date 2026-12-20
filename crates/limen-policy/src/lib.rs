@@ -8,6 +8,7 @@ pub mod delegation;
 pub mod discovery;
 pub mod duration;
 pub mod model;
+pub mod origin;
 pub mod replay;
 pub mod schema;
 pub mod shadow;

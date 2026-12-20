@@ -402,6 +402,11 @@ pub async fn run(proxy: Option<&str>, command: AdminCommand) -> anyhow::Result<(
     Ok(())
 }
 
+/// The cloud and service a discovery source stands for.
+fn origin(source: &str) -> Option<limen_policy::origin::Origin> {
+    limen_policy::discovery::Source::parse(source).map(Into::into)
+}
+
 /// Discovered resources.
 async fn discovery(
     admin: &mut AdminClient<crate::api::Channel>,
@@ -437,6 +442,8 @@ async fn discovery(
                     .iter()
                     .map(|i| serde_json::json!({
                         "key": i.key, "name": i.name, "kind": i.kind, "state": i.state, "labels": i.labels,
+                        "provider": origin(&i.source).map(|o| o.provider.as_str()), "source": i.source,
+                        "account": i.account, "region": i.region,
                         "target": i.target, "change_pending": i.change_pending, "changes": i.changes,
                         "blockers": i.blockers, "document": i.document,
                     }))
@@ -448,7 +455,7 @@ async fn discovery(
                 ui::info("Nothing discovered yet.");
                 return Ok(());
             }
-            let rows: Vec<[String; 5]> = items
+            let rows: Vec<[String; 6]> = items
                 .iter()
                 .map(|i| {
                     let state = match (i.state.as_str(), i.change_pending) {
@@ -473,13 +480,14 @@ async fn discovery(
                     [
                         ui::bold(&i.name),
                         ui::kind_label(&i.kind),
+                        origin(&i.source).map_or_else(|| i.source.clone(), |o| o.to_string()),
                         state,
                         ui::dim(&i.key),
                         note,
                     ]
                 })
                 .collect();
-            ui::print_table(["name", "kind", "state", "key", "labels"], &rows);
+            ui::print_table(["name", "kind", "cloud", "state", "key", "labels"], &rows);
             for i in items.iter().filter(|i| i.change_pending) {
                 for c in &i.changes {
                     anstream::println!("  {} {}", ui::bold(&i.name), c);

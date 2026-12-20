@@ -5,6 +5,7 @@
 use askama::Template;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use limen_policy::origin::Origin;
 use time::OffsetDateTime;
 
 use super::store::{SessionRow, UserRow};
@@ -1593,6 +1594,14 @@ pub struct KindTab {
     pub current: bool,
 }
 
+/// One choice of the provider filter.
+pub struct CloudTab {
+    pub href: String,
+    pub name: &'static str,
+    pub count: usize,
+    pub current: bool,
+}
+
 /// A `key=value` label that links to the resources page filtered by it.
 pub struct LabelLink {
     pub text: String,
@@ -1617,6 +1626,8 @@ impl Stamp {
 
 pub struct ResourceRow {
     pub name: String,
+    /// The cloud and service it is in, where that is known.
+    pub origin: Option<Origin>,
     pub path: String,
     pub kind: String,
     pub icon: &'static str,
@@ -1660,6 +1671,8 @@ pub struct SortOption {
 #[template(path = "resources.html")]
 pub struct ResourcesPage {
     pub chrome: Chrome,
+    pub clouds: Vec<CloudTab>,
+    pub cloud_value: String,
     pub kinds: Vec<KindTab>,
     pub all_selected: bool,
     pub all_href: String,
@@ -1709,6 +1722,9 @@ pub struct DetailTab {
 #[template(path = "resource.html")]
 pub struct ResourcePage {
     pub chrome: Chrome,
+    pub origin: Option<Origin>,
+    /// Discovered resources: the account and region they were found in.
+    pub place: String,
     /// The viewer can ask for this resource (ADR-0025).
     pub can_request: bool,
     /// Who can reach it, for admins and auditors (ADR-0028).

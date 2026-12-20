@@ -23,9 +23,9 @@
 {% if let Some(f) = files %}
 <h2>1. Read-only access: main.tf</h2>
 <p class="hint">Read it, then apply it with Terraform, signed in to that account.</p>
-<div class="card card-pad"><button type="button" class="secondary" data-copy="{{ f.terraform }}" aria-label="Copy main.tf"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#copy"/></svg>Copy</button><pre>{{ f.terraform }}</pre></div>
+<div class="card card-pad"><button type="button" class="secondary" data-copy="{{ f.terraform }}" aria-label="Copy main.tf"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#copy"/></svg>Copy</button><pre tabindex="0">{{ f.terraform }}</pre></div>
 <h2>2. Discovery document: discovery.yaml</h2>
-<p class="hint">Add it to your policy. Then start the workers with <code>--discovery</code>. What they find waits under <a href="/console/discovered">Discovered</a>.</p>
-<div class="card card-pad"><button type="button" class="secondary" data-copy="{{ f.document }}" aria-label="Copy discovery.yaml"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#copy"/></svg>Copy</button><pre>{{ f.document }}</pre></div>
+<p class="hint linked">Add it to your policy. Then start the workers with <code>--discovery</code>. What they find waits under <a href="/console/discovered">Discovered</a>.</p>
+<div class="card card-pad"><button type="button" class="secondary" data-copy="{{ f.document }}" aria-label="Copy discovery.yaml"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#copy"/></svg>Copy</button><pre tabindex="0">{{ f.document }}</pre></div>
 {% endif %}
 {% endblock %}
