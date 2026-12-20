@@ -8,10 +8,12 @@ use std::path::PathBuf;
 use limen_core::secret::Secret;
 use serde_json::Value;
 
-use crate::db::sigv4::uri_encode;
+use crate::Token;
 
 /// The Azure Resource Manager API, which discovery reads.
-const MANAGEMENT: &str = "https://management.azure.com";
+pub const MANAGEMENT: &str = "https://management.azure.com";
+/// Blob Storage data access.
+pub const STORAGE: &str = "https://storage.azure.com";
 const AKS_API_VERSION: &str = "2024-09-01";
 
 /// What the AKS workload identity webhook puts in a pod.
@@ -67,57 +69,72 @@ impl Azure {
         })
     }
 
-    /// A token for the Resource Manager API.
-    pub async fn management_token(&self) -> Result<Secret<String>, String> {
+    /// The identity this process runs as: AKS workload identity if the pod has
+    /// it, else the machine's managed identity (`AZURE_CLIENT_ID` picks a
+    /// user-assigned one).
+    pub fn from_env(endpoint: Option<&str>) -> Result<Self, String> {
+        let client_id = std::env::var("AZURE_CLIENT_ID")
+            .ok()
+            .filter(|v| !v.is_empty());
+        Self::new(endpoint, Federated::from_env(), client_id)
+    }
+
+    /// The same, as another managed identity this process may also use.
+    #[must_use]
+    pub fn with_client_id(mut self, client_id: &str) -> Self {
+        if let Some(f) = &mut self.federated {
+            client_id.clone_into(&mut f.client_id);
+        }
+        self.client_id = Some(client_id.to_owned());
+        self
+    }
+
+    /// A token for `resource` ([`MANAGEMENT`], [`STORAGE`]).
+    pub async fn token(&self, resource: &str) -> Result<Token, String> {
         match &self.federated {
-            Some(f) => self.federated_token(f).await,
-            None => self.metadata_token().await,
+            Some(f) => self.federated_token(f, resource).await,
+            None => self.metadata_token(resource).await,
         }
     }
 
-    async fn federated_token(&self, f: &Federated) -> Result<Secret<String>, String> {
+    async fn federated_token(&self, f: &Federated, resource: &str) -> Result<Token, String> {
         const WHAT: &str = "Entra token exchange";
         // Read every time: the kubelet rotates it.
         let assertion = tokio::fs::read_to_string(&f.token_file)
             .await
             .map(Secret::new)
             .map_err(|e| format!("reading {}: {e}", f.token_file.display()))?;
-        let url = parse(&format!(
-            "{}/{}/oauth2/v2.0/token",
-            self.login,
-            uri_encode(&f.tenant_id, true)
-        ))?;
-        let body = form(&[
+        let mut url = parse(&self.login)?;
+        url.path_segments_mut()
+            .map_err(|()| "bad Entra address")?
+            .extend([f.tenant_id.as_str(), "oauth2", "v2.0", "token"]);
+        let scope = format!("{resource}/.default");
+        let req = self.api.post(url).form(&[
             ("grant_type", "client_credentials"),
-            ("client_id", &f.client_id),
-            ("scope", &format!("{MANAGEMENT}/.default")),
+            ("client_id", f.client_id.as_str()),
+            ("scope", scope.as_str()),
             (
                 "client_assertion_type",
                 "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
             ),
             ("client_assertion", assertion.expose().trim()),
         ]);
-        let req = self
-            .api
-            .post(url)
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(body);
-        super::token_in(&super::token_json(req, WHAT).await?, "access_token", WHAT)
+        Token::from_oauth(&super::token_json(req, WHAT).await?, WHAT)
     }
 
-    async fn metadata_token(&self) -> Result<Secret<String>, String> {
+    async fn metadata_token(&self, resource: &str) -> Result<Token, String> {
         const WHAT: &str = "Azure metadata service";
         let mut url = parse(&format!("{}/metadata/identity/oauth2/token", self.metadata))?;
         {
             let mut q = url.query_pairs_mut();
             q.append_pair("api-version", "2018-02-01")
-                .append_pair("resource", &format!("{MANAGEMENT}/"));
+                .append_pair("resource", &format!("{resource}/"));
             if let Some(id) = &self.client_id {
                 q.append_pair("client_id", id);
             }
         }
         let req = self.direct.get(url).header("Metadata", "true");
-        super::token_in(&super::token_json(req, WHAT).await?, "access_token", WHAT)
+        Token::from_oauth(&super::token_json(req, WHAT).await?, WHAT)
     }
 
     /// Every AKS cluster of `subscription` in `region`.
@@ -159,14 +176,6 @@ fn next_page(current: &reqwest::Url, next: &str) -> Result<reqwest::Url, String>
 
 fn parse(url: &str) -> Result<reqwest::Url, String> {
     reqwest::Url::parse(url).map_err(|e| e.to_string())
-}
-
-fn form(fields: &[(&str, &str)]) -> String {
-    fields
-        .iter()
-        .map(|(k, v)| format!("{}={}", uri_encode(k, false), uri_encode(v, false)))
-        .collect::<Vec<_>>()
-        .join("&")
 }
 
 /// An AKS cluster that accepts connections.

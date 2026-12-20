@@ -2,12 +2,21 @@
 //! and GKE with Workload Identity Federation, which answers at the same
 //! address), impersonation of a service account, and GKE cluster listing.
 
+use std::time::Duration;
+
 use limen_core::secret::Secret;
 use serde_json::{Value, json};
 
-/// What discovery asks for. GKE's list call accepts no narrower scope; the
-/// service account's IAM role is what makes it read-only.
+use crate::Token;
+
+/// What discovery asks for, and what impersonation needs. GKE's list call
+/// accepts no narrower scope; the service account's IAM role is what makes it
+/// read-only.
 pub const SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
+/// Reading and writing objects.
+pub const STORAGE: &str = "https://www.googleapis.com/auth/devstorage.read_write";
+/// Reading objects.
+pub const STORAGE_READ: &str = "https://www.googleapis.com/auth/devstorage.read_only";
 
 #[derive(Debug, Clone)]
 pub struct Gcp {
@@ -31,38 +40,45 @@ impl Gcp {
         })
     }
 
-    /// The token of the identity the worker runs as.
-    pub async fn own_token(&self) -> Result<Secret<String>, String> {
+    /// The token of the identity this process runs as.
+    pub async fn own_token(&self, scope: &str) -> Result<Token, String> {
         const WHAT: &str = "Google metadata server";
         let mut url = parse(&format!(
             "{}/computeMetadata/v1/instance/service-accounts/default/token",
             self.metadata
         ))?;
-        url.query_pairs_mut().append_pair("scopes", SCOPE);
+        url.query_pairs_mut().append_pair("scopes", scope);
         let req = self.direct.get(url).header("Metadata-Flavor", "Google");
-        super::token_in(&super::token_json(req, WHAT).await?, "access_token", WHAT)
+        Token::from_oauth(&super::token_json(req, WHAT).await?, WHAT)
     }
 
-    /// A 15-minute token for `service_account`, which must let the worker's
-    /// own identity impersonate it (`roles/iam.serviceAccountTokenCreator`).
+    /// A token for `service_account`, which must let this process's own
+    /// identity impersonate it (`roles/iam.serviceAccountTokenCreator`).
     pub async fn impersonate(
         &self,
         own: &Secret<String>,
         service_account: &str,
-    ) -> Result<Secret<String>, String> {
+        scope: &str,
+        lifetime: Duration,
+    ) -> Result<Token, String> {
         const WHAT: &str = "iamcredentials generateAccessToken";
         let url = parse(&format!(
             "{}/v1/projects/-/serviceAccounts/{service_account}:generateAccessToken",
             self.iam
         ))?;
-        let body = json!({ "scope": [SCOPE], "lifetime": "900s" }).to_string();
+        let body =
+            json!({ "scope": [scope], "lifetime": format!("{}s", lifetime.as_secs()) }).to_string();
         let req = self
             .api
             .post(url)
             .bearer_auth(own.expose())
             .header("content-type", "application/json")
             .body(body);
-        super::token_in(&super::token_json(req, WHAT).await?, "accessToken", WHAT)
+        let v = super::token_json(req, WHAT).await?;
+        Ok(Token {
+            secret: super::token_in(&v, "accessToken", WHAT)?,
+            lifetime,
+        })
     }
 
     /// Every GKE cluster of `project` in `region`, regional and zonal.

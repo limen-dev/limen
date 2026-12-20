@@ -7,7 +7,6 @@
 pub mod aws;
 pub mod clouds;
 pub mod sources;
-pub mod xml;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};

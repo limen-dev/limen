@@ -4,7 +4,6 @@
 
 pub mod amqp;
 pub mod broker;
-pub mod cloud;
 pub mod db;
 pub mod dial;
 pub mod discovery;

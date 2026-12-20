@@ -1,12 +1,18 @@
-//! The worker's identity on Google Cloud and Azure, and bounded, read-only
-//! JSON calls with it (ADR-0057). Small HTTP clients rather than the vendors'
+//! Limen's identity on Google Cloud and Azure, and the few bounded calls it
+//! makes there (ADR-0057): cluster lists for discovery, and audit storage. Small HTTP clients rather than the vendors'
 //! SDKs, as for AWS (ADR-0027).
 //!
 //! **Unverified against the real services**: the requests and answers follow
 //! the vendors' documentation and are tested against local stand-ins.
 
 pub mod azure;
+pub mod blob;
 pub mod gcp;
+pub mod gcs;
+mod identity;
+pub mod xml;
+
+pub use identity::{Identity, Token, Tokens};
 
 use std::time::Duration;
 
@@ -46,11 +52,26 @@ pub(crate) fn api_client() -> Result<reqwest::Client, String> {
 /// carries the status and the provider's error code and message, never the
 /// body: a token endpoint's answer is a credential.
 async fn json(req: reqwest::RequestBuilder, what: &str, max: usize) -> Result<Value, String> {
-    let mut resp = req
+    let resp = req
         .send()
         .await
         .map_err(|e| format!("{what}: {}", e.without_url()))?;
     let status = resp.status();
+    let body = read(resp, what, max).await?;
+    let parsed: Option<Value> = serde_json::from_slice(&body).ok();
+    if status.is_success() {
+        return parsed.ok_or_else(|| format!("{what}: the answer is not JSON"));
+    }
+    let detail = parsed.as_ref().map(error_detail).unwrap_or_default();
+    Err(format!("{what}: {status}{detail}"))
+}
+
+/// A body of at most `max` bytes, given up on as soon as it passes that.
+pub(crate) async fn read(
+    mut resp: reqwest::Response,
+    what: &str,
+    max: usize,
+) -> Result<Vec<u8>, String> {
     let mut body = Vec::new();
     while let Some(chunk) = resp
         .chunk()
@@ -62,12 +83,7 @@ async fn json(req: reqwest::RequestBuilder, what: &str, max: usize) -> Result<Va
         }
         body.extend_from_slice(&chunk);
     }
-    let parsed: Option<Value> = serde_json::from_slice(&body).ok();
-    if status.is_success() {
-        return parsed.ok_or_else(|| format!("{what}: the answer is not JSON"));
-    }
-    let detail = parsed.as_ref().map(error_detail).unwrap_or_default();
-    Err(format!("{what}: {status}{detail}"))
+    Ok(body)
 }
 
 /// `{"error": {"code"|"status", "message"}}` (both APIs) or
@@ -133,4 +149,85 @@ pub(crate) fn string_map(v: &Value) -> std::collections::BTreeMap<String, String
         .flatten()
         .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
         .collect()
+}
+
+/// How an object upload ended. Uploads are create-only: on both clouds a
+/// retention rule may forbid replacing an object, so nothing here relies on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Put {
+    Created,
+    /// The name is taken. The object there was not touched.
+    Exists,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GetError {
+    /// Larger than asked for; nothing was read into memory.
+    TooLarge(u64),
+    Failed(String),
+}
+
+impl std::fmt::Display for GetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GetError::TooLarge(n) => write!(f, "the object is too large ({n} bytes)"),
+            GetError::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
+impl std::error::Error for GetError {}
+
+/// What to upload.
+#[derive(Debug)]
+pub enum Upload<'a> {
+    Bytes(Vec<u8>),
+    File(&'a std::path::Path),
+}
+
+impl Upload<'_> {
+    /// The body, its length, and how long to allow for it: 30 seconds, and
+    /// more for a large file on a slow link.
+    async fn open(self) -> Result<(reqwest::Body, u64, Duration), String> {
+        let (body, len) = match self {
+            Upload::Bytes(b) => {
+                let len = u64::try_from(b.len()).map_err(|e| e.to_string())?;
+                (reqwest::Body::from(b), len)
+            }
+            Upload::File(path) => {
+                let err = |e: std::io::Error| format!("reading {}: {e}", path.display());
+                let file = tokio::fs::File::open(path).await.map_err(err)?;
+                let len = file.metadata().await.map_err(err)?.len();
+                (reqwest::Body::from(file), len)
+            }
+        };
+        Ok((body, len, TIMEOUT + Duration::from_secs(len / (256 * 1024))))
+    }
+}
+
+/// Read an object, refusing one over `max` bytes before its body.
+async fn object(req: reqwest::RequestBuilder, what: &str, max: usize) -> Result<Vec<u8>, GetError> {
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| GetError::Failed(format!("{what}: {}", e.without_url())))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(GetError::Failed(format!("{what}: {status}")));
+    }
+    if let Some(len) = resp.content_length()
+        && usize::try_from(len).map_or(true, |n| n > max)
+    {
+        return Err(GetError::TooLarge(len));
+    }
+    read(resp, what, max).await.map_err(GetError::Failed)
+}
+
+/// Object names go into request paths: one with an empty, `.` or `..` segment
+/// would name another object than the one asked for.
+fn check_key(key: &str) -> Result<(), String> {
+    if key.split('/').any(|s| matches!(s, "" | "." | "..")) {
+        return Err(format!("not a usable object name: {key:?}"));
+    }
+    Ok(())
 }

@@ -9,8 +9,8 @@ use base64::Engine as _;
 use limen_policy::discovery::{DiscoveryMatch, Found, Source};
 
 use super::aws::{Aws, indexed};
-use super::xml::Node;
 use crate::db::sigv4::Credentials;
+use limen_cloud::xml::Node;
 
 /// Most pages of one listing: a bound, not an expectation.
 const MAX_PAGES: usize = 50;

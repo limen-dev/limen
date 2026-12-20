@@ -85,5 +85,12 @@ for d in "StatefulSet control-plane-core" "Deployment proxy-public" "Deployment 
   doc ${d% *} ${d#* } <<<"$out" | grep -q 'allowPrivilegeEscalation: false' || fail "${d}: privilege escalation is not disabled"
 done
 
+# 7. The audit trail goes to exactly one bucket, in any of the three clouds.
+out="$(render "${base[@]}" --set controlPlanes.core.auditS3Bucket= --set controlPlanes.core.auditAzureContainer=acmeaudit/trail)"
+grep -q 'name: LIMEN_AUDIT_AZURE_CONTAINER, value: "acmeaudit/trail"' <<<"$out" || fail "auditAzureContainer was ignored"
+grep -q 'LIMEN_AUDIT_S3_BUCKET' <<<"$out" && fail "an S3 bucket was set next to the Azure container"
+render "${base[@]}" --set controlPlanes.core.auditGcsBucket=b >/dev/null 2>&1 && fail "two audit buckets rendered"
+render "${base[@]}" --set controlPlanes.core.auditS3Bucket= >/dev/null 2>&1 && fail "no audit bucket rendered"
+
 if [ "$failures" -ne 0 ]; then echo "$failures check(s) failed" >&2; exit 1; fi
 echo "chart render checks ok"

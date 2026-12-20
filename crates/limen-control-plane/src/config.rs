@@ -1,6 +1,7 @@
 //! Control plane configuration. Every flag also reads from a `LIMEN_*`
 //! environment variable, which is how the containers are configured.
 
+use crate::store::StoreSpec;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -264,7 +265,18 @@ pub struct Config {
     #[arg(long, env = "LIMEN_AUDIT_S3_BUCKET")]
     pub audit_s3_bucket: Option<String>,
 
-    /// Key prefix inside the bucket, for example `limen/`.
+    /// Cloud Storage bucket for audit batches and session recordings, instead
+    /// of S3 (ADR-0057). Uses the identity the control plane runs as.
+    #[arg(long, env = "LIMEN_AUDIT_GCS_BUCKET")]
+    pub audit_gcs_bucket: Option<String>,
+
+    /// Azure Blob Storage container for audit batches and session recordings,
+    /// instead of S3: `<storage account>/<container>` (ADR-0057). Uses the
+    /// identity the control plane runs as.
+    #[arg(long, env = "LIMEN_AUDIT_AZURE_CONTAINER", value_parser = StoreSpec::parse_azure)]
+    pub audit_azure_container: Option<StoreSpec>,
+
+    /// Key prefix inside the bucket, for example `limen/`. Applies to every store.
     #[arg(long, env = "LIMEN_AUDIT_S3_PREFIX", default_value = "")]
     pub audit_s3_prefix: String,
 
@@ -291,6 +303,18 @@ pub struct Config {
     /// and hands the caller short-lived credentials. Needs `sts:AssumeRole`.
     #[arg(long, env = "LIMEN_AUDIT_VERIFIER_ROLE_ARN")]
     pub audit_verifier_role_arn: Option<String>,
+
+    /// Cloud Storage: the service account `limen audit verify` reads the bucket
+    /// as. The control plane impersonates it and hands the caller a short-lived
+    /// read-only token.
+    #[arg(long, env = "LIMEN_AUDIT_VERIFIER_SERVICE_ACCOUNT")]
+    pub audit_verifier_service_account: Option<String>,
+
+    /// Blob Storage: the client id of the managed identity `limen audit verify`
+    /// reads the container as. Give it read access to that container only: the
+    /// caller gets its token, and Azure, not Limen, decides how long it lasts.
+    #[arg(long, env = "LIMEN_AUDIT_VERIFIER_AZURE_CLIENT_ID")]
+    pub audit_verifier_azure_client_id: Option<String>,
 
     /// The S3 endpoint verifiers should use, if it differs from the control
     /// plane's own (a VPC endpoint for the control plane, a public one for
@@ -320,6 +344,15 @@ pub struct Config {
     /// the audit bucket's path-style setting.
     #[arg(long, env = "LIMEN_AUDIT_OCSF_S3_BUCKET")]
     pub audit_ocsf_s3_bucket: Option<String>,
+
+    /// Cloud Storage bucket for the OCSF projection, instead of S3.
+    #[arg(long, env = "LIMEN_AUDIT_OCSF_GCS_BUCKET")]
+    pub audit_ocsf_gcs_bucket: Option<String>,
+
+    /// Azure Blob Storage container for the OCSF projection, instead of S3:
+    /// `<storage account>/<container>`.
+    #[arg(long, env = "LIMEN_AUDIT_OCSF_AZURE_CONTAINER", value_parser = StoreSpec::parse_azure)]
+    pub audit_ocsf_azure_container: Option<StoreSpec>,
 
     /// S3 endpoint for the OCSF bucket, if it differs from `--audit-s3-endpoint`
     /// (another account or region, or an S3-compatible store in development).
@@ -646,18 +679,110 @@ impl Config {
         Ok(())
     }
 
+    /// Where the audit trail and recordings go, if to a bucket.
+    #[must_use]
+    pub fn audit_store(&self) -> Option<StoreSpec> {
+        self.audit_s3_bucket
+            .clone()
+            .map(StoreSpec::S3)
+            .or_else(|| self.audit_gcs_bucket.clone().map(StoreSpec::Gcs))
+            .or_else(|| self.audit_azure_container.clone())
+    }
+
+    /// Where the OCSF projection goes, if anywhere.
+    #[must_use]
+    pub fn audit_ocsf_store(&self) -> Option<StoreSpec> {
+        self.audit_ocsf_s3_bucket
+            .clone()
+            .map(StoreSpec::S3)
+            .or_else(|| self.audit_ocsf_gcs_bucket.clone().map(StoreSpec::Gcs))
+            .or_else(|| self.audit_ocsf_azure_container.clone())
+    }
+
+    /// Refuses two stores for one trail, and S3 settings on another store:
+    /// ignoring a KMS key would store recordings without the key asked for.
+    pub fn check_stores(&self) -> Result<(), String> {
+        for (s3, gcs, azure, kms, what) in [
+            (
+                self.audit_s3_bucket.is_some(),
+                &self.audit_gcs_bucket,
+                self.audit_azure_container.is_some(),
+                self.audit_s3_kms_key.is_some(),
+                "audit",
+            ),
+            (
+                self.audit_ocsf_s3_bucket.is_some(),
+                &self.audit_ocsf_gcs_bucket,
+                self.audit_ocsf_azure_container.is_some(),
+                self.audit_ocsf_s3_kms_key.is_some(),
+                "audit-ocsf",
+            ),
+        ] {
+            if [s3, gcs.is_some(), azure]
+                .into_iter()
+                .filter(|set| *set)
+                .count()
+                > 1
+            {
+                return Err(format!(
+                    "set only one of --{what}-s3-bucket, --{what}-gcs-bucket and --{what}-azure-container"
+                ));
+            }
+            if kms && (gcs.is_some() || azure) {
+                return Err(format!(
+                    "--{what}-s3-kms-key is for S3; on Cloud Storage and Blob Storage set the bucket's default key"
+                ));
+            }
+            let name_ok = |n: &str| {
+                (3..=222).contains(&n.len())
+                    && n.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b)
+                    })
+            };
+            if let Some(bad) = gcs.as_deref().filter(|n| !name_ok(n)) {
+                return Err(format!("{bad:?} is not a Cloud Storage bucket name"));
+            }
+        }
+        let ocsf = self.audit_ocsf_store();
+        if ocsf.is_some() && !matches!(ocsf, Some(StoreSpec::S3(_))) && ocsf == self.audit_store() {
+            return Err("the OCSF bucket must not be the audit bucket: whoever reads the SIEM feed would be able to read recordings".into());
+        }
+        Ok(())
+    }
+
     /// Refuses OCSF settings that would weaken the audit bucket's protection
     /// or could never take effect (ADR-0049).
     pub fn check_ocsf(&self) -> Result<(), String> {
-        let Some(bucket) = &self.audit_ocsf_s3_bucket else {
-            if self.audit_ocsf_s3_kms_key.is_some()
+        if self.audit_ocsf_store().is_none()
+            && (self.audit_ocsf_s3_kms_key.is_some()
                 || self.audit_ocsf_s3_endpoint.is_some()
-                || !self.audit_ocsf_s3_prefix.is_empty()
-            {
-                return Err("the other --audit-ocsf-s3-* flags need --audit-ocsf-s3-bucket".into());
-            }
+                || !self.audit_ocsf_s3_prefix.is_empty())
+        {
+            return Err("the other --audit-ocsf-s3-* flags need --audit-ocsf-s3-bucket".into());
+        }
+        if let Some(bucket) = &self.audit_ocsf_s3_bucket {
+            self.check_ocsf_s3(bucket)?;
+        }
+        if self.audit_ocsf_store().is_none() {
             return Ok(());
-        };
+        }
+        let prefix = &self.audit_ocsf_s3_prefix;
+        if prefix.starts_with('/') || (!prefix.is_empty() && !prefix.ends_with('/')) {
+            return Err(
+                "--audit-ocsf-s3-prefix must be empty, or end in `/` and not start with one".into(),
+            );
+        }
+        if self.audit_ocsf_max_lag_bytes >= self.audit_spool_max_bytes {
+            return Err(format!(
+                "--audit-ocsf-max-lag-bytes ({}) must be below --audit-spool-max-bytes ({}), or the OCSF sink could still fill the spool",
+                self.audit_ocsf_max_lag_bytes, self.audit_spool_max_bytes
+            ));
+        }
+        Ok(())
+    }
+
+    /// The OCSF bucket and key must not be the audit trail's.
+    fn check_ocsf_s3(&self, bucket: &str) -> Result<(), String> {
         if bucket.trim().is_empty() {
             return Err("--audit-ocsf-s3-bucket is empty".into());
         }
@@ -703,18 +828,6 @@ impl Config {
                 "--audit-ocsf-s3-kms-key must not be the audit KMS key: it also protects recordings"
                     .into(),
             );
-        }
-        let prefix = &self.audit_ocsf_s3_prefix;
-        if prefix.starts_with('/') || (!prefix.is_empty() && !prefix.ends_with('/')) {
-            return Err(
-                "--audit-ocsf-s3-prefix must be empty, or end in `/` and not start with one".into(),
-            );
-        }
-        if self.audit_ocsf_max_lag_bytes >= self.audit_spool_max_bytes {
-            return Err(format!(
-                "--audit-ocsf-max-lag-bytes ({}) must be below --audit-spool-max-bytes ({}), or the OCSF sink could still fill the spool",
-                self.audit_ocsf_max_lag_bytes, self.audit_spool_max_bytes
-            ));
         }
         Ok(())
     }
@@ -939,6 +1052,38 @@ mod tests {
         let over = parse_with(&["--default-cert-ttl=2h", "--max-cert-ttl=1h"]).expect("parses");
         let err = over.check_cert_ttls().expect_err("above the max");
         assert!(err.contains("--default-cert-ttl"), "{err}");
+    }
+
+    #[test]
+    fn one_store_per_trail_and_no_s3_settings_on_another() {
+        let check = |extra: &[&str]| {
+            let c = parse_with(extra).expect("parses");
+            c.check_stores().and_then(|()| c.check_ocsf())
+        };
+        let azure = "--audit-azure-container=acmeaudit/trail";
+        assert!(check(&["--audit-gcs-bucket=acme-audit"]).is_ok());
+        assert!(check(&[azure]).is_ok());
+        assert!(check(&[azure, "--audit-ocsf-azure-container=acmeaudit/siem"]).is_ok());
+        assert!(check(&["--audit-ocsf-gcs-bucket=siem", "--audit-ocsf-s3-prefix=x/"]).is_ok());
+        for (bad, why) in [
+            (vec![azure, "--audit-s3-bucket=a"], "only one"),
+            (vec![azure, "--audit-s3-kms-key=k"], "is for S3"),
+            (vec!["--audit-gcs-bucket=a/../b"], "not a Cloud Storage"),
+            (
+                vec![azure, "--audit-ocsf-azure-container=acmeaudit/trail"],
+                "must not be the audit bucket",
+            ),
+            (
+                vec!["--audit-gcs-bucket=one", "--audit-ocsf-gcs-bucket=one"],
+                "must not be the audit bucket",
+            ),
+        ] {
+            let err = check(&bad).expect_err(why);
+            assert!(err.contains(why), "{why}: {err}");
+        }
+        for bad in ["trail", "Acme/trail", "acmeaudit/a/b", "acmeaudit/"] {
+            assert!(parse_with(&[&format!("--audit-azure-container={bad}")]).is_err());
+        }
     }
 
     #[test]

@@ -16,6 +16,7 @@ path = "src/lib.rs"
 
 [dependencies]
 limen-audit.workspace = true
+limen-cloud.workspace = true
 limen-component.workspace = true
 limen-policy.workspace = true
 limen-session.workspace = true

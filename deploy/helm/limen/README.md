@@ -63,7 +63,9 @@ Values without a default fail the install with a message naming them: the OIDC i
 | controlPlaneDefaults.terminationGracePeriodSeconds | int | `45` | Must exceed drainTimeout by enough to finish the drain and the handoff. |
 | controlPlaneDefaults.oidc.issuer | string | `""` | OIDC issuer URL. REQUIRED. |
 | controlPlaneDefaults.oidc.clientId | string | `""` | OIDC client id. REQUIRED. |
-| controlPlaneDefaults.auditS3Bucket | string | `""` | Audit S3 bucket name. REQUIRED. |
+| controlPlaneDefaults.auditS3Bucket | string | `""` | S3 bucket for the audit trail and recordings. Exactly one of this, auditGcsBucket and auditAzureContainer is REQUIRED. |
+| controlPlaneDefaults.auditGcsBucket | string | `""` | Cloud Storage bucket for the audit trail and recordings, instead of S3. |
+| controlPlaneDefaults.auditAzureContainer | string | `""` | Azure Blob Storage container for the audit trail and recordings, instead of S3: `<storage account>/<container>`. |
 | controlPlaneDefaults.kms | object | `{"internalCaKey":"","sshHostCaKey":"","sshUserCaKey":"","userCaKey":""}` | ARNs of the four KMS signing keys of the KMS CA backend (ADR-0020). |
 | controlPlaneDefaults.databaseSecret | string | `""` | Secret with the database URL. Empty uses existingSecrets.database. |
 | controlPlaneDefaults.spool.size | string | `"10Gi"` | Size of the volume that holds the audit spool (`durable` mode). |

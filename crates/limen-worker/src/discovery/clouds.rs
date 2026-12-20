@@ -2,12 +2,15 @@
 //! calls are read-only lists, made with the worker's own identity or, on
 //! Google Cloud, a service account it may impersonate.
 
+use limen_cloud::azure::{Azure, MANAGEMENT};
+use limen_cloud::gcp::{Gcp, SCOPE};
 use limen_core::secret::Secret;
 use limen_policy::discovery::{DiscoveryAccount, DiscoveryMatch, Found, Provider, Source};
 
 use super::sources::found;
-use crate::cloud::azure::{Azure, Federated};
-use crate::cloud::gcp::Gcp;
+
+/// How long an impersonated token lasts: a scan, not a day.
+const TOKEN_LIFETIME: std::time::Duration = std::time::Duration::from_mins(15);
 
 /// One project or subscription, and the token to read it with.
 #[derive(Debug)]
@@ -32,9 +35,13 @@ pub async fn open(
         Provider::Aws => Err("AWS accounts are scanned with SigV4".into()),
         Provider::Gcp => {
             let gcp = Gcp::new(endpoint)?;
-            let own = gcp.own_token().await?;
+            let own = gcp.own_token(SCOPE).await?.secret;
             let token = match &account.service_account {
-                Some(sa) => gcp.impersonate(&own, sa).await?,
+                Some(sa) => {
+                    gcp.impersonate(&own, sa, SCOPE, TOKEN_LIFETIME)
+                        .await?
+                        .secret
+                }
                 None => own,
             };
             Ok(Scope {
@@ -43,11 +50,8 @@ pub async fn open(
             })
         }
         Provider::Azure => {
-            let client_id = std::env::var("AZURE_CLIENT_ID")
-                .ok()
-                .filter(|v| !v.is_empty());
-            let azure = Azure::new(endpoint, Federated::from_env(), client_id)?;
-            let token = azure.management_token().await?;
+            let azure = Azure::from_env(endpoint)?;
+            let token = azure.token(MANAGEMENT).await?.secret;
             Ok(Scope {
                 client: Client::Azure(azure),
                 token,

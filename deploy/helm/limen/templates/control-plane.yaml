@@ -109,7 +109,12 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ $c.databaseSecret | default $.Values.existingSecrets.database | quote }}, key: url } }
             - { name: LIMEN_OIDC_ISSUER, value: {{ required "controlPlanes.<key>.oidc.issuer is required" $c.oidc.issuer | quote }} }
             - { name: LIMEN_OIDC_CLIENT_ID, value: {{ required "controlPlanes.<key>.oidc.clientId is required" $c.oidc.clientId | quote }} }
-            - { name: LIMEN_AUDIT_S3_BUCKET, value: {{ required "controlPlanes.<key>.auditS3Bucket is required" $c.auditS3Bucket | quote }} }
+            {{- $stores := list }}
+            {{- range list (list "LIMEN_AUDIT_S3_BUCKET" $c.auditS3Bucket) (list "LIMEN_AUDIT_GCS_BUCKET" $c.auditGcsBucket) (list "LIMEN_AUDIT_AZURE_CONTAINER" $c.auditAzureContainer) }}
+            {{- if index . 1 }}{{ $stores = append $stores . }}{{ end }}
+            {{- end }}
+            {{- if ne (len $stores) 1 }}{{ fail "set exactly one of controlPlanes.<key>.auditS3Bucket, auditGcsBucket and auditAzureContainer" }}{{ end }}
+            - { name: {{ index $stores 0 0 }}, value: {{ index $stores 0 1 | quote }} }
             {{- with $c.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

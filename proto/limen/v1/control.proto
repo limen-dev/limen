@@ -662,6 +662,12 @@ message VerifierAccessResponse {
   // When they stop working. 0 means they do not expire (a static key from an
   // S3-compatible store without STS; development only).
   int64 expires_unix = 9;
+  // Which service the bucket is in: "gcs", "azure", or empty for S3.
+  string store = 10;
+  // Azure: the storage account (`bucket` is the container).
+  string account = 11;
+  // Cloud Storage and Azure: a read-only OAuth token. Never log or print it.
+  string bearer_token = 12;
 }
 
 // Cloud discovery (ADR-0027). Workers describe a cloud account with a

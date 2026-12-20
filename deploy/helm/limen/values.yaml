@@ -47,8 +47,12 @@ controlPlaneDefaults:
     issuer: ""
     # -- OIDC client id. REQUIRED.
     clientId: ""
-  # -- Audit S3 bucket name. REQUIRED.
+  # -- S3 bucket for the audit trail and recordings. Exactly one of this, auditGcsBucket and auditAzureContainer is REQUIRED.
   auditS3Bucket: ""
+  # -- Cloud Storage bucket for the audit trail and recordings, instead of S3.
+  auditGcsBucket: ""
+  # -- Azure Blob Storage container for the audit trail and recordings, instead of S3: `<storage account>/<container>`.
+  auditAzureContainer: ""
   # -- ARNs of the four KMS signing keys of the KMS CA backend (ADR-0020).
   kms:
     internalCaKey: ""

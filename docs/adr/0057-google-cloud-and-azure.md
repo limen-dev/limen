@@ -1,6 +1,6 @@
 # ADR-0057: Google Cloud and Azure
 
-- Status: **Accepted**, except decision 5 (CA keys), which is on hold until the owner decides. The owner asked for Google Cloud and Azure support across every integration on 2026-12-19, then approved these decisions, including one cloud identity per database role. Stage 1 is built; nothing else is.
+- Status: **Accepted.** The owner asked for Google Cloud and Azure support across every integration on 2026-12-19, then approved these decisions, including one cloud identity per database role, CA keys in Cloud KMS and Key Vault, and a way to connect a whole cloud account. What is built is listed under "As built".
 - Date: 2026-12-19
 
 ## Context
@@ -47,12 +47,17 @@ This follows ADR-0027, which signs AWS calls by hand. Sources: the instance meta
 A VM whose SSH host key can't be read stays pending with a blocker, as on EC2.
 
 ### 5. CA keys
-**On hold.** Without it, an install outside AWS signs with AWS KMS or with key files, which are for development only.
+Without this, an install outside AWS signs with AWS KMS or with key files, which are for development only.
 
 `--ca-backend` gains `gcp-kms` and `azure-key-vault`, both P-256 with SHA-256. Key references are versioned (a key version on both), since a CA certificate belongs to one public key. Key Vault is expected to return the JOSE form (`r || s`, RFC 7518), which is converted to DER; the sign response layout is to be confirmed. Every signer checks a signature against its public key at startup and refuses to start if it fails.
 
 ### 6. Audit storage
 The S3 code in the control plane and `limen-verify` moves behind one interface: put, get, list. The hash chain, manifests, object names and fail-closed behavior do not change. Object names are the same in all three, so `limen-verify` reads any of them.
+
+On Cloud Storage and Blob Storage every upload is **create-only**. Azure's container-level retention refuses overwrites, and Google's documentation is unclear on it, so a retry that had to replace its earlier attempt could block the audit trail for good. If a batch's name is taken, the batch goes under a name that carries its content hash (the manifest records the name). If a manifest is already there, the writer reads the chain again and continues after it. Encryption keys are the bucket's or container's default, not a per-object setting.
+
+### 7. Connecting a cloud account
+One command and one console page connect an AWS account, a Google Cloud project or an Azure subscription: they produce the read-only access to create there and a discovery document that covers every source the provider has, in every region in use. It is a front end to discovery, so ADR-0027 still holds: workers make the calls, the control plane never does, and what is found waits for an admin, who can accept many at once. Its details get their own ADR.
 
 ## Order of work
 Each stage is its own PR, with tests, docs and a demo, and leaves AWS behavior unchanged.
@@ -63,9 +68,10 @@ Each stage is its own PR, with tests, docs and a demo, and leaves AWS behavior u
 4. Databases: sign-in, bootstrap, discovery.
 5. Redis and Kafka: sign-in, discovery.
 6. Virtual machines: discovery.
-7. Terraform modules, then BigQuery and Azure dashboards.
+7. Connecting a cloud account (decision 7), once every source exists.
+8. Terraform modules, then BigQuery and Azure dashboards.
 
-Stages 1 to 3 let someone run Limen on GKE or AKS with no AWS account. Stage 2 is on hold, so until it is built that needs CA keys in files.
+Stages 1 to 3 let someone run Limen on GKE or AKS with no AWS account.
 
 ## As built (stage 1)
 - Discovery of GKE and AKS clusters (`provider: gcp | azure`, `type: gke | aks`). Access to the clusters needed no code.
@@ -73,6 +79,13 @@ Stages 1 to 3 let someone run Limen on GKE or AKS with no AWS account. Stage 2 i
 - A GKE answer that reports a missing zone in the region fails the scan, and an AKS page link to another host is refused, since the request carries the token.
 - Tokens are fetched for each scan and not cached.
 - Tested against a local stand-in (`limen-testkit`'s `fake_clouds`) only. **Unverified against real Google Cloud and Azure.** No demo yet.
+
+## As built (audit storage)
+- `--audit-gcs-bucket` or `--audit-azure-container account/container` in place of `--audit-s3-bucket`, and the same for the OCSF projection. Only one store per trail; an S3 KMS key on another store is refused rather than ignored.
+- The token clients moved from the worker to a new crate, `limen-cloud`. The store interface is in `limen-verify`, so the verifier and the writer share it.
+- The spool still knows this consumer as `s3`, whatever the store, so its position survives.
+- `limen audit verify` gets a token of a separate read-only identity: an impersonated service account (at most an hour) or a managed identity. **An Azure token can outlive `--audit-verifier-ttl`**, because Azure sets its lifetime; scope that identity to the one container.
+- Tested against a stand-in that never replaces an object and can lose an answer after storing. **Unverified against the real services**, including how each answers a create-only upload under a retention rule.
 
 ## Not included
 - Joining components with a cloud identity. ADR-0044 is still proposed for AWS; GKE and AKS service account tokens are a better fit for a general OIDC join, decided there.

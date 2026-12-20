@@ -1,12 +1,12 @@
 //! GKE and AKS discovery against a local stand-in (ADR-0057).
 
+use limen_cloud::azure::{Azure, Federated, MANAGEMENT};
 use limen_policy::Policy;
 use limen_policy::discovery::DiscoveryDoc;
 use limen_testkit::fake_clouds::{self, World};
 use serde_json::json;
 
 use super::scan_cloud;
-use crate::cloud::azure::{Azure, Federated};
 
 const SUBSCRIPTION: &str = "0a1b2c3d-0000-1111-2222-333344445555";
 
@@ -79,7 +79,7 @@ async fn aks_clusters_are_found_on_every_page() {
     })
     .await;
     let azure = Azure::new(Some(&url), None, None).expect("client");
-    let token = azure.management_token().await.expect("token");
+    let token = azure.token(MANAGEMENT).await.expect("token").secret;
     let got = azure
         .clusters(&token, SUBSCRIPTION, "westeurope")
         .await
@@ -105,11 +105,16 @@ async fn aks_workload_identity_exchanges_the_pods_token_and_never_shows_it() {
     };
     let azure = Azure::new(Some(&url), Some(federated), None).expect("client");
     assert_eq!(
-        azure.management_token().await.expect("token").expose(),
+        azure
+            .token(MANAGEMENT)
+            .await
+            .expect("token")
+            .secret
+            .expose(),
         "azure"
     );
     world.lock().expect("world").assertion = "rotated-secret".into();
-    let err = azure.management_token().await.expect_err("refused");
+    let err = azure.token(MANAGEMENT).await.expect_err("refused");
     assert!(err.contains("invalid_client"), "{err}");
     assert!(
         !err.contains("rotated-secret") && !err.contains("pod-jwt"),

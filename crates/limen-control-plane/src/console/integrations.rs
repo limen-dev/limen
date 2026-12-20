@@ -179,11 +179,11 @@ fn sinks(config: &Config, snapshots: &[(String, SinkSnapshot)], fenced: bool) ->
                     vec!["Meant for development".into()],
                 ),
                 crate::pipeline::S3 => (
-                    "Amazon S3",
+                    config.audit_store().map_or("Audit bucket", |s| s.label()),
                     ("warehouse", "k-s3"),
                     format!(
-                        "s3://{}/{}",
-                        config.audit_s3_bucket.as_deref().unwrap_or_default(),
+                        "{}/{}",
+                        config.audit_store().map(|s| s.root()).unwrap_or_default(),
                         config.audit_s3_prefix
                     ),
                     s3_details(config),
@@ -205,8 +205,11 @@ fn sinks(config: &Config, snapshots: &[(String, SinkSnapshot)], fenced: bool) ->
                     "OCSF export (SIEM)",
                     ("warehouse", "k-s3"),
                     format!(
-                        "s3://{}/{}",
-                        config.audit_ocsf_s3_bucket.as_deref().unwrap_or_default(),
+                        "{}/{}",
+                        config
+                            .audit_ocsf_store()
+                            .map(|s| s.root())
+                            .unwrap_or_default(),
                         config.audit_ocsf_s3_prefix
                     ),
                     vec![
@@ -248,6 +251,10 @@ fn sinks(config: &Config, snapshots: &[(String, SinkSnapshot)], fenced: bool) ->
 
 fn s3_details(config: &Config) -> Vec<String> {
     let mut d = vec![format!("Flushed every {:?}", config.audit_s3_flush)];
+    if config.audit_s3_bucket.is_none() {
+        d.push("Encrypted with the bucket's default".into());
+        return d;
+    }
     d.push(match &config.audit_s3_endpoint {
         Some(e) => format!("Endpoint {}", origin_of(e)),
         None => "AWS endpoint".into(),
