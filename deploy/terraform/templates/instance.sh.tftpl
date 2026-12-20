@@ -1,0 +1,179 @@
+#!/bin/bash
+# First boot of a Limen instance on Google Cloud or Azure (gcp-instances and
+# azure-instances). No secret is in here: they are read with the instance's identity.
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -q
+apt-get install -yq docker.io jq curl
+systemctl enable --now docker
+
+# The image runs as the distroless nonroot user (uid 65532).
+install -d -m 0700 /etc/limen
+install -d -m 0700 -o 65532 -g 65532 /var/lib/limen/${component}
+
+# Plain settings.
+cat > /etc/limen/env <<'ENV'
+%{ for k, v in environment ~}
+${k}=${v}
+%{ endfor ~}
+ENV
+chmod 0600 /etc/limen/env
+
+# get_secret ID prints a secret, put_secret ID FILE writes one. Tokens go to
+# curl on stdin, so they are never in a process list.
+cat > /usr/local/lib/limen-secrets.sh <<'SCRIPT'
+%{ if cloud == "gcp" ~}
+auth() {
+  local token
+  token="$(curl -sf -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token | jq -er .access_token)" || return 1
+  printf 'header = "Authorization: Bearer %s"\n' "$token"
+}
+get_secret() {
+  auth | curl -sf -K - "https://secretmanager.googleapis.com/v1/$1/versions/latest:access" | jq -er .payload.data | base64 -d
+}
+put_secret() {
+  jq -n --arg d "$(base64 -w0 < "$2")" '{payload: {data: $d}}' > /run/limen-secret.json
+  auth | curl -sf -K - -H 'Content-Type: application/json' -d @/run/limen-secret.json "https://secretmanager.googleapis.com/v1/$1:addVersion" > /dev/null
+}
+%{ else ~}
+auth() {
+  local token
+  token="$(curl -sf -H 'Metadata: true' --noproxy '*' 'http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https%3A%2F%2Fvault.azure.net&client_id=${client_id}' | jq -er .access_token)" || return 1
+  printf 'header = "Authorization: Bearer %s"\n' "$token"
+}
+get_secret() {
+  auth | curl -sf -K - "$1?api-version=7.4" | jq -er .value
+}
+put_secret() {
+  jq -n --rawfile v "$2" '{value: $v}' > /run/limen-secret.json
+  auth | curl -sf -K - -X PUT -H 'Content-Type: application/json' -d @/run/limen-secret.json "$1?api-version=7.4" > /dev/null
+}
+%{ endif ~}
+SCRIPT
+. /usr/local/lib/limen-secrets.sh
+
+# A secret that cannot be read stops the boot (a new role can take minutes to
+# apply, hence the retries); the env file takes one line per variable.
+fetch_secret() {
+  local value
+  for _ in $(seq 60); do
+    if value="$(get_secret "$1" 2>/dev/null)" && [ -n "$value" ]; then
+      case "$value" in *$'\n'*) echo "secret $1 has more than one line" >&2; return 1 ;; esac
+      printf '%s' "$value"
+      return 0
+    fi
+    sleep 10
+  done
+  echo "could not read secret $1" >&2
+  return 1
+}
+%{ for k, id in secrets ~}
+value="$(fetch_secret '${id}')"
+printf '%s=%s\n' '${k}' "$value" >> /etc/limen/env
+%{ endfor ~}
+
+%{ if consumes ~}
+# Wait for the control plane to publish the internal CA certificate.
+until get_secret '${ca_secret}' > /etc/limen/internal-ca.pem 2>/dev/null \
+  && grep -q '^-----BEGIN' /etc/limen/internal-ca.pem; do
+  echo "internal CA not published yet"; sleep 15
+done
+chmod 0644 /etc/limen/internal-ca.pem
+%{ endif ~}
+%{ if publishes ~}
+# The control plane exports its CA certificates here; a second unit publishes
+# internal-ca.pem whenever it differs from what is stored.
+install -d -m 0755 -o 65532 -g 65532 /var/lib/limen/ca-public
+cat > /usr/local/bin/limen-ca-publish <<'SCRIPT'
+#!/bin/bash
+. /usr/local/lib/limen-secrets.sh
+f=/var/lib/limen/ca-public/internal-ca.pem
+while true; do
+  if [ -s "$f" ] && [ "$(get_secret '${ca_secret}' 2>/dev/null)" != "$(cat "$f")" ]; then
+    put_secret '${ca_secret}' "$f" || echo "could not publish the internal CA; trying again" >&2
+  fi
+  sleep 30
+done
+SCRIPT
+chmod 0755 /usr/local/bin/limen-ca-publish
+cat > /etc/systemd/system/limen-ca-publish.service <<'UNIT'
+[Unit]
+Description=Publish the Limen internal CA certificate
+After=limen.service
+
+[Service]
+Restart=always
+ExecStart=/usr/local/bin/limen-ca-publish
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+%{ endif ~}
+%{ if cloud == "azure" ~}
+# Azure announces a deletion and waits for a while: drain, then say go ahead.
+cat > /usr/local/bin/limen-terminate <<'SCRIPT'
+#!/bin/bash
+url='http://169.254.169.254/metadata/scheduledevents?api-version=2020-07-01'
+me="$(curl -sf -H 'Metadata: true' --noproxy '*' 'http://169.254.169.254/metadata/instance/compute/name?api-version=2021-02-01&format=text')"
+while true; do
+  id="$(curl -sf -H 'Metadata: true' --noproxy '*' "$url" | jq -r --arg me "$me" 'first(.Events[]? | select(.EventType == "Terminate" and (.Resources | index($me)))).EventId // empty')"
+  if [ -n "$id" ]; then
+    systemctl stop limen
+    curl -sf -H 'Metadata: true' --noproxy '*' -d "{\"StartRequests\":[{\"EventId\":\"$id\"}]}" "$url"
+    exit 0
+  fi
+  sleep 5
+done
+SCRIPT
+chmod 0755 /usr/local/bin/limen-terminate
+cat > /etc/systemd/system/limen-terminate.service <<'UNIT'
+[Unit]
+Description=Drain Limen before Azure deletes this instance
+After=limen.service
+
+[Service]
+Restart=on-failure
+ExecStart=/usr/local/bin/limen-terminate
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+%{ endif ~}
+
+# SIGTERM on shutdown starts Limen's drain; systemd waits for it.
+cat > /etc/systemd/system/limen.service <<'UNIT'
+[Unit]
+Description=Limen ${component}
+After=docker.service
+Requires=docker.service
+
+[Service]
+Restart=always
+TimeoutStopSec=${stop_timeout}
+ExecStartPre=-/usr/bin/docker rm -f limen
+ExecStart=/usr/bin/docker run --rm --name limen --stop-timeout ${stop_timeout} \
+  --env-file /etc/limen/env ${publish} \
+  -v /var/lib/limen/${component}:/var/lib/limen/${component} \
+%{ if publishes ~}
+  -v /var/lib/limen/ca-public:/var/lib/limen/ca-public \
+%{ endif ~}
+%{ if consumes ~}
+  -v /etc/limen/internal-ca.pem:/etc/limen/internal-ca.pem:ro \
+%{ endif ~}
+%{ if cloud == "gcp" ~}
+  --log-driver gcplogs \
+%{ endif ~}
+  ${image}
+ExecStop=/usr/bin/docker stop --time ${stop_timeout} limen
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now limen
+%{ if publishes ~}
+systemctl enable --now limen-ca-publish
+%{ endif ~}
+%{ if cloud == "azure" ~}
+systemctl enable --now limen-terminate
+%{ endif ~}

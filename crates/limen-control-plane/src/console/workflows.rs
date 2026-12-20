@@ -64,7 +64,7 @@ fn when(unix: i64) -> String {
 }
 
 /// "in 12 min" / "3 h ago".
-fn relative(unix: i64) -> String {
+pub(super) fn relative(unix: i64) -> String {
     let secs = unix - time::OffsetDateTime::now_utc().unix_timestamp();
     let n = secs.unsigned_abs();
     let text = match n {
@@ -85,7 +85,7 @@ fn duration_text(secs: u32) -> String {
 }
 
 /// Fixed messages for `?done=`, so no page reflects arbitrary text.
-fn done_text(code: Option<&str>) -> Option<&'static str> {
+pub(super) fn done_text(code: Option<&str>) -> Option<&'static str> {
     Some(match code? {
         "requested" => "Request sent. Approvers have been told.",
         "granted" => "Granted. Proxies and workers pick it up within about 20 seconds.",
@@ -98,7 +98,10 @@ fn done_text(code: Option<&str>) -> Option<&'static str> {
         "flagged" => "Flagged. The role is withheld from them now.",
         "lifted" => "Lifted.",
         "accepted" => "Accepted. Roles that select its labels can reach it now.",
-        "rejected" => "Rejected.",
+        "rejected" => {
+            "Rejected: it stays out of the policy. It is under Rejected if you change your mind."
+        }
+        "accepted_all" => "Accepted. Roles that select their labels can reach them now.",
         _ => return None,
     })
 }
@@ -115,12 +118,18 @@ pub struct PageQuery {
     show: Option<String>,
 }
 
+/// The text of a failure passed back in a link. Anyone can put anything in a
+/// link, so it is escaped by the template and kept short.
+pub(super) fn shown_error(e: &str) -> String {
+    e.chars().take(300).collect()
+}
+
 /// Where a failed form goes back to, with the reason kept short and escaped by the template.
 /// Reads a two-way form decision: `Some(true)` for `yes`, `Some(false)` for
 /// `no`, and `None` for anything else, so a missing or mangled value is refused
 /// instead of being read as the irreversible choice (a deny, or a flag that
 /// ends the subject's sessions).
-fn decision(value: &str, yes: &str, no: &str) -> Option<bool> {
+pub(super) fn decision(value: &str, yes: &str, no: &str) -> Option<bool> {
     if value == yes {
         Some(true)
     } else if value == no {
@@ -130,7 +139,7 @@ fn decision(value: &str, yes: &str, no: &str) -> Option<bool> {
     }
 }
 
-fn back_with_error(path: &str, status: &tonic::Status) -> Response {
+pub(super) fn back_with_error(path: &str, status: &tonic::Status) -> Response {
     let msg: String = status.message().chars().take(200).collect();
     Redirect::to(&format!(
         "{path}{}err={}",
@@ -921,167 +930,6 @@ pub async fn evidence(
         )
             .into_response(),
         Err(s) => back_with_error("/console/reviews", &s),
-    }
-}
-
-// ---- discovered resources ---------------------------------------------------------------
-
-/// The text of a failure passed back in a link. Anyone can put anything in a
-/// link, so it is escaped by the template and kept short.
-fn shown_error(e: &str) -> String {
-    e.chars().take(300).collect()
-}
-
-pub struct DiscoveredView {
-    pub key: String,
-    pub name: String,
-    pub kind: String,
-    pub icon: &'static str,
-    pub kclass: &'static str,
-    pub state: String,
-    pub tone: &'static str,
-    pub labels: Vec<String>,
-    pub target: String,
-    pub changes: Vec<String>,
-    pub blockers: Vec<String>,
-    pub document: String,
-    pub seen: String,
-    pub change_pending: bool,
-    pub reviewable: bool,
-    /// Digest of what is shown, sent back with the decision.
-    pub shown: String,
-}
-
-#[derive(Template)]
-#[template(path = "discovered.html")]
-pub struct DiscoveredPage {
-    pub chrome: Chrome,
-    pub notice: Option<&'static str>,
-    pub error: Option<String>,
-    pub items: Vec<DiscoveredView>,
-    pub pending: usize,
-}
-
-pub async fn discovered_page(
-    State(state): State<AppState>,
-    auth: Auth,
-    Query(q): Query<PageQuery>,
-) -> Response {
-    if let Err(r) = auth.admin() {
-        return r;
-    }
-    let items = match crate::discovery::list(&state.db, "").await {
-        Ok(v) => v,
-        Err(s) => return action_error(&s),
-    };
-    let pending = items
-        .iter()
-        .filter(|i| i.state == "pending" || i.change_pending)
-        .count();
-    let views = items
-        .iter()
-        .map(|i| {
-            let (icon, kclass) = super::views::kind_icon(&i.kind);
-            let mut labels: Vec<String> = i
-                .labels
-                .iter()
-                .filter(|(k, _)| !k.starts_with("limen.io/"))
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect();
-            labels.sort();
-            DiscoveredView {
-                key: i.key.clone(),
-                name: i.name.clone(),
-                kind: i.kind.clone(),
-                icon,
-                kclass,
-                tone: match (i.state.as_str(), i.change_pending) {
-                    ("accepted", false) => "ok",
-                    ("stale" | "rejected", _) => "bad",
-                    _ => "warn",
-                },
-                state: if i.change_pending {
-                    "change pending".into()
-                } else {
-                    i.state.clone()
-                },
-                labels,
-                target: i.target.clone(),
-                changes: i.changes.clone(),
-                blockers: i.blockers.clone(),
-                document: i.document.clone(),
-                seen: relative(i.last_seen_unix),
-                change_pending: i.change_pending,
-                reviewable: i.state != "accepted" || i.change_pending,
-                shown: crate::discovery::shown_digest(&i.name, &i.kind, &i.labels, &i.target),
-            }
-        })
-        .collect();
-    html(
-        DiscoveredPage {
-            chrome: chrome(&state, &auth, "resources"),
-            notice: done_text(q.done.as_deref()),
-            error: q.err.as_deref().map(shown_error),
-            items: views,
-            pending,
-        }
-        .render(),
-    )
-}
-
-#[derive(Deserialize)]
-pub struct DiscoveredForm {
-    csrf: String,
-    key: String,
-    decision: String,
-    #[serde(default)]
-    note: String,
-    /// What the admin was shown; empty fails an accept.
-    #[serde(default)]
-    shown: String,
-}
-
-pub async fn discovered_review(
-    State(state): State<AppState>,
-    auth: Auth,
-    headers: HeaderMap,
-    Form(f): Form<DiscoveredForm>,
-) -> Response {
-    if let Err(r) = auth.admin() {
-        return r;
-    }
-    let console = match console(&state) {
-        Ok(c) => c,
-        Err(r) => return r,
-    };
-    if let Err(r) = auth.check_post(console, &headers, &f.csrf) {
-        return r;
-    }
-    // A missing or mangled value is refused, not read as a reject: rejecting
-    // an accepted resource takes it out of the policy.
-    let Some(accept) = decision(&f.decision, "accept", "reject") else {
-        return back_with_error(
-            "/console/discovered",
-            &tonic::Status::invalid_argument("unknown decision"),
-        );
-    };
-    match crate::discovery::review(
-        &state,
-        &auth.username,
-        "console",
-        &f.key,
-        accept,
-        &f.note,
-        Some(&f.shown),
-    )
-    .await
-    {
-        Ok(_) => Redirect::to(&format!(
-            "/console/discovered?done={}",
-            if accept { "accepted" } else { "rejected" }
-        ))
-        .into_response(),
-        Err(s) => back_with_error("/console/discovered", &s),
     }
 }
 

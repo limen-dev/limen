@@ -10,6 +10,7 @@ default-members = [
     "crates/limen-audit",
     "crates/limen-ca",
     "crates/limen-cli",
+    "crates/limen-cloud",
     "crates/limen-component",
     "crates/limen-control-plane",
     "crates/limen-core",
@@ -40,6 +41,7 @@ limen-kube = { path = "crates/limen-kube" }
 limen-core = { path = "crates/limen-core" }
 limen-policy = { path = "crates/limen-policy" }
 limen-ca = { path = "crates/limen-ca" }
+limen-cloud = { path = "crates/limen-cloud" }
 limen-audit = { path = "crates/limen-audit" }
 limen-verify = { path = "crates/limen-verify" }
 limen-tunnel = { path = "crates/limen-tunnel" }
@@ -79,7 +81,7 @@ http-body-util = "0.1.5"
 axum = "0.8.9"
 askama = { version = "0.16", default-features = false, features = ["derive", "std"] }
 tower = { version = "0.5.3", features = ["util"] }
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "form"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "form", "stream"] }
 url = "2.5.8"
 tokio-stream = { version = "0.1.19", features = ["net"] }
 futures = "0.3.34"

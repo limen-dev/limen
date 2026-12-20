@@ -669,6 +669,7 @@ fn admit_kafka(
         slot,
     );
     config.guard = delegated(checked);
+    config.logins = std::sync::Arc::clone(&worker.logins);
     kafka::prepare(&worker.broker, grants, config).map_err(|e| {
         // The detail names the account: it stays in the log.
         tracing::warn!(error = %e, resource = %grant.resource, "couldn't prepare the Kafka session");
@@ -738,6 +739,7 @@ async fn admit_redis(worker: &Worker, checked: &Checked) -> Result<redis::Prepar
         target,
     );
     config.guard = delegated(checked);
+    config.logins = std::sync::Arc::clone(&worker.logins);
     // Connect, TLS, login, and the command table each have their own limit;
     // this one bounds them together so the proxy isn't kept waiting.
     tokio::time::timeout(
@@ -939,7 +941,27 @@ async fn admit_db(
         .await
         .map_err(Status::failed_precondition)?
         .guarded(delegated(checked));
-    let (login_user, password) = if spec.iam_auth {
+    let (login_user, password) = if spec.iam_auth
+        && spec.cloud != limen_policy::discovery::Provider::Aws
+    {
+        // Policy refuses this too; a token must never leave in plain text.
+        if !target.uses_tls() {
+            return Err(Status::failed_precondition(
+                "a cloud token is only sent over TLS",
+            ));
+        }
+        crate::db::iam::cloud_login(
+            worker.logins(),
+            spec,
+            engine == Engine::Mysql,
+            &grant.principal,
+        )
+        .await
+        .map_err(|e| {
+            tracing::error!(resource = %grant.resource, role = %grant.principal, error = %e, "cloud database sign-in failed");
+            Status::unavailable("couldn't get a cloud identity for this database role")
+        })?
+    } else if spec.iam_auth {
         iam_login(worker, engine, spec, grant).await?
     } else {
         let dir = spec.password_dir.as_deref().ok_or_else(|| {

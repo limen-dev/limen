@@ -1,0 +1,558 @@
+{
+  "editable": false,
+  "panels": [
+    {
+      "datasource": {
+        "type": "mssql",
+        "uid": "limen-synapse"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "mssql",
+            "uid": "limen-synapse"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT DATEADD(minute, DATEDIFF(minute, CAST('2020-01-01' AS datetime2(0)), [time]), CAST('2020-01-01' AS datetime2(0))) AS [time], kind AS metric, count(DISTINCT event_id) AS value\nFROM dbo.limen_events WHERE $__timeFilter([time]) AND dt BETWEEN left($__timeFrom(), 10) AND left($__timeTo(), 10) AND kind IN ('auth.login', 'auth.denied')\nGROUP BY DATEADD(minute, DATEDIFF(minute, CAST('2020-01-01' AS datetime2(0)), [time]), CAST('2020-01-01' AS datetime2(0))), kind ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "title": "Logins and denials",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "mssql",
+        "uid": "limen-synapse"
+      },
+      "description": "Sessions started in the range without a session.end yet.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 4,
+        "x": 12,
+        "y": 0
+      },
+      "id": 2,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "mssql",
+            "uid": "limen-synapse"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) AS active FROM (\n  SELECT session_id FROM dbo.limen_events WHERE $__timeFilter([time]) AND dt BETWEEN left($__timeFrom(), 10) AND left($__timeTo(), 10) AND kind IN ('session.start', 'session.end') AND session_id IS NOT NULL\n  GROUP BY session_id HAVING sum(CASE WHEN kind = 'session.end' THEN 1 ELSE 0 END) = 0\n) AS open_sessions",
+          "refId": "A"
+        }
+      ],
+      "title": "Active sessions",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "mssql",
+        "uid": "limen-synapse"
+      },
+      "description": "People and bots (ADR-0019). Events without an actor_type are people's.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "id": 3,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "mssql",
+            "uid": "limen-synapse"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT DATEADD(hour, DATEDIFF(hour, CAST('2020-01-01' AS datetime2(0)), [time]), CAST('2020-01-01' AS datetime2(0))) AS [time], coalesce(actor_type, 'user') AS metric, count(DISTINCT session_id) AS value\nFROM dbo.limen_events WHERE $__timeFilter([time]) AND dt BETWEEN left($__timeFrom(), 10) AND left($__timeTo(), 10) AND kind = 'session.start'\nGROUP BY DATEADD(hour, DATEDIFF(hour, CAST('2020-01-01' AS datetime2(0)), [time]), CAST('2020-01-01' AS datetime2(0))), coalesce(actor_type, 'user') ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "title": "Sessions by actor",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "mssql",
+        "uid": "limen-synapse"
+      },
+      "description": "CI jobs, by the repository or project that ran them, with the latest run.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "id": 4,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "mssql",
+            "uid": "limen-synapse"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT TOP 100 coalesce(ci_repository, ci_project_path, [user]) AS source, [user] AS bot, count(DISTINCT session_id) AS sessions,\n  max([time]) AS last_session, substring(max(concat(CONVERT(char(23), [time], 126), ci_run_id)), 24, 200) AS last_run\nFROM dbo.limen_events WHERE $__timeFilter([time]) AND dt BETWEEN left($__timeFrom(), 10) AND left($__timeTo(), 10) AND kind = 'session.start' AND actor_type = 'bot'\nGROUP BY coalesce(ci_repository, ci_project_path, [user]), [user] ORDER BY sessions DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Bot sessions by repository",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "mssql",
+        "uid": "limen-synapse"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 16
+      },
+      "id": 5,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "mssql",
+            "uid": "limen-synapse"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT data_kind AS kind, count(DISTINCT session_id) AS sessions\nFROM dbo.limen_events WHERE $__timeFilter([time]) AND dt BETWEEN left($__timeFrom(), 10) AND left($__timeTo(), 10) AND kind = 'session.start' AND data_kind IN (${kind:singlequote})\nGROUP BY data_kind ORDER BY 2 DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Access by resource type",
+      "type": "piechart"
+    },
+    {
+      "datasource": {
+        "type": "mssql",
+        "uid": "limen-synapse"
+      },
+      "description": "Sessions started per hour, one line per resource type. Use the Resource type selector to pick which to show.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 16,
+        "x": 8,
+        "y": 16
+      },
+      "id": 6,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "mssql",
+            "uid": "limen-synapse"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT DATEADD(hour, DATEDIFF(hour, CAST('2020-01-01' AS datetime2(0)), [time]), CAST('2020-01-01' AS datetime2(0))) AS [time], data_kind AS metric, count(DISTINCT session_id) AS value\nFROM dbo.limen_events WHERE $__timeFilter([time]) AND dt BETWEEN left($__timeFrom(), 10) AND left($__timeTo(), 10) AND kind = 'session.start' AND data_kind IN (${kind:singlequote})\nGROUP BY DATEADD(hour, DATEDIFF(hour, CAST('2020-01-01' AS datetime2(0)), [time]), CAST('2020-01-01' AS datetime2(0))), data_kind ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "title": "Connections per resource type",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "mssql",
+        "uid": "limen-synapse"
+      },
+      "description": "Per resource type: sessions, distinct people or bots, distinct resources, and the latest connection.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 24
+      },
+      "id": 7,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "mssql",
+            "uid": "limen-synapse"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT data_kind AS kind, count(DISTINCT session_id) AS sessions, count(DISTINCT [user]) AS users,\n  count(DISTINCT resource) AS resources, max([time]) AS last_connection\nFROM dbo.limen_events WHERE $__timeFilter([time]) AND dt BETWEEN left($__timeFrom(), 10) AND left($__timeTo(), 10) AND kind = 'session.start' AND data_kind IN (${kind:singlequote})\nGROUP BY data_kind ORDER BY sessions DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Resource types in use",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "mssql",
+        "uid": "limen-synapse"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 31
+      },
+      "id": 8,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "mssql",
+            "uid": "limen-synapse"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT TOP 200 [user], coalesce(actor_type, 'user') AS actor, resource, login, count(DISTINCT session_id) AS sessions,\n  max([time]) AS last_access\nFROM dbo.limen_events WHERE $__timeFilter([time]) AND dt BETWEEN left($__timeFrom(), 10) AND left($__timeTo(), 10) AND kind = 'session.start'\nGROUP BY [user], coalesce(actor_type, 'user'), resource, login ORDER BY last_access DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Who accessed what",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "mssql",
+        "uid": "limen-synapse"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 40
+      },
+      "id": 9,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "mssql",
+            "uid": "limen-synapse"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT TOP 200 max([time]) AS last_seen, coalesce([user], '(unknown)') AS [user], action,\n  resource, login, reason, count(DISTINCT event_id) AS attempts\nFROM dbo.limen_events WHERE $__timeFilter([time]) AND dt BETWEEN left($__timeFrom(), 10) AND left($__timeTo(), 10) AND kind = 'auth.denied'\nGROUP BY coalesce([user], '(unknown)'), action, resource, login, reason ORDER BY last_seen DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Failed and denied attempts",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "mssql",
+        "uid": "limen-synapse"
+      },
+      "description": "Requests that were allowed but a shadow deny rule would have refused (ADR-0046). When a rule's count stays at zero, it is safe to enforce.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 49
+      },
+      "id": 10,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "mssql",
+            "uid": "limen-synapse"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT TOP 200 role, [rule], resource, count(DISTINCT [user]) AS users,\n  count(DISTINCT event_id) AS would_have_denied, max([time]) AS last_seen\nFROM dbo.limen_events WHERE $__timeFilter([time]) AND dt BETWEEN left($__timeFrom(), 10) AND left($__timeTo(), 10) AND kind = 'policy.shadow_deny'\nGROUP BY role, [rule], resource ORDER BY would_have_denied DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Shadow denies by rule",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "mssql",
+        "uid": "limen-synapse"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 57
+      },
+      "id": 11,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "mssql",
+            "uid": "limen-synapse"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT TOP 15 [user], count(DISTINCT session_id) AS sessions\nFROM dbo.limen_events WHERE $__timeFilter([time]) AND dt BETWEEN left($__timeFrom(), 10) AND left($__timeTo(), 10) AND kind = 'session.start' AND [user] IS NOT NULL AND coalesce(actor_type, 'user') = 'user'\nGROUP BY [user] ORDER BY 2 DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Top users",
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "mssql",
+        "uid": "limen-synapse"
+      },
+      "description": "Commands as root, or using sudo, su, or other privilege-changing tools.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 66
+      },
+      "id": 12,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "mssql",
+            "uid": "limen-synapse"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT TOP 200 [time], [user], login, resource, command, session_id\nFROM dbo.limen_events WHERE $__timeFilter([time]) AND dt BETWEEN left($__timeFrom(), 10) AND left($__timeTo(), 10) AND kind = 'ssh.exec'\n  AND (login = 'root' OR (concat(' ', command, ' ') LIKE concat('%[;&| ', char(9), char(10), ']sudo[ ', char(9), char(10), ']%') OR concat(' ', command, ' ') LIKE concat('%[;&| ', char(9), char(10), ']su[ ', char(9), char(10), ']%') OR concat(' ', command, ' ') LIKE concat('%[;&| ', char(9), char(10), ']doas[ ', char(9), char(10), ']%') OR concat(' ', command, ' ') LIKE concat('%[;&| ', char(9), char(10), ']pkexec[ ', char(9), char(10), ']%') OR concat(' ', command, ' ') LIKE concat('%[;&| ', char(9), char(10), ']chmod[ ', char(9), char(10), ']%') OR concat(' ', command, ' ') LIKE concat('%[;&| ', char(9), char(10), ']chown[ ', char(9), char(10), ']%') OR concat(' ', command, ' ') LIKE concat('%[;&| ', char(9), char(10), ']passwd[ ', char(9), char(10), ']%') OR concat(' ', command, ' ') LIKE concat('%[;&| ', char(9), char(10), ']useradd[ ', char(9), char(10), ']%') OR concat(' ', command, ' ') LIKE concat('%[;&| ', char(9), char(10), ']usermod[ ', char(9), char(10), ']%') OR concat(' ', command, ' ') LIKE concat('%[;&| ', char(9), char(10), ']visudo[ ', char(9), char(10), ']%')))\nORDER BY 1 DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Privileged commands",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "mssql",
+        "uid": "limen-synapse"
+      },
+      "description": "Seconds since each producer's newest event reached the audit store. A growing value means its events aren't arriving.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 75
+      },
+      "id": 13,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "mssql",
+            "uid": "limen-synapse"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT component, instance_id AS instance, DATEDIFF(second, max([time]), SYSUTCDATETIME()) AS lag_seconds\nFROM dbo.limen_events WHERE $__timeFilter([time]) AND dt BETWEEN left($__timeFrom(), 10) AND left($__timeTo(), 10)\nGROUP BY component, instance_id ORDER BY lag_seconds DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Ingestion lag by producer",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "mssql",
+        "uid": "limen-synapse"
+      },
+      "description": "Each producer numbers its events. Gaps mean lost events and should always be zero (ADR-0009).",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 75
+      },
+      "id": 14,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "mssql",
+            "uid": "limen-synapse"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT instance_id AS instance, min(seq) AS first_seq, max(seq) AS last_seq,\n  max(seq) - min(seq) + 1 - count(DISTINCT seq) AS missing\nFROM dbo.limen_events WHERE $__timeFilter([time]) AND dt BETWEEN left($__timeFrom(), 10) AND left($__timeTo(), 10)\nGROUP BY instance_id ORDER BY missing DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Missing events (sequence gaps)",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "mssql",
+        "uid": "limen-synapse"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 83
+      },
+      "id": 15,
+      "options": {},
+      "targets": [
+        {
+          "datasource": {
+            "type": "mssql",
+            "uid": "limen-synapse"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT TOP 50 [time], [user] AS author, version, digest, source_ref\nFROM dbo.limen_events WHERE $__timeFilter([time]) AND dt BETWEEN left($__timeFrom(), 10) AND left($__timeTo(), 10) AND kind = 'policy.change'\nORDER BY 1 DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Policy changes",
+      "type": "table"
+    }
+  ],
+  "refresh": "1m",
+  "schemaVersion": 39,
+  "tags": [
+    "limen",
+    "audit"
+  ],
+  "templating": {
+    "list": [
+      {
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "datasource": {
+          "type": "mssql",
+          "uid": "limen-synapse"
+        },
+        "includeAll": true,
+        "label": "Resource type",
+        "multi": true,
+        "name": "kind",
+        "query": {
+          "datasource": {
+            "type": "mssql",
+            "uid": "limen-synapse"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT DISTINCT data_kind AS kind FROM dbo.limen_events WHERE kind = 'session.start' AND data_kind IS NOT NULL AND dt >= CONVERT(char(10), DATEADD(day, -30, SYSUTCDATETIME()), 126) ORDER BY 1"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "timezone": "utc",
+  "title": "Limen audit",
+  "uid": "limen-audit"
+}

@@ -1,8 +1,13 @@
 //! `limen audit search` (ADR-0026) and `limen audit verify` (ADR-0009, ADR-0029).
 
 use clap::Subcommand;
+use limen_cloud::blob::Blobs;
+use limen_cloud::gcs::Gcs;
+use limen_cloud::{Identity, Tokens};
+use limen_core::secret::Secret;
 use limen_proto::v1::audit_search_client::AuditSearchClient;
 use limen_proto::v1::{SearchRequest, VerifierAccessRequest};
+use limen_verify::store::Store;
 use time::OffsetDateTime;
 
 use crate::{api, profile, ui};
@@ -244,6 +249,35 @@ fn trusted_ca(
         .ok_or_else(|| anyhow::anyhow!("no certificate in the CA file"))
 }
 
+/// The bucket Limen gave access to, read with that access only.
+fn audit_store(grant: limen_proto::v1::VerifierAccessResponse) -> anyhow::Result<Store> {
+    let endpoint = Some(grant.endpoint).filter(|e| !e.is_empty());
+    let tokens = Tokens::new(Identity::Given(Secret::new(grant.bearer_token)));
+    match grant.store.as_str() {
+        "" => {
+            let client = limen_verify::s3_client_with(&limen_verify::Access {
+                endpoint,
+                path_style: grant.path_style,
+                region: grant.region,
+                access_key_id: grant.access_key_id,
+                secret_access_key: grant.secret_access_key,
+                session_token: Some(grant.session_token).filter(|t| !t.is_empty()),
+                expires_unix: u64::try_from(grant.expires_unix).ok().filter(|e| *e > 0),
+            });
+            Ok(Store::s3(client, &grant.bucket))
+        }
+        "gcs" => Gcs::new(endpoint.as_deref(), &grant.bucket, tokens)
+            .map(Store::Gcs)
+            .map_err(anyhow::Error::msg),
+        "azure" => Blobs::new(endpoint.as_deref(), &grant.account, &grant.bucket, tokens)
+            .map(Store::Azure)
+            .map_err(anyhow::Error::msg),
+        other => anyhow::bail!(
+            "the audit trail is in {other:?}, which this limen doesn't know; upgrade it"
+        ),
+    }
+}
+
 /// Ask Limen for read-only access to the audit bucket, then walk every
 /// writer's chain from here (ADR-0009).
 async fn verify_bucket(
@@ -256,24 +290,22 @@ async fn verify_bucket(
         .await
         .map_err(|s| api::status_error(&s))?
         .into_inner();
-    let access = limen_verify::Access {
-        endpoint: Some(grant.endpoint).filter(|e| !e.is_empty()),
-        path_style: grant.path_style,
-        region: grant.region,
-        access_key_id: grant.access_key_id,
-        secret_access_key: grant.secret_access_key,
-        session_token: Some(grant.session_token).filter(|t| !t.is_empty()),
-        expires_unix: u64::try_from(grant.expires_unix).ok().filter(|e| *e > 0),
-    };
-    let client = limen_verify::s3_client_with(&access);
-    let report = limen_verify::bucket::verify_bucket(&client, &grant.bucket, &grant.prefix, ca)
+    let prefix = grant.prefix.clone();
+    let store = audit_store(grant)?;
+    let report = limen_verify::bucket::verify_store(&store, &prefix, ca)
         .await
         .map_err(|e| {
             let text = format!("{e:#}");
-            let refused = ["AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch"];
+            let refused = [
+                "AccessDenied",
+                "InvalidAccessKeyId",
+                "SignatureDoesNotMatch",
+                "401 Unauthorized",
+                "403 Forbidden",
+            ];
             if refused.iter().any(|r| text.contains(r)) {
                 anyhow::anyhow!(
-                    "{text}\nLimen's verifier role could not read the audit bucket. Whoever runs your audit bucket needs to give that role the verifier_policy_json permissions."
+                    "{text}\nLimen's verifier role could not read the audit bucket. Whoever runs your audit bucket needs to give that role read access (on AWS, the verifier_policy_json permissions)."
                 )
             } else {
                 e

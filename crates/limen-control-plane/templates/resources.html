@@ -12,6 +12,7 @@
     <form method="get" action="/console/resources" class="search">
       <svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#search"/></svg>
       {% if !kind_value.is_empty() %}<input type="hidden" name="kind" value="{{ kind_value }}">{% endif %}
+      {% if !cloud_value.is_empty() %}<input type="hidden" name="cloud" value="{{ cloud_value }}">{% endif %}
       {% for l in label_values %}<input type="hidden" name="label" value="{{ l }}">{% endfor %}
       {% if !sort_value.is_empty() %}<input type="hidden" name="sort" value="{{ sort_value }}">{% endif %}
       {% if attention_on %}<input type="hidden" name="attention" value="1">{% endif %}
@@ -19,6 +20,7 @@
     </form>
     <form method="get" action="/console/resources" class="sort" data-autosubmit>
       {% if !kind_value.is_empty() %}<input type="hidden" name="kind" value="{{ kind_value }}">{% endif %}
+      {% if !cloud_value.is_empty() %}<input type="hidden" name="cloud" value="{{ cloud_value }}">{% endif %}
       {% if !query.is_empty() %}<input type="hidden" name="q" value="{{ query }}">{% endif %}
       {% for l in label_values %}<input type="hidden" name="label" value="{{ l }}">{% endfor %}
       {% if attention_on %}<input type="hidden" name="attention" value="1">{% endif %}
@@ -26,7 +28,10 @@
     </form>
   </div>
 </div>
-{% if chrome.is_admin %}<nav class="tabs" aria-label="Resource views"><a href="/console/resources" aria-current="true">Configured</a><a href="/console/discovered">Discovered</a></nav>{% endif %}
+{% if chrome.clouds_waiting > 0 %}<p class="sub review-link"><a href="/console/clouds">{{ chrome.clouds_waiting }} found in your cloud accounts, waiting for review</a></p>{% endif %}
+{% if !clouds.is_empty() %}
+<nav class="tabs clouds" aria-label="Cloud provider">{% for c in clouds %}<a href="{{ c.href }}"{% if c.current %} aria-current="true"{% endif %}>{% if let Some(i) = c.logo %}<span class="cloud-logo c-{{ i }}"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v={{ chrome.assets }}#c-{{ i }}"/></svg></span>{% endif %}{{ c.name }} <span class="count">{{ c.count }}</span></a>{% endfor %}</nav>
+{% endif %}
 <div class="tabs kinds">
   <a href="{{ all_href }}"{% if all_selected %} aria-current="true"{% endif %}>All</a>
   {% if favourite_count > 0 || favourites_on %}<a class="attention-toggle" href="{{ favourites_href }}"{% if favourites_on %} aria-current="true"{% endif %} title="Only your favourite resources"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#star"/></svg>Favourites <span class="count">{{ favourite_count }}</span></a>{% endif %}
@@ -46,11 +51,12 @@
 <div class="card empty"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#search"/></svg><div>{% if total == 0 %}{% if chrome.is_admin %}The active policy defines no resources.{% else %}Your roles don't grant access to any resource.{% if chrome.sees_access %} <a href="/console/access">Ask for access</a>.{% endif %}{% endif %}{% else %}No resources match. <a href="/console/resources">Clear the filters</a>.{% endif %}</div></div>
 {% else %}
 <div class="table-wrap"><table>
-  <thead><tr><th>Resource</th><th>Labels</th>{% if chrome.is_admin %}<th>Roles with access</th><th>Status</th><th class="num" title="In the last 24 hours">Errors 24 h</th><th>Last used</th><th class="num">Sessions</th>{% else %}<th>Access as</th><th>Connect</th><th>Last used</th>{% endif %}<th class="actions"><span class="sr-only">Favourite</span></th></tr></thead>
+  <thead><tr><th>Resource</th>{% if !clouds.is_empty() %}<th>Cloud</th>{% endif %}<th>Labels</th>{% if chrome.is_admin %}<th>Roles with access</th><th>Status</th><th class="num" title="In the last 24 hours">Errors 24 h</th><th>Last used</th><th class="num">Sessions</th>{% else %}<th>Access as</th><th>Connect</th><th>Last used</th>{% endif %}<th class="actions"><span class="sr-only">Favourite</span></th></tr></thead>
   <tbody>
   {% for (r, labels) in rows %}
     <tr>
       <td><div class="kind-cell"><span class="kind {{ r.kclass }}"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#{{ r.icon }}"/></svg></span><div><a class="cell-main" href="/console/resources/{{ r.path }}">{{ r.name }}</a><div class="cell-sub">{{ r.kind }}{% if chrome.is_admin %} · <span class="mono target" title="{{ r.target }}">{{ r.target }}</span>{% endif %}</div></div></div></div></td>
+      {% if !clouds.is_empty() %}<td class="nowrap" data-label="Cloud">{% if let Some(o) = r.origin %}<div class="cloud-cell"><span class="cloud-logo svc-{{ o.provider.as_str() }} {{ o.icon() }}" role="img" aria-label="{{ o }}" title="{{ o }}"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v={{ chrome.assets }}#{{ o.icon() }}"/></svg></span>{% if o.service.is_empty() %}{{ o.provider.label() }}{% else %}{{ o.service }}{% endif %}</div>{% else %}<span class="muted">—</span>{% endif %}</td>{% endif %}
       <td><div class="chips">{% for l in labels %}<a class="chip" href="{{ l.href }}">{{ l.text }}</a>{% endfor %}</div></td>
       {% if chrome.is_admin %}
       <td><div class="chips one-line">{% for a in r.roles %}{% if loop.first %}<span class="chip c{{ a.chip.c }}">{{ a.chip.text }}</span>{% endif %}{% endfor %}{% if r.roles.len() > 1 %}<a class="more-link" href="/console/resources/{{ r.path }}?tab=access" title="{% for a in r.roles %}{{ a.chip.text }}{% if !loop.last %}, {% endif %}{% endfor %}" aria-label="+{{ r.roles.len() - 1 }} more roles that reach {{ r.name }}">+{{ r.roles.len() - 1 }}</a>{% endif %}</div></td>

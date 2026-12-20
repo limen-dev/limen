@@ -125,6 +125,15 @@ pub(super) async fn write(
     })
 }
 
+/// Add one document the console will own, for a page that wrote it.
+pub(super) async fn create(state: &AppState, auth: &Auth, yaml: &str) -> Result<Done, String> {
+    let change = Change::Create {
+        owner: console_owner(),
+        input: one_document(yaml)?,
+    };
+    write(state, auth, vec![change]).await
+}
+
 fn store_message(e: &StoreError) -> String {
     match e {
         StoreError::AuditUnavailable => {

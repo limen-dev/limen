@@ -1226,3 +1226,26 @@ fn a_client_varying_names_cannot_grow_the_audit_window_state_without_bound() {
     // A name already tracked keeps its own entry.
     assert!(d.touch(0, "topic-0", 1, now).is_none());
 }
+
+#[test]
+fn a_user_without_a_cloud_identity_is_refused_before_connecting() {
+    let target: BrokerTarget = serde_json::from_value(json!({
+        "endpoint": "acme.servicebus.windows.net:9093", "cloud": "azure",
+        "identities": { "app": { "client_id": "a", "object_id": "b" } },
+    }))
+    .expect("target");
+    let config = |user: &str| {
+        SessionConfig::new(
+            "s".into(),
+            "u".into(),
+            user.into(),
+            "events".into(),
+            target.clone(),
+            KafkaSlot::new(0, vec![1]),
+        )
+    };
+    let settings = Arc::new(Settings::default());
+    prepare(&settings, vec![], config("app")).expect("needs no password");
+    let err = prepare(&settings, vec![], config("other")).expect_err("not mapped");
+    assert!(err.to_string().contains("no cloud identity"), "{err}");
+}

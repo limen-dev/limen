@@ -25,6 +25,8 @@
 # web      an HTTP app target for browser SSO                    stacks/web.yml
 # public-cert  a stand-in public certificate on the proxy        stacks/public-cert.yml
 #          (only when named: --stacks public-cert; --yes does not enable it)
+# clouds   stand-in AWS, Google Cloud and Azure accounts, connected, stacks/clouds.yml
+#          with discovery workers (only when named: --stacks ssh,clouds)
 #
 # `--stacks none` starts Limen alone. After starting it pins the CA, signs in as
 # the admin, applies shared policy plus the selected stack policies, and
@@ -176,7 +178,7 @@ sign_in_and_apply_policy() {
 # Create roles and sample data in each target (see scripts/seed.sh).
 seed_targets() {
   local s
-  for s in db redis mongo search messaging; do
+  for s in db redis mongo search messaging clouds; do
     has "$s" || continue
     step "Seed $s"
     "seed_$s"
@@ -192,7 +194,7 @@ print_help() {
 if [ "$cmd" != up ]; then # down and status act on every stack
   scale_flag=()
   ! $want_scale || scale_flag=(--scale)
-  stack_setup ${scale_flag[@]+"${scale_flag[@]}"} "${STACK_NAMES[@]}"
+  stack_setup ${scale_flag[@]+"${scale_flag[@]}"} "${STACK_NAMES[@]}" clouds
   if [ "$cmd" = status ]; then exec "${compose[@]}" ps; fi
   stack_lock
   locked=true

@@ -1,6 +1,6 @@
 # Verifying the audit hash chain
 
-Each control plane writes its S3 batches with a signed manifest that names the previous manifest's hash (ADR-0009). `limen audit verify` walks every writer's chain and reports a missing, reordered, modified, or unsigned batch.
+Each control plane writes its audit batches (S3, Cloud Storage or Azure Blob Storage) with a signed manifest that names the previous manifest's hash (ADR-0009). `limen audit verify` walks every writer's chain and reports a missing, reordered, modified, or unsigned batch.
 
 ```sh
 limen login                  # as an auditor or admin
@@ -11,7 +11,11 @@ limen audit verify
 
 **Setting it up.** In the audit Terraform module, set `verifier_trusted_principal_arns` to the control plane's role. That creates the verifier role with the read-only policy (`verifier_policy_json`: read on the bucket, `kms:Decrypt`). Give the control plane's own role the `assume_verifier_policy_json` output, and set `LIMEN_AUDIT_VERIFIER_ROLE_ARN` to `verifier_role_arn`. Optional: `LIMEN_AUDIT_VERIFIER_TTL` (default 15 minutes) and `LIMEN_AUDIT_VERIFIER_S3_ENDPOINT` if people reach S3 by a different endpoint than the control plane does. Without a verifier role the command fails with "verification access is not set up". Verified only against local stand-ins, not real STS.
 
-**Without a login.** Packs from `limen admin evidence` check offline with `limen audit verify --evidence <file> --ca-file internal-ca.pem`. No access to Limen or AWS is needed, so this is how someone outside the organization checks.
+**On Google Cloud.** Create a service account that can only read the audit bucket (`roles/storage.objectViewer` on that bucket), let the control plane's own service account impersonate it (`roles/iam.serviceAccountTokenCreator` on it), and set `LIMEN_AUDIT_VERIFIER_SERVICE_ACCOUNT` to its email. The caller gets a read-only token that lasts `LIMEN_AUDIT_VERIFIER_TTL`, between 5 minutes and an hour.
+
+**On Azure.** Create a user-assigned managed identity with `Storage Blob Data Reader` on the audit container only, make it available to the control plane (a federated credential for its Kubernetes service account, or assigned to its VM), and set `LIMEN_AUDIT_VERIFIER_AZURE_CLIENT_ID` to its client id. **Azure decides how long the token lasts**, often an hour or more, whatever `LIMEN_AUDIT_VERIFIER_TTL` says. Verified only against a local stand-in, not real Google Cloud or Azure.
+
+**Without a login.** Packs from `limen admin evidence` check offline with `limen audit verify --evidence <file> --ca-file internal-ca.pem`. No access to Limen or the cloud is needed, so this is how someone outside the organization checks.
 
 Exit code 0 and `OK: every batch is present, unmodified, signed, and chained` means the trail is intact. Exit code 2 prints one `PROBLEM:` line per finding.
 

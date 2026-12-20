@@ -1,0 +1,23 @@
+# Written by `limen admin connect`. What it finds waits for an admin,
+# and nobody can reach it until then.
+kind: discovery
+version: v1
+metadata: { name: "aws-123456789012" }
+spec:
+  provider: aws
+  accounts:
+    - role_arn: "arn:aws:iam::123456789012:role/limen-discovery"
+  regions: [all]
+  worker_selector:
+    "pool": "cloud-aws"
+  match:
+    - type: ec2
+      labels_from_tags: ["env"]
+    - type: rds
+      labels_from_tags: ["env"]
+    - type: redshift
+      labels_from_tags: ["env"]
+    - type: elasticache
+      labels_from_tags: ["env"]
+    - type: eks
+      labels_from_tags: ["env"]

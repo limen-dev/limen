@@ -2,7 +2,7 @@
 
 Connect with any AMQP 0-9-1 client (pika, amqplib, Bunny, the Java client) or Kafka client (librdkafka, `kcat`, the Java client, franz-go). You never see a password: the worker logs in as the broker user your role names, checks every operation against your role, and audits it. Message bodies and record values are never read into the audit trail. Design: [ADR-0037](../adr/0037-messaging-access.md).
 
-## RabbitMQ and Amazon MQ
+## RabbitMQ
 
 ```sh
 limen mq connect events-rabbit-staging        # user picked from policy when there's only one
@@ -31,7 +31,7 @@ A role grants broker users with limits shaped like RabbitMQ's own permissions:
 - A refused operation closes **that channel** with `403 ACCESS_REFUSED` (as RabbitMQ does for permission errors); other channels and the connection carry on. An unknown vhost is refused when the connection opens.
 - Not supported: AMQP 1.0, Streams, MQTT, STOMP (clients offering them are told what is supported) and Amazon MQ IAM sign-in (use a broker user whose password the worker holds). The management UI and API are [web apps](web-apps.md).
 
-## Kafka and MSK
+## Kafka
 
 ```sh
 limen kafka connect events-kafka-staging --brokers 4
@@ -55,6 +55,18 @@ Use `127.0.0.1:51234` as the bootstrap server with `security.protocol=PLAINTEXT`
 - `Metadata` lists only topics your role reaches. Internal topics (`__consumer_offsets`) need a pattern starting with `_`.
 - **API versions** are pinned to what the worker reads (non-flexible encodings): Produce 3–8, Fetch 4–11, Metadata 1–8, plus the group, offset and topic APIs in the ADR. The worker answers `ApiVersions` itself so clients negotiate down; the Java and librdkafka clients do this unaided. **Transactions, ACL and config changes, partition reassignment and other administration APIs are unavailable.**
 - The worker logs in with SASL `PLAIN`, `SCRAM-SHA-256`, `SCRAM-SHA-512`, `AWS_MSK_IAM` (**unverified** against MSK), or nothing (mutual TLS or an open listener). Set `sasl:` on the resource.
+
+### Managed services
+
+Signing in with a cloud identity instead of a password:
+
+| | |
+|---|---|
+| AWS | [MSK](cloud-aws.md#kafka) |
+| Google Cloud | [Managed Service for Apache Kafka](cloud-google.md#kafka) |
+| Azure | [Event Hubs](cloud-azure.md#kafka) |
+
+RabbitMQ: [Amazon MQ](cloud-aws.md#other-services). The worker logs in once per connection. If the server closes one when its token expires, the client reconnects and the worker logs in again.
 
 ## Configuring the worker
 

@@ -36,9 +36,11 @@ pub struct DiscoveryDoc {
 #[serde(deny_unknown_fields)]
 pub struct DiscoverySpec {
     pub provider: Provider,
-    /// Accounts to assume a describe-only role in. Empty means the worker's own.
+    /// AWS: accounts to assume a describe-only role in; empty means the worker's
+    /// own. Google Cloud: projects. Azure: subscriptions. Required for those two.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<DiscoveryAccount>,
+    /// Regions to scan, or just `all`: every region the account has enabled.
     pub regions: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interval: Option<DurationStr>,
@@ -60,7 +62,36 @@ pub struct DiscoverySpec {
     pub matchers: Vec<DiscoveryMatch>,
 }
 
+/// In `regions`: every region the account has enabled.
+pub const ALL_REGIONS: &str = "all";
+
+/// The region to call for things that aren't in one (STS, the list of
+/// regions), by the partition of an ARN.
+#[must_use]
+pub fn home_region(partition: &str) -> &'static str {
+    match partition {
+        "aws-cn" => "cn-north-1",
+        "aws-us-gov" => "us-gov-west-1",
+        _ => "us-east-1",
+    }
+}
+
 impl DiscoverySpec {
+    #[must_use]
+    pub fn all_regions(&self) -> bool {
+        self.regions.iter().any(|r| r == ALL_REGIONS)
+    }
+
+    /// Whether the document asks for this region.
+    #[must_use]
+    pub fn covers_region(&self, region: &str) -> bool {
+        if self.all_regions() {
+            region != ALL_REGIONS && valid_region(self.provider, region)
+        } else {
+            self.regions.iter().any(|r| r == region)
+        }
+    }
+
     /// Whether a worker with these labels (from its certificate) runs this
     /// document: every `worker_selector` label must match exactly. An empty
     /// selector means every worker. A component's display name never matches.
@@ -88,17 +119,63 @@ impl DiscoverySpec {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Provider {
+    #[default]
     Aws,
+    Gcp,
+    Azure,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+impl Provider {
+    #[allow(clippy::trivially_copy_pass_by_ref)] // serde `skip_serializing_if` takes a reference
+    pub(crate) fn is_aws(&self) -> bool {
+        *self == Provider::Aws
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Provider::Aws => "aws",
+            Provider::Gcp => "gcp",
+            Provider::Azure => "azure",
+        }
+    }
+}
+
+/// Where to look: `role_arn` on AWS, `project` on Google Cloud, `subscription`
+/// on Azure.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DiscoveryAccount {
-    /// The describe-only role to assume (`arn:aws:iam::<account>:role/...`).
-    pub role_arn: String,
+    /// AWS: the describe-only role to assume (`arn:aws:iam::<account>:role/...`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_arn: Option<String>,
+    /// Google Cloud: the project id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Google Cloud: a read-only service account to impersonate. Absent: the
+    /// worker's own identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_account: Option<String>,
+    /// Azure: the subscription id, in lower case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<String>,
+}
+
+impl DiscoveryAccount {
+    /// The account number, project id, or subscription id.
+    #[must_use]
+    pub fn id(&self) -> Option<&str> {
+        self.role_arn
+            .as_deref()
+            .and_then(account_of)
+            .or(self.project.as_deref())
+            .or(self.subscription.as_deref())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -120,9 +197,25 @@ pub struct DiscoveryMatch {
     /// Labels added to everything this matcher finds.
     #[serde(default)]
     pub labels: Labels,
-    /// EC2 only: how to reach the instance.
+    /// Virtual machines only: how to reach them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<DiscoverySsh>,
+    /// Google Cloud and Azure: what signing in needs that the cloud's answer
+    /// doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<DiscoveryLogin>,
+}
+
+/// The same for everything a matcher finds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryLogin {
+    /// The identity for each `limen_*` role, as on a resource.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub identities: BTreeMap<String, crate::cloud::CloudIdentity>,
+    /// PEM bundle on the worker that signs the servers' certificates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_ca_file: Option<String>,
 }
 
 /// What a matcher looks for. Each lands as its protocol did (ADR-0027).
@@ -151,17 +244,69 @@ pub enum Source {
     Elasticache,
     /// EKS clusters.
     Eks,
+    /// Compute Engine instances, as SSH resources (Google Cloud).
+    Gce,
+    /// Azure virtual machines, as SSH resources.
+    AzureVm,
+    /// GKE clusters (Google Cloud).
+    Gke,
+    /// Cloud SQL for PostgreSQL and MySQL (Google Cloud).
+    CloudSql,
+    /// `AlloyDB` instances (Google Cloud), as PostgreSQL.
+    Alloydb,
+    /// Memorystore for Valkey and for Redis (Google Cloud).
+    Memorystore,
+    /// Managed Service for Apache Kafka (Google Cloud).
+    ManagedKafka,
+    /// AKS clusters (Azure).
+    Aks,
+    /// PostgreSQL and MySQL flexible servers (Azure).
+    AzureDatabase,
+    /// Azure Managed Redis and Azure Cache for Redis.
+    AzureRedis,
+    /// Event Hubs namespaces, through their Kafka endpoint (Azure).
+    EventHubs,
 }
 
 impl Source {
+    pub const ALL: [Source; 16] = [
+        Source::Ec2,
+        Source::Rds,
+        Source::Redshift,
+        Source::Elasticache,
+        Source::Eks,
+        Source::Gce,
+        Source::Gke,
+        Source::CloudSql,
+        Source::Alloydb,
+        Source::Memorystore,
+        Source::ManagedKafka,
+        Source::AzureVm,
+        Source::Aks,
+        Source::AzureDatabase,
+        Source::AzureRedis,
+        Source::EventHubs,
+    ];
+
     #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "ec2" => Source::Ec2,
+            "gce" => Source::Gce,
+            "azure_vm" => Source::AzureVm,
             "rds" => Source::Rds,
             "redshift" => Source::Redshift,
             "elasticache" => Source::Elasticache,
             "eks" => Source::Eks,
+            "gke" => Source::Gke,
+            "cloud_sql" => Source::CloudSql,
+            "alloydb" => Source::Alloydb,
+            "aks" => Source::Aks,
+            "azure_database" => Source::AzureDatabase,
+            "memorystore" => Source::Memorystore,
+            "managed_kafka" => Source::ManagedKafka,
+            "azure_redis" => Source::AzureRedis,
+            "event_hubs" => Source::EventHubs,
             _ => return None,
         })
     }
@@ -170,10 +315,66 @@ impl Source {
     pub fn as_str(self) -> &'static str {
         match self {
             Source::Ec2 => "ec2",
+            Source::Gce => "gce",
+            Source::AzureVm => "azure_vm",
             Source::Rds => "rds",
             Source::Redshift => "redshift",
             Source::Elasticache => "elasticache",
             Source::Eks => "eks",
+            Source::Gke => "gke",
+            Source::CloudSql => "cloud_sql",
+            Source::Alloydb => "alloydb",
+            Source::Aks => "aks",
+            Source::AzureDatabase => "azure_database",
+            Source::Memorystore => "memorystore",
+            Source::ManagedKafka => "managed_kafka",
+            Source::AzureRedis => "azure_redis",
+            Source::EventHubs => "event_hubs",
+        }
+    }
+
+    /// Databases that need an identity for each role.
+    #[must_use]
+    pub fn is_cloud_database(self) -> bool {
+        matches!(
+            self,
+            Source::CloudSql | Source::Alloydb | Source::AzureDatabase
+        )
+    }
+
+    /// Virtual machines, which become SSH resources.
+    #[must_use]
+    pub fn is_vm(self) -> bool {
+        matches!(self, Source::Ec2 | Source::Gce | Source::AzureVm)
+    }
+
+    /// Caches and brokers that need an identity for each user.
+    #[must_use]
+    pub fn is_cloud_server(self) -> bool {
+        matches!(
+            self,
+            Source::Memorystore | Source::ManagedKafka | Source::AzureRedis | Source::EventHubs
+        )
+    }
+
+    /// The cloud this source belongs to.
+    #[must_use]
+    pub fn provider(self) -> Provider {
+        match self {
+            Source::Ec2 | Source::Rds | Source::Redshift | Source::Elasticache | Source::Eks => {
+                Provider::Aws
+            }
+            Source::Gce
+            | Source::Gke
+            | Source::CloudSql
+            | Source::Alloydb
+            | Source::Memorystore
+            | Source::ManagedKafka => Provider::Gcp,
+            Source::AzureVm
+            | Source::Aks
+            | Source::AzureDatabase
+            | Source::AzureRedis
+            | Source::EventHubs => Provider::Azure,
         }
     }
 }
@@ -213,22 +414,33 @@ pub(crate) fn validate_discovery(doc: &DiscoveryDoc) -> Result<(), PolicyError> 
     if spec.regions.is_empty() {
         return Err(invalid("discovery", name, "regions must not be empty"));
     }
-    if let Some(bad) = spec.regions.iter().find(|r| !valid_region(r)) {
+    if spec.all_regions() && spec.regions.len() > 1 {
+        return Err(invalid(
+            "discovery",
+            name,
+            "regions is either all, or a list of regions",
+        ));
+    }
+    if let Some(bad) = spec
+        .regions
+        .iter()
+        .find(|r| *r != ALL_REGIONS && !valid_region(spec.provider, r))
+    {
         return Err(invalid(
             "discovery",
             name,
             format!("invalid region {bad:?}"),
         ));
     }
-    if let Some(bad) = spec.accounts.iter().find(|a| !valid_role_arn(&a.role_arn)) {
+    if spec.provider != Provider::Aws && spec.accounts.is_empty() {
         return Err(invalid(
             "discovery",
             name,
-            format!(
-                "account role_arn {:?} must look like arn:aws:iam::<12 digits>:role/<name>",
-                bad.role_arn
-            ),
+            "accounts must list the projects (gcp) or subscriptions (azure) to scan",
         ));
+    }
+    for account in &spec.accounts {
+        validate_account(spec.provider, account).map_err(|e| invalid("discovery", name, e))?;
     }
     if let Some(i) = spec.interval
         && i.0 < MIN_INTERVAL
@@ -246,6 +458,17 @@ pub(crate) fn validate_discovery(doc: &DiscoveryDoc) -> Result<(), PolicyError> 
         return Err(invalid("discovery", name, "match must not be empty"));
     }
     for m in &spec.matchers {
+        if m.source.provider() != spec.provider {
+            return Err(invalid(
+                "discovery",
+                name,
+                format!(
+                    "{} is not a source of provider {}",
+                    m.source.as_str(),
+                    spec.provider.as_str()
+                ),
+            ));
+        }
         validate_match(name, m)?;
     }
     for key in &spec.auto_accept {
@@ -265,12 +488,24 @@ pub(crate) fn validate_discovery(doc: &DiscoveryDoc) -> Result<(), PolicyError> 
 }
 
 fn validate_match(doc: &str, m: &DiscoveryMatch) -> Result<(), PolicyError> {
-    if m.ssh.is_some() && m.source != Source::Ec2 {
-        return Err(invalid(
-            "discovery",
-            doc,
-            "ssh applies to ec2 matchers only",
-        ));
+    if let Some(ssh) = &m.ssh {
+        if !m.source.is_vm() {
+            return Err(invalid(
+                "discovery",
+                doc,
+                "ssh applies to ec2, gce and azure_vm matchers only",
+            ));
+        }
+        if m.source != Source::Ec2 && ssh.address == SshAddress::PrivateDns {
+            return Err(invalid(
+                "discovery",
+                doc,
+                "ssh.address: private_dns applies to ec2 only; the other clouds' answers have no name",
+            ));
+        }
+    }
+    if let Some(login) = &m.login {
+        validate_login(doc, m, login)?;
     }
     if let Some(ssh) = &m.ssh
         && ssh.port == 0
@@ -307,6 +542,35 @@ fn validate_match(doc: &str, m: &DiscoveryMatch) -> Result<(), PolicyError> {
     }
     if let Some(t) = &m.name_template {
         validate_template(doc, t)?;
+    }
+    Ok(())
+}
+
+fn validate_login(
+    doc: &str,
+    m: &DiscoveryMatch,
+    login: &DiscoveryLogin,
+) -> Result<(), PolicyError> {
+    let bad = |e: String| invalid("discovery", doc, e);
+    let cloud = m.source.provider();
+    if m.source.is_cloud_database() {
+        // Both engines' rules: one matcher finds both.
+        for mysql in [false, true] {
+            crate::cloud::check_database_identities(cloud, mysql, &login.identities)
+                .map_err(bad)?;
+        }
+    } else if m.source.is_cloud_server() {
+        crate::cloud::check_user_identities(cloud, &login.identities).map_err(bad)?;
+        if login.tls_ca_file.is_some() {
+            return Err(bad(
+                "login.tls_ca_file is for databases; a worker's --redis-ca-file and --broker-ca-file cover caches and brokers"
+                    .into(),
+            ));
+        }
+    } else {
+        return Err(bad(
+            "login applies to databases, caches and brokers on gcp and azure only".into(),
+        ));
     }
     Ok(())
 }
@@ -388,7 +652,95 @@ pub fn render_name(template: &str, lookup: impl Fn(&str) -> Option<String>) -> O
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
-fn valid_region(r: &str) -> bool {
+/// An account names exactly what its provider needs, in a form that is safe in
+/// a request path.
+fn validate_account(provider: Provider, a: &DiscoveryAccount) -> Result<(), String> {
+    let set = (
+        a.role_arn.as_deref(),
+        a.project.as_deref(),
+        a.service_account.as_deref(),
+        a.subscription.as_deref(),
+    );
+    match (provider, set) {
+        (Provider::Aws, (Some(arn), None, None, None)) => {
+            if !valid_role_arn(arn) {
+                return Err(format!(
+                    "account role_arn {arn:?} must look like arn:aws:iam::<12 digits>:role/<name>"
+                ));
+            }
+        }
+        (Provider::Gcp, (None, Some(project), sa, None)) => {
+            if !valid_project(project) {
+                return Err(format!("account project {project:?} is not a project id"));
+            }
+            if let Some(sa) = sa.filter(|s| !valid_service_account(s)) {
+                return Err(format!(
+                    "account service_account {sa:?} must look like <name>@<project>.iam.gserviceaccount.com"
+                ));
+            }
+        }
+        (Provider::Azure, (None, None, None, Some(subscription))) => {
+            if !valid_uuid(subscription) {
+                return Err(format!(
+                    "account subscription {subscription:?} must be a subscription id in lower case"
+                ));
+            }
+        }
+        (Provider::Aws, _) => return Err("an aws account takes role_arn only".into()),
+        (Provider::Gcp, _) => {
+            return Err("a gcp account takes project, and optionally service_account".into());
+        }
+        (Provider::Azure, _) => return Err("an azure account takes subscription only".into()),
+    }
+    Ok(())
+}
+
+fn valid_project(p: &str) -> bool {
+    (6..=30).contains(&p.len())
+        && p.starts_with(|c: char| c.is_ascii_lowercase())
+        && !p.ends_with('-')
+        && p.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+pub(crate) fn valid_service_account(s: &str) -> bool {
+    s.strip_suffix(".iam.gserviceaccount.com")
+        .and_then(|s| s.split_once('@'))
+        .is_some_and(|(name, project)| valid_project(name) && valid_project(project))
+}
+
+pub(crate) fn valid_uuid(s: &str) -> bool {
+    let lengths: Vec<usize> = s.split('-').map(str::len).collect();
+    lengths == [8, 4, 4, 4, 12]
+        && s.bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
+}
+
+fn valid_region(provider: Provider, r: &str) -> bool {
+    match provider {
+        Provider::Aws => valid_aws_region(r),
+        // europe-west1, northamerica-northeast2
+        Provider::Gcp => r.split_once('-').is_some_and(|(area, place)| {
+            let name = place.trim_end_matches(|c: char| c.is_ascii_digit());
+            !area.is_empty()
+                && !name.is_empty()
+                && name.len() < place.len()
+                && area
+                    .bytes()
+                    .chain(name.bytes())
+                    .all(|b| b.is_ascii_lowercase())
+        }),
+        // westeurope, eastus2
+        Provider::Azure => {
+            r.starts_with(|c: char| c.is_ascii_lowercase())
+                && r.len() <= 64
+                && r.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        }
+    }
+}
+
+fn valid_aws_region(r: &str) -> bool {
     // eu-west-1, us-gov-east-1, cn-north-1
     let parts: Vec<&str> = r.split('-').collect();
     (3..=4).contains(&parts.len())
@@ -449,7 +801,8 @@ impl Found {
     #[must_use]
     pub fn key(&self) -> String {
         format!(
-            "aws:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}",
+            self.source.provider().as_str(),
             self.account,
             self.region,
             self.source.as_str(),
@@ -507,7 +860,7 @@ pub fn propose(doc: &DiscoveryDoc, matcher: usize, found: &Found) -> Result<Prop
             found.source.as_str()
         ));
     }
-    if !doc.spec.regions.contains(&found.region) {
+    if !doc.spec.covers_region(&found.region) {
         return Err(format!("region {} is not in the document", found.region));
     }
     if !doc.spec.accounts.is_empty()
@@ -515,11 +868,14 @@ pub fn propose(doc: &DiscoveryDoc, matcher: usize, found: &Found) -> Result<Prop
             .spec
             .accounts
             .iter()
-            .any(|a| account_of(&a.role_arn) == Some(found.account.as_str()))
+            .any(|a| a.id() == Some(found.account.as_str()))
     {
         return Err(format!("account {} is not in the document", found.account));
     }
-    if found.account.len() != 12 || !found.account.bytes().all(|b| b.is_ascii_digit()) {
+    // The other providers' accounts are always listed, so checked just above.
+    if doc.spec.provider == Provider::Aws
+        && (found.account.len() != 12 || !found.account.bytes().all(|b| b.is_ascii_digit()))
+    {
         return Err("the account is not a 12-digit id".into());
     }
     if found.provider_id.is_empty() || found.provider_id.len() > 200 {
@@ -568,16 +924,27 @@ pub fn propose(doc: &DiscoveryDoc, matcher: usize, found: &Found) -> Result<Prop
     labels.insert(LABEL_REGION.into(), found.region.clone());
     labels.insert(LABEL_ACCOUNT.into(), found.account.clone());
 
+    // GKE and AKS names are unique only within a location or a resource group,
+    // so the cluster a worker must serve is named in full. Built here, from
+    // the checked account, rather than taken from the report.
+    let target = match m.source {
+        Source::Gke | Source::Aks => format!("{}/{}", found.account, found.provider_id),
+        _ => found.target.clone(),
+    };
     let fact = |k: &str| found.facts.get(k).map(String::as_str);
     let mut blockers = Vec::new();
     let (kind, spec) = match m.source {
-        Source::Ec2 => {
+        Source::Ec2 | Source::Gce | Source::AzureVm => {
             let host_key = fact("host_key").filter(|k| !k.is_empty());
             if host_key.is_none() {
-                blockers.push(
-                    "the instance's SSH host key is not known (its console output has none); the worker refuses unpinned hosts"
-                        .to_owned(),
-                );
+                let why = match m.source {
+                    Source::Gce => "guest attributes are off, or hold none",
+                    Source::AzureVm => "boot diagnostics are off, or its serial log has none",
+                    _ => "its console output has none",
+                };
+                blockers.push(format!(
+                    "the instance's SSH host key is not known ({why}); the worker refuses unpinned hosts"
+                ));
             }
             (
                 ResourceKind::Ssh,
@@ -604,6 +971,11 @@ pub fn propose(doc: &DiscoveryDoc, matcher: usize, found: &Found) -> Result<Prop
                 }}),
             )
         }
+        Source::CloudSql | Source::Alloydb | Source::AzureDatabase => {
+            cloud_database(m, found, &mut blockers)
+        }
+        Source::Memorystore | Source::AzureRedis => cloud_cache(m, found, &mut blockers),
+        Source::ManagedKafka | Source::EventHubs => cloud_broker(m, found, &mut blockers),
         Source::Redshift => (
             ResourceKind::Redshift,
             serde_json::json!({ "redshift": {
@@ -623,19 +995,140 @@ pub fn propose(doc: &DiscoveryDoc, matcher: usize, found: &Found) -> Result<Prop
                 "tls": fact("tls") != Some("false"),
             }}),
         ),
-        Source::Eks => (
+        Source::Eks | Source::Gke | Source::Aks => (
             ResourceKind::Kubernetes,
-            serde_json::json!({ "kubernetes": { "cluster_name": found.target } }),
+            serde_json::json!({ "kubernetes": { "cluster_name": target } }),
         ),
     };
     Ok(Proposal {
         name,
         labels,
         kind,
-        target: found.target.clone(),
+        target,
         spec,
         blockers,
     })
+}
+
+const NO_IDENTITY: &str =
+    "no identity for any user: set login.identities on the matcher in the discovery document";
+
+/// A managed Redis or Valkey on Google Cloud or Azure.
+fn cloud_cache(
+    m: &DiscoveryMatch,
+    found: &Found,
+    blockers: &mut Vec<String>,
+) -> (ResourceKind, serde_json::Value) {
+    let fact = |k: &str| found.facts.get(k).map(String::as_str);
+    let login = m.login.clone().unwrap_or_default();
+    let iam = fact("auth") == Some("iam");
+    let tls = fact("tls") != Some("false");
+    if fact("clustered") == Some("true") {
+        blockers.push(
+            "it runs in cluster mode, which sends clients to other addresses; Limen doesn't support that"
+                .into(),
+        );
+    }
+    if fact("auth") == Some("none") {
+        blockers.push("it lets anyone in without signing in; turn authorization on".into());
+    }
+    if iam && login.identities.is_empty() {
+        blockers.push(NO_IDENTITY.into());
+    }
+    if iam && !tls {
+        blockers.push("it has no TLS, and a cloud token is only sent over TLS".into());
+    }
+    let mut spec = serde_json::json!({
+        "endpoint": found.target,
+        "region": found.region,
+        "cloud": m.source.provider().as_str(),
+        "iam_auth": iam,
+        "tls": tls,
+    });
+    if iam {
+        spec["identities"] = serde_json::json!(login.identities);
+    }
+    (ResourceKind::Redis, serde_json::json!({ "redis": spec }))
+}
+
+/// A managed Kafka on Google Cloud or Azure.
+fn cloud_broker(
+    m: &DiscoveryMatch,
+    found: &Found,
+    blockers: &mut Vec<String>,
+) -> (ResourceKind, serde_json::Value) {
+    let login = m.login.clone().unwrap_or_default();
+    if login.identities.is_empty() {
+        blockers.push(NO_IDENTITY.into());
+    }
+    if found.target.is_empty() {
+        blockers.push(
+            "the cloud's answer has no bootstrap address; write this resource by hand".into(),
+        );
+    }
+    (
+        ResourceKind::Kafka,
+        serde_json::json!({ "kafka": {
+            "endpoint": found.target,
+            "region": found.region,
+            "cloud": m.source.provider().as_str(),
+            "identities": login.identities,
+        }}),
+    )
+}
+
+/// A managed database on Google Cloud or Azure.
+fn cloud_database(
+    m: &DiscoveryMatch,
+    found: &Found,
+    blockers: &mut Vec<String>,
+) -> (ResourceKind, serde_json::Value) {
+    let fact = |k: &str| found.facts.get(k).map(String::as_str);
+    let mysql = fact("engine") == Some("mysql");
+    let login = m.login.clone().unwrap_or_default();
+    // Azure's answer for MySQL doesn't say whether identity sign-in is on.
+    let iam = match fact("iam_auth") {
+        Some(v) => v == "true",
+        None => !login.identities.is_empty(),
+    };
+    if iam && login.identities.is_empty() {
+        blockers.push(
+            "no identity for any role: set login.identities on the matcher in the discovery document"
+                .into(),
+        );
+    }
+    if login.tls_ca_file.is_none() {
+        blockers.push(
+            "no CA to check the server with: set login.tls_ca_file on the matcher in the discovery document"
+                .into(),
+        );
+    }
+    if fact("named_certificate") == Some("false") {
+        blockers.push(
+            "the server's certificate doesn't carry its host name, so it can't be verified; move the instance to a shared or customer-managed CA (serverCaMode)"
+                .into(),
+        );
+    }
+    let mut spec = serde_json::json!({
+        "endpoint": found.target,
+        "region": found.region,
+        "cloud": m.source.provider().as_str(),
+        "iam_auth": iam,
+        "tls_ca_file": login.tls_ca_file,
+    });
+    if iam {
+        spec["identities"] = serde_json::json!(login.identities);
+    } else {
+        spec["password_dir"] = serde_json::json!("/etc/limen/passwords");
+    }
+    if mysql {
+        (ResourceKind::Mysql, serde_json::json!({ "mysql": spec }))
+    } else {
+        (
+            ResourceKind::Postgres,
+            serde_json::json!({ "postgres": spec }),
+        )
+    }
 }
 
 /// The resource document for an accepted proposal. `worker_selector` comes
@@ -680,11 +1173,36 @@ mod tests {
     }
 
     #[test]
+    fn all_regions_stands_alone_and_covers_only_real_ones() {
+        let parse = |provider: &str, account: &str, regions: &str| {
+            let yaml = format!(
+                "kind: discovery\nversion: v1\nmetadata: {{ name: d }}\nspec: {{ provider: {provider}, accounts: [{account}], regions: {regions}, match: [{{ type: {} }}] }}\n",
+                if provider == "aws" { "ec2" } else { "aks" }
+            );
+            crate::Policy::parse_yaml([("d.yaml", yaml.as_str())])
+                .map(|p| p.discovery().next().cloned().expect("document"))
+        };
+        let aws = parse("aws", "", "[all]").expect("all");
+        assert!(aws.spec.covers_region("eu-west-1"));
+        for bad in ["all", "", "eu-west-1.evil.example", "westeurope"] {
+            assert!(!aws.spec.covers_region(bad), "{bad}");
+        }
+        let one = parse("aws", "", "[eu-west-1]").expect("one");
+        assert!(one.spec.covers_region("eu-west-1") && !one.spec.covers_region("eu-west-2"));
+        parse("aws", "", "[all, eu-west-1]").expect_err("a mix");
+        // "all" has the form of an Azure region, and is still not one.
+        let sub = "{ subscription: 0a1b2c3d-0000-1111-2222-333344445555 }";
+        let azure = parse("azure", sub, "[all]").expect("all");
+        assert!(azure.spec.covers_region("westeurope") && !azure.spec.covers_region("all"));
+        parse("azure", sub, "[all, westeurope]").expect_err("a mix");
+    }
+
+    #[test]
     fn regions_and_arns() {
-        assert!(valid_region("eu-west-1"));
-        assert!(valid_region("us-gov-east-1"));
-        assert!(!valid_region("eu-west"));
-        assert!(!valid_region("EU-west-1"));
+        assert!(valid_aws_region("eu-west-1"));
+        assert!(valid_aws_region("us-gov-east-1"));
+        assert!(!valid_aws_region("eu-west"));
+        assert!(!valid_aws_region("EU-west-1"));
         assert!(valid_role_arn(
             "arn:aws:iam::111122223333:role/limen-discovery"
         ));

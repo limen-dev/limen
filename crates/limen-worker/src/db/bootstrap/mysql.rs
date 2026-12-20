@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use limen_core::secret::Secret;
+use limen_policy::discovery::Provider;
 use limen_policy::model::{DbAccess, DbGrantSpec};
 
 use super::{Reconciler, existing_or_new_password, quote_literal, secret};
@@ -38,6 +39,11 @@ pub(super) enum Grant {
         scope: String,
         grant_option: bool,
     },
+}
+
+/// `name` of `` `name`@`%` ``.
+fn role_name(role: &str) -> &str {
+    role.split('@').next().unwrap_or(role).trim_matches('`')
 }
 
 /// Parse one row of `SHOW GRANTS`.
@@ -192,12 +198,18 @@ impl Reconciler<'_> {
             if !limen_policy::valid_db_role(&spec.role) {
                 return Err(format!("{:?} is not a limen_* role", spec.role));
             }
-            self.mysql_user(&spec.role, &spec.grants).await?;
+            let user = self.plan.user(&spec.role)?;
+            self.mysql_user(&spec.role, &user, &spec.grants).await?;
         }
         Ok(())
     }
 
-    async fn mysql_user(&mut self, user: &str, grants: &[DbGrantSpec]) -> Result<(), String> {
+    async fn mysql_user(
+        &mut self,
+        limen_role: &str,
+        user: &str,
+        grants: &[DbGrantSpec],
+    ) -> Result<(), String> {
         let db = self.plan.admin_database.clone();
         let who = account(user);
         let require = if self.plan.target.uses_tls() {
@@ -216,14 +228,40 @@ impl Reconciler<'_> {
             // Authentication is the plugin's; the admin must be able to read grants.
             let known = self.admin_grants(user).await;
             if matches!(known, Err(ref e) if e.contains("1141") || e.contains("no such grant")) {
-                self.act(
-                    &db,
-                    user,
-                    "create_role",
-                    "created with AWSAuthenticationPlugin".into(),
-                    vec![format!("CREATE USER {who} IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'{require}")],
-                )
-                .await?;
+                let (what, sql) = match self.plan.cloud {
+                    Provider::Aws => (
+                        "created with AWSAuthenticationPlugin".to_owned(),
+                        vec![format!(
+                            "CREATE USER {who} IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'{require}"
+                        )],
+                    ),
+                    Provider::Gcp => {
+                        self.create_role(limen_role, user).await?;
+                        return Ok(());
+                    }
+                    Provider::Azure => {
+                        // MySQL knows an identity by its client id.
+                        let client = self
+                            .plan
+                            .identities
+                            .get(limen_role)
+                            .and_then(|i| i.client_id.clone())
+                            .ok_or("the identity has no client_id")?;
+                        (
+                            format!("created for the Entra identity {client}"),
+                            vec![
+                                // It has no directory rights to look the id up with.
+                                "SET aad_auth_validate_oids_in_tenant = OFF".to_owned(),
+                                format!(
+                                    "CREATE AADUSER {} IDENTIFIED BY {}",
+                                    quote_literal(user),
+                                    quote_literal(&client)
+                                ),
+                            ],
+                        )
+                    }
+                };
+                self.act(&db, user, "create_role", what, sql).await?;
                 can_read_grants = self.apply;
             } else {
                 can_read_grants = known.is_ok();
@@ -281,7 +319,9 @@ impl Reconciler<'_> {
 
         // 2. Its grants, as the account itself (or the admin in IAM mode).
         let have = if can_read_grants {
-            self.read_grants(user).await?
+            let mut have = self.read_grants(user).await?;
+            have.retain(|g| !matches!(g, Grant::Role(r) if self.plan.login_group(role_name(r))));
+            have
         } else {
             Vec::new()
         };

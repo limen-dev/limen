@@ -120,7 +120,7 @@ Each target works with ordinary self-hosted servers and with the managed service
     <td align="center" valign="top" width="25%"><br><img src="https://cdn.simpleicons.org/redis" height="48" alt=""><br><br><b>Redis and Valkey</b><br><sub>ElastiCache<br>commands audited, values redacted</sub><br><br><sub>✅ tested locally<br>⚠️ ElastiCache IAM</sub><br><br></td>
   </tr>
   <tr>
-    <td align="center" valign="top" width="25%"><br><img src="https://cdn.simpleicons.org/kubernetes" height="48" alt=""><br><br><b>Kubernetes</b><br><sub>Amazon EKS and any cluster<br>impersonation, recorded <code>exec</code></sub><br><br><sub>✅ tested on kind<br>⚠️ EKS</sub><br><br></td>
+    <td align="center" valign="top" width="25%"><br><img src="https://cdn.simpleicons.org/kubernetes" height="48" alt=""><br><br><b>Kubernetes</b><br><sub>Amazon EKS, GKE, AKS and any cluster<br>impersonation, recorded <code>exec</code></sub><br><br><sub>✅ tested on kind<br>⚠️ EKS, GKE, AKS</sub><br><br></td>
     <td align="center" valign="top" width="25%"><br><img src="https://cdn.simpleicons.org/mongodb" height="48" alt=""><br><br><b>MongoDB</b><br><sub>Atlas · DocumentDB<br>commands audited, values redacted</sub><br><br><sub>✅ tested locally<br>⚠️ Atlas, DocumentDB, AWS IAM</sub><br><br></td>
     <td align="center" valign="top" width="25%"><br><img src="https://cdn.simpleicons.org/opensearch" height="48" alt=""><br><br><b>OpenSearch</b><br><sub>Amazon OpenSearch Service<br>policy by index pattern</sub><br><br><sub>✅ tested locally<br>⚠️ the AWS service</sub><br><br></td>
     <td align="center" valign="top" width="25%"><br><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.simpleicons.org/elasticsearch/white"><img src="https://cdn.simpleicons.org/elasticsearch" height="48" alt=""></picture><br><br><b>Elasticsearch</b><br><sub>self-hosted and Elastic Cloud<br>policy by index pattern</sub><br><br><sub>✅ tested locally<br>⚠️ Elastic Cloud</sub><br><br></td>
@@ -150,9 +150,9 @@ A bot is matched on exact claims of its token (for example the repository and th
 
 <table>
   <tr>
-    <td align="center" valign="top" width="25%"><br><img src="assets/icons/scroll-text.svg" height="48" alt=""><br><br><b>S3, signed and chained</b><br><sub>batches signed and linked by hash<br>checked by <code>limen audit verify</code></sub><br><br><sub>✅ tested with a local S3<br>⚠️ Amazon S3</sub><br><br></td>
+    <td align="center" valign="top" width="25%"><br><img src="assets/icons/scroll-text.svg" height="48" alt=""><br><br><b>S3, signed and chained</b><br><sub>batches signed and linked by hash<br>checked by <code>limen audit verify</code></sub><br><br><sub>✅ tested with a local S3<br>⚠️ Amazon S3, Google Cloud Storage, Azure Blob Storage</sub><br><br></td>
     <td align="center" valign="top" width="25%"><br><picture><source media="(prefers-color-scheme: dark)" srcset="https://cdn.simpleicons.org/datadog/white"><img src="https://cdn.simpleicons.org/datadog" height="48" alt=""></picture><br><br><b>Datadog</b><br><sub>logs, plus monitors<br>as Terraform</sub><br><br><sub>✅ tested with a fake intake<br>⚠️ real Datadog</sub><br><br></td>
-    <td align="center" valign="top" width="25%"><br><img src="https://cdn.simpleicons.org/grafana" height="48" alt=""><br><br><b>Grafana</b><br><sub>optional dashboards<br>over S3 and Athena</sub><br><br><sub>✅ tested with Trino<br>⚠️ Athena</sub><br><br></td>
+    <td align="center" valign="top" width="25%"><br><img src="https://cdn.simpleicons.org/grafana" height="48" alt=""><br><br><b>Grafana</b><br><sub>optional dashboards<br>over S3 and Athena</sub><br><br><sub>✅ tested with Trino<br>⚠️ Athena, BigQuery, Synapse</sub><br><br></td>
     <td align="center" valign="top" width="25%"><br><img src="https://cdn.simpleicons.org/opentelemetry" height="48" alt=""><br><br><b>Metrics and traces</b><br><sub>Prometheus <code>/metrics</code>, OpenTelemetry traces,<br>example alerts</sub><br><br><sub>✅ tested locally</sub><br><br></td>
   </tr>
 </table>
@@ -180,6 +180,7 @@ Traces carry only ids and outcomes, never user names, SQL statements or tokens. 
         <li><b>Access:</b> ask for access, and approve or deny requests, seeing what the person did on that resource in the past 30 days</li>
         <li><b>Audit trail and dashboards:</b> search every event, jump from a statement to its session, and chart what happened</li>
         <li><b>Reviews and controls:</b> keep or remove each person's access and download a <b>signed evidence pack</b>; Limen's own self-test, with a signed report</li>
+        <li><b>Cloud accounts:</b> connect an AWS account, a Google Cloud project or an Azure subscription, and <b>accept</b> or <b>reject</b> what workers find in it: servers, databases, caches, brokers and Kubernetes clusters</li>
         <li><b>Users, bots and workers:</b> <b>disable</b> a user with a reason, issue <b>join tokens</b>, <b>revoke</b> a worker</li>
         <li><b>Policy and the access simulator:</b> the active policy with a <b>preview of what changes</b> before you apply it, and what any person or bot can reach</li>
         <li><b>Jump to</b> any page or resource with <code>Ctrl+K</code>; everyone except admins and auditors sees only their own resources and sessions</li>
@@ -197,7 +198,7 @@ Traces carry only ids and outcomes, never user names, SQL statements or tokens. 
         <li><b><code>limen request</code></b> asks for time-limited access; <b><code>limen requests approve</code></b> and <b><code>deny</code></b> answer one</li>
         <li><b><code>limen policy test</code></b>, <b><code>who-can</code></b>, <b><code>diff</code></b> (also <code>--replay</code> against recorded sessions) and <b><code>suggest</code></b> question a policy before it ships and trim it after</li>
         <li><b><code>limen audit search</code></b> and <b><code>limen audit verify</code></b> find an event and check that the trail was not changed; <b><code>limen review</code></b> answers an access review</li>
-        <li><b><code>limen admin</code></b> applies policy, locks users, ends sessions, manages workers and runs the self-test</li>
+        <li><b><code>limen admin</code></b> applies policy, locks users, ends sessions, manages workers and runs the self-test; <b><code>limen admin connect aws|gcp|azure</code></b> writes what it takes to find everything in a cloud account</li>
         <li><b><code>limen config mcp</code></b> sets up a read-only MCP server so an AI assistant can ask what you can reach</li>
       </ul>
     </td>
@@ -212,12 +213,13 @@ Traces carry only ids and outcomes, never user names, SQL statements or tokens. 
 | **Kubernetes**, several copies of each program | ✅ example manifests and a Helm chart; ⚠️ the chart has not been installed on a real cluster |
 | **Terraform** for the audit store (S3, Glue, Athena) and the Datadog monitors | ✅ works |
 | **Terraform for the rest**: PostgreSQL, KMS keys, secrets, and Limen on **Amazon ECS and EC2** or Kubernetes ([deploy guide](docs/guides/deploy.md)) | ⚠️ written and checked with `terraform validate`, never applied to AWS |
+| **Google Cloud and Azure**: discovery, sign-in to managed databases, Redis and Kafka, CA keys, audit storage, and Terraform ([cloud providers](docs/guides/cloud.md), [compatibility matrix](docs/guides/compatibility.md)) | ⚠️ tested against a local stand-in, never run on either cloud |
 
 ## What is not verified yet
 
-Limen is tested thoroughly, but only against local stand-ins: [Dex](https://dexidp.io) in place of a real identity provider, databases and brokers in containers, a local S3 and KMS, and a fake Datadog intake. **Nothing has been verified against real AWS, Okta or Datadog, or with a real AI agent runtime, yet.** The ⚠️ marks above say exactly which paths that affects, and each one has an issue in the [real-environment verification milestone](https://github.com/limen-dev/limen/milestone/21).
+Limen is tested thoroughly, but only against local stand-ins: [Dex](https://dexidp.io) in place of a real identity provider, databases and brokers in containers, a local S3 and KMS, and a fake Datadog intake. **Nothing has been verified against real AWS, Google Cloud, Azure, Okta or Datadog, or with a real AI agent runtime, yet.** The ⚠️ marks above say exactly which paths that affects, and each one has an issue in the [real-environment verification milestone](https://github.com/limen-dev/limen/milestone/21).
 
-The Helm chart and the Terraform modules have never been applied to AWS or a real cluster, no penetration test has been done, and only release candidates have been published. Until those are done, treat Limen as something to evaluate, not something to put in front of production systems.
+The Helm chart and the Terraform modules have never been applied to a cloud account or a real cluster, no penetration test has been done, and only release candidates have been published. Until those are done, treat Limen as something to evaluate, not something to put in front of production systems.
 
 ## Roadmap
 
@@ -228,7 +230,7 @@ Since then: IdP-driven offboarding and SCIM, shadow mode for deny rules, policy 
 Next:
 
 - **Phase 15, production readiness (in progress):** the Helm chart and the ECS, EC2 and Kubernetes Terraform modules are written and unverified; a chaos and failure suite, the penetration test and the AWS IAM join are still to do ([milestone](https://github.com/limen-dev/limen/milestone/16))
-- **Verification against real services:** AWS, Okta and Datadog ([milestone](https://github.com/limen-dev/limen/milestone/21))
+- **Verification against real services:** AWS, Google Cloud, Azure, Okta and Datadog ([milestone](https://github.com/limen-dev/limen/milestone/21))
 - **The documentation site**, built in [`website/`](website/) and published at <https://limen-dev.github.io/limen>; the custom domain is still open (#136)
 
 Every phase is a [GitHub milestone](https://github.com/limen-dev/limen/milestones) with its checklist in an epic issue. What "done" means for each one is in [`docs/design.md` §13](docs/design.md#13-phases-and-exit-criteria).

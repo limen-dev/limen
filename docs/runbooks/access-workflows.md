@@ -22,7 +22,7 @@ Events need nothing: the index fills from the audit stream and keeps 30 days (`-
 1. Create the describe-only IAM role, one per account, trusting the roles your workers run as (permissions: discovery guide, "IAM").
 2. Add a `kind: discovery` document ([example](../../examples/policy-workflows/discovery.yaml)). Its `worker_selector` should be the pool that can reach the targets, since it also selects who serves what they find.
 3. Start those workers with `--discovery`; watch `limen_discovery_scans_total{outcome}` and the worker log.
-4. Review in the console (*Resources → Discovered*) or with `limen admin discovery status`. Accept what you recognise. Use `auto_accept` only for labels no role selects on; a role selecting on a tag-derived label is a risk the console warns about.
+4. Review in the console (*Administration → Cloud accounts*) or with `limen admin discovery status`. Accept what you recognise. Use `auto_accept` only for labels no role selects on; a role selecting on a tag-derived label is a risk the console warns about.
 5. EC2 hosts need their SSH host key from the console output. An image that prints none shows a blocker and can't be accepted.
 
 ## Reviews

@@ -47,9 +47,15 @@ controlPlaneDefaults:
     issuer: ""
     # -- OIDC client id. REQUIRED.
     clientId: ""
-  # -- Audit S3 bucket name. REQUIRED.
+  # -- S3 bucket for the audit trail and recordings. Exactly one of this, auditGcsBucket and auditAzureContainer is REQUIRED.
   auditS3Bucket: ""
-  # -- ARNs of the four KMS signing keys of the KMS CA backend (ADR-0020).
+  # -- Cloud Storage bucket for the audit trail and recordings, instead of S3.
+  auditGcsBucket: ""
+  # -- Azure Blob Storage container for the audit trail and recordings, instead of S3: `<storage account>/<container>`.
+  auditAzureContainer: ""
+  # -- Where the CA keys are: `kms` (AWS KMS), `gcp-kms` (Google Cloud KMS) or `azure-key-vault`.
+  caBackend: kms
+  # -- The four CA signing keys. AWS KMS: key ARNs. Google Cloud KMS: key version resource names. Azure Key Vault: key version URLs.
   kms:
     internalCaKey: ""
     userCaKey: ""
@@ -77,9 +83,11 @@ controlPlaneDefaults:
   nodeSelector: {}
   # -- Pod annotations, e.g. prometheus.io/scrape, /port (the admin port) and /path: /metrics.
   podAnnotations: {}
+  # -- Extra pod labels. On AKS, azure.workload.identity/use: "true" is needed for Key Vault and Blob Storage.
+  podLabels: {}
   # -- Tolerations.
   tolerations: []
-  # -- Service account. Annotate it with the IRSA role for KMS and S3.
+  # -- Service account. Annotate it with the IRSA role (EKS), iam.gke.io/gcp-service-account (GKE) or azure.workload.identity/client-id (AKS).
   serviceAccount: { create: true, annotations: {} }
 
 # -- Proxy groups, by key. One Deployment and LoadBalancer Service per entry. REQUIRED unless you run no proxy.
@@ -170,5 +178,7 @@ workerDefaults:
   nodeSelector: {}
   # -- Pod annotations, e.g. prometheus.io/scrape, /port (the admin port) and /path: /metrics.
   podAnnotations: {}
+  # -- Extra pod labels, e.g. azure.workload.identity/use: "true" on AKS.
+  podLabels: {}
   # -- Tolerations.
   tolerations: []

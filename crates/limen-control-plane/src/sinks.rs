@@ -1,18 +1,18 @@
-//! Audit sinks that leave the host: S3, Datadog (ADR-0009) and the OCSF
+//! Audit sinks that leave the host: object storage (S3, Cloud Storage, Blob
+//! Storage), Datadog (ADR-0009) and the OCSF
 //! projection (ADR-0049).
 
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::{Arc, RwLock};
 
-use aws_sdk_s3::primitives::ByteStream;
-use aws_sdk_s3::types::ServerSideEncryption;
 use base64::Engine as _;
 use limen_audit::ship::ShipError;
 use limen_core::secret::Secret;
 use limen_session::envelope::{EnvelopeSigner, Purpose};
 pub use limen_verify::manifest::{Manifest, SignedManifest, signer_problem};
 pub use limen_verify::s3_client;
+use limen_verify::store::{Put, S3, Store, Upload};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
@@ -52,10 +52,8 @@ struct EventHead {
 
 #[derive(Debug, Clone)]
 pub struct S3Sink {
-    pub client: aws_sdk_s3::Client,
-    pub bucket: String,
+    pub store: Store,
     pub prefix: String,
-    pub kms_key: Option<String>,
     pub writer: String,
     signer: SignerSlot,
     /// The internal CA, to check the signature of the manifest the chain resumes
@@ -74,11 +72,19 @@ impl S3Sink {
         writer: String,
         signer: SignerSlot,
     ) -> Self {
-        Self {
+        let store = Store::S3(S3 {
             client,
             bucket,
-            prefix,
             kms_key,
+        });
+        Self::with_store(store, prefix, writer, signer)
+    }
+
+    /// The same trail in any of the supported stores.
+    pub fn with_store(store: Store, prefix: String, writer: String, signer: SignerSlot) -> Self {
+        Self {
+            store,
+            prefix,
             writer,
             signer,
             internal_ca: None,
@@ -107,28 +113,11 @@ impl S3Sink {
     /// commit never forks the chain.
     async fn chain_head(&self) -> Result<(u64, String), ShipError> {
         let prefix = self.key(&format!("manifests/{}/", self.writer));
-        let mut keys: Vec<String> = Vec::new();
-        let mut pages = self
-            .client
-            .list_objects_v2()
-            .bucket(&self.bucket)
-            .prefix(&prefix)
-            .into_paginator()
-            .send();
-        while let Some(page) = pages.next().await {
-            let page = page.map_err(|e| {
-                ShipError::Retry(format!(
-                    "listing manifests: {}",
-                    aws_sdk_s3::error::DisplayErrorContext(&e)
-                ))
-            })?;
-            keys.extend(
-                page.contents()
-                    .iter()
-                    .filter_map(|o| o.key())
-                    .map(str::to_owned),
-            );
-        }
+        let mut keys = self
+            .store
+            .list(&prefix)
+            .await
+            .map_err(|e| ShipError::Retry(format!("listing manifests: {e}")))?;
         keys.sort_unstable_by(|a, b| b.cmp(a));
         let highest = highest_seq(&keys);
         // The newest manifest that is consistent with its key and writer. A key
@@ -182,45 +171,17 @@ impl S3Sink {
     }
 
     async fn get(&self, key: &str) -> Result<Vec<u8>, ShipError> {
-        let out = self
-            .client
-            .get_object()
-            .bucket(&self.bucket)
-            .key(key)
-            .send()
+        self.store
+            .get(key, usize::MAX)
             .await
-            .map_err(|e| {
-                ShipError::Retry(format!(
-                    "get {key}: {}",
-                    aws_sdk_s3::error::DisplayErrorContext(&e)
-                ))
-            })?;
-        out.body
-            .collect()
-            .await
-            .map(|b| b.into_bytes().to_vec())
-            .map_err(|e| ShipError::Retry(format!("get {key}: {e}")))
+            .map_err(|e| ShipError::Retry(e.to_string()))
     }
 
-    async fn put(&self, key: &str, body: Vec<u8>, content_type: &str) -> Result<(), ShipError> {
-        let mut req = self
-            .client
-            .put_object()
-            .bucket(&self.bucket)
-            .key(key)
-            .body(ByteStream::from(body))
-            .content_type(content_type);
-        if let Some(kms) = &self.kms_key {
-            req = req
-                .server_side_encryption(ServerSideEncryption::AwsKms)
-                .ssekms_key_id(kms);
-        }
-        req.send().await.map(|_| ()).map_err(|e| {
-            ShipError::Retry(format!(
-                "put {key}: {}",
-                aws_sdk_s3::error::DisplayErrorContext(&e)
-            ))
-        })
+    async fn put(&self, key: &str, body: Vec<u8>, content_type: &str) -> Result<Put, ShipError> {
+        self.store
+            .put(key, Upload::Bytes(body), content_type)
+            .await
+            .map_err(ShipError::Retry)
     }
 
     /// Upload a recording file to `recordings/dt=YYYY-MM-DD/<session>-<id>.cast`.
@@ -235,23 +196,15 @@ impl S3Sink {
             "recordings/dt={day}/{session_id}-{}.cast",
             uuid::Uuid::now_v7().simple()
         ));
-        let body = ByteStream::from_path(file).await?;
-        let mut req = self
-            .client
-            .put_object()
-            .bucket(&self.bucket)
-            .key(&key)
-            .body(body)
-            .content_type("application/x-asciicast");
-        if let Some(kms) = &self.kms_key {
-            req = req
-                .server_side_encryption(ServerSideEncryption::AwsKms)
-                .ssekms_key_id(kms);
+        match self
+            .store
+            .put(&key, Upload::File(file), "application/x-asciicast")
+            .await
+            .map_err(anyhow::Error::msg)?
+        {
+            Put::Created => Ok(format!("{}/{key}", self.store.root())),
+            Put::Exists => anyhow::bail!("put {key}: the name is taken"),
         }
-        req.send().await.map_err(|e| {
-            anyhow::anyhow!("put {key}: {}", aws_sdk_s3::error::DisplayErrorContext(&e))
-        })?;
-        Ok(format!("s3://{}/{key}", self.bucket))
     }
 
     /// Write a batch: one object per (date, hour) partition, each with its
@@ -296,16 +249,27 @@ impl S3Sink {
                 jsonl.push(b'\n');
             }
             let body = gzip(&jsonl).map_err(|e| ShipError::Retry(e.to_string()))?;
-            let object = self.key(&format!(
-                "events/dt={dt}/hour={hour}/{}-{seq:012}.jsonl.gz",
+            let sha256 = hex(&Sha256::digest(&body));
+            let name = self.key(&format!(
+                "events/dt={dt}/hour={hour}/{}-{seq:012}",
                 self.writer
             ));
+            // Batch first, then its manifest: a manifest never points at a missing object.
+            let mut object = format!("{name}.jsonl.gz");
+            if self.put(&object, body.clone(), "application/gzip").await? == Put::Exists {
+                // An earlier attempt got this far but not to its manifest, and
+                // may have held other events. It can't be replaced here, so this
+                // batch goes under its own hash: if that name is taken too, it
+                // is this batch.
+                object = format!("{name}-{}.jsonl.gz", &sha256[..32]);
+                self.put(&object, body, "application/gzip").await?;
+            }
             let manifest = Manifest {
                 version: 1,
                 writer: self.writer.clone(),
                 seq,
-                object: object.clone(),
-                sha256: hex(&Sha256::digest(&body)),
+                object,
+                sha256,
                 count: events.len(),
                 first_event_id: events
                     .first()
@@ -332,10 +296,15 @@ impl S3Sink {
                 signer_cert: b64.encode(&envelope.signer_cert_der),
             })
             .map_err(|e| ShipError::Retry(e.to_string()))?;
-            // Batch first, then its manifest: a manifest never points at a missing object.
-            self.put(&object, body, "application/gzip").await?;
-            self.put(&self.manifest_key(seq), file.clone(), "application/json")
-                .await?;
+            let key = self.manifest_key(seq);
+            if self.put(&key, file.clone(), "application/json").await? == Put::Exists {
+                // Most likely ours, from an upload whose answer was lost. The
+                // store knows better than this process where the chain ends.
+                *chain = None;
+                return Err(ShipError::Retry(format!(
+                    "{key} already exists; reading the chain again"
+                )));
+            }
             *chain = Some((seq + 1, hex(&Sha256::digest(&file))));
             metrics::counter!("limen_audit_s3_batches_total").increment(1);
         }
@@ -385,10 +354,8 @@ fn consistent_manifest(file: &[u8], key: &str, writer: &str) -> Result<Manifest,
 /// the native trail and never part of the hash chain.
 #[derive(Debug, Clone)]
 pub struct OcsfSink {
-    pub client: aws_sdk_s3::Client,
-    pub bucket: String,
+    pub store: Store,
     pub prefix: String,
-    pub kms_key: Option<String>,
     pub writer: String,
 }
 
@@ -427,24 +394,12 @@ impl OcsfSink {
     }
 
     async fn put(&self, key: &str, body: Vec<u8>) -> Result<(), ShipError> {
-        let mut req = self
-            .client
-            .put_object()
-            .bucket(&self.bucket)
-            .key(key)
-            .body(ByteStream::from(body))
-            .content_type("application/gzip");
-        if let Some(kms) = &self.kms_key {
-            req = req
-                .server_side_encryption(ServerSideEncryption::AwsKms)
-                .ssekms_key_id(kms);
-        }
-        req.send().await.map(|_| ()).map_err(|e| {
-            ShipError::Retry(format!(
-                "put {key}: {}",
-                aws_sdk_s3::error::DisplayErrorContext(&e)
-            ))
-        })
+        // The name is the content's hash: one that exists is this object.
+        self.store
+            .put(key, Upload::Bytes(body), "application/gzip")
+            .await
+            .map(|_| ())
+            .map_err(ShipError::Retry)
     }
 
     /// Write a batch. Retryable failures retry the whole batch.
@@ -682,15 +637,16 @@ mod tests {
     #[test]
     fn ocsf_object_keys_are_stable_for_a_batch_and_differ_for_another() {
         let sink = |prefix: &str| OcsfSink {
-            client: aws_sdk_s3::Client::from_conf(
-                aws_sdk_s3::Config::builder()
-                    .behavior_version(aws_sdk_s3::config::BehaviorVersion::latest())
-                    .region(aws_sdk_s3::config::Region::new("us-east-1"))
-                    .build(),
+            store: Store::s3(
+                aws_sdk_s3::Client::from_conf(
+                    aws_sdk_s3::Config::builder()
+                        .behavior_version(aws_sdk_s3::config::BehaviorVersion::latest())
+                        .region(aws_sdk_s3::config::Region::new("us-east-1"))
+                        .build(),
+                ),
+                "siem",
             ),
-            bucket: "siem".into(),
             prefix: prefix.into(),
-            kms_key: None,
             writer: "cp-a".into(),
         };
         let s = sink("ocsf/");

@@ -6,7 +6,7 @@
 <div class="page-head">
   <div class="title-row">
     <span class="kind lg {{ kclass }}"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#{{ icon }}"/></svg></span>
-    <div><h1>{{ name }}</h1><p class="sub">{{ kind }}{% if !description.is_empty() %} · {{ description }}{% endif %}</p></div>
+    <div><h1>{{ name }}</h1><p class="sub">{{ kind }}{% if let Some(o) = origin %} · {{ o }}{% endif %}{% if !description.is_empty() %} · {{ description }}{% endif %}</p></div>
   </div>
   <div class="row">
     <form method="post" action="/console/favourites" class="fav-form"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="kind" value="resource"><input type="hidden" name="target" value="{{ name }}"><input type="hidden" name="action" value="{% if starred %}remove{% else %}add{% endif %}"><input type="hidden" name="back" value="{{ here }}"><button type="submit" class="secondary icon-text{% if starred %} favourite{% endif %}" aria-pressed="{% if starred %}true{% else %}false{% endif %}"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#star"/></svg>Favourite</button></form>
@@ -101,6 +101,7 @@
 
 {% if tab == "overview" %}
 <div class="card facts-card"><table class="facts">
+  {% if let Some(o) = origin %}<tr><th>Cloud</th><td><span class="cloud-logo svc-{{ o.provider.as_str() }} {{ o.icon() }}"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v={{ chrome.assets }}#{{ o.icon() }}"/></svg></span> {{ o }}{% if !place.is_empty() %} <span class="cell-sub mono">{{ place }}</span>{% endif %}</td></tr>{% endif %}
   <tr><th>Labels</th><td><div class="chips">{% for l in labels %}<span class="chip">{{ l }}</span>{% endfor %}{% if labels.is_empty() %}<span class="muted">none</span>{% endif %}</div></td></tr>
   {% if chrome.is_admin %}
   <tr><th>Target</th><td class="mono">{{ target }}{% if pinned %} <span class="pill ok">host key pinned</span>{% endif %}</td></tr>

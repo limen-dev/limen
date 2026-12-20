@@ -197,7 +197,7 @@ spec:
   stale_after_cycles: 3
   remove_after: 7d
   match:
-    - type: ec2                 # ec2 | rds | redshift | elasticache | eks
+    - type: ec2                 # ec2 | rds | redshift | elasticache | eks (gcp: gke, azure: aks)
       tags: { limen/managed: ["true"] }
       name_template: "{{ tag.Name }}"      # {{ id }} {{ region }} {{ account }} {{ tag.X }}
       labels_from_tags: [env, team]        # only these tags become labels

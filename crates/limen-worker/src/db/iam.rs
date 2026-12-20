@@ -82,6 +82,40 @@ pub fn rds_auth_token(
     Secret::new(format!("{endpoint}/?{query}"))
 }
 
+/// A token with this long to go is good enough to log in with.
+const TOKEN_LEFT: std::time::Duration = std::time::Duration::from_mins(2);
+
+/// A login token of `identity` (Google Cloud or Azure). Only for a target
+/// with verified TLS: whoever holds the token is the identity.
+pub async fn cloud_token(
+    logins: &limen_cloud::Logins,
+    identity: &limen_policy::cloud::CloudIdentity,
+) -> Result<Secret<String>, String> {
+    use limen_cloud::{Who, azure, gcp};
+    let (who, audience) = match (&identity.service_account, &identity.client_id) {
+        (Some(sa), None) => (Who::ServiceAccount(sa), gcp::DATABASE),
+        (None, Some(id)) => (Who::ManagedIdentity(id), azure::DATABASE),
+        _ => return Err("the identity is incomplete".into()),
+    };
+    logins.get(who, audience, TOKEN_LEFT).await.map(|l| l.token)
+}
+
+/// The user and token to log in with as `role`. A role without an identity is
+/// refused: the worker's own identity is never used instead.
+pub async fn cloud_login(
+    logins: &limen_cloud::Logins,
+    spec: &limen_policy::model::DbTarget,
+    mysql: bool,
+    role: &str,
+) -> Result<(String, Secret<String>), String> {
+    let identity = spec
+        .identities
+        .get(role)
+        .ok_or_else(|| format!("no cloud identity is mapped to {role}"))?;
+    let user = limen_policy::cloud::database_user(mysql, role, identity);
+    Ok((user, cloud_token(logins, identity).await?))
+}
+
 /// A database login from a Redshift credential API.
 #[derive(Debug)]
 pub struct RedshiftLogin {
@@ -439,5 +473,65 @@ mod tests {
                 && seen[1].0.contains("x-amz-target")
         );
         assert!(seen[1].2.contains("\"workgroupName\":\"wg\""));
+    }
+
+    /// Each role gets its own identity's token, for databases only, and a role
+    /// without one gets nothing.
+    #[tokio::test]
+    async fn a_cloud_login_is_the_roles_identity_or_nothing() {
+        use limen_testkit::fake_clouds::{World, start};
+        const CLIENT: &str = "0a1b2c3d-0000-1111-2222-333344445555";
+        let sa = "limen-ro@acme-prod.iam.gserviceaccount.com";
+        let (url, world) = start(World {
+            logins: [
+                (sa.to_owned(), "gcp-role".to_owned()),
+                (CLIENT.to_owned(), "azure-role".to_owned()),
+            ]
+            .into(),
+            ..World::default()
+        })
+        .await;
+        let logins = limen_cloud::Logins::new(Some(url));
+        let spec = |cloud: &str, id: serde_json::Value| -> limen_policy::model::DbTarget {
+            serde_json::from_value(json!({
+                "endpoint": "db:5432", "cloud": cloud, "identities": { "limen_ro": id },
+            }))
+            .expect("spec")
+        };
+        let gcp = spec("gcp", json!({ "service_account": sa }));
+        let azure = spec("azure", json!({ "client_id": CLIENT, "object_id": CLIENT }));
+        for _ in 0..2 {
+            let (user, token) = cloud_login(&logins, &gcp, false, "limen_ro")
+                .await
+                .expect("login");
+            assert_eq!(user, "limen-ro@acme-prod.iam");
+            assert_eq!(token.expose(), "gcp-role");
+        }
+        let (user, token) = cloud_login(&logins, &azure, true, "limen_ro")
+            .await
+            .expect("login");
+        assert_eq!(
+            (user.as_str(), token.expose().as_str()),
+            ("limen_ro", "azure-role")
+        );
+        let err = cloud_login(&logins, &gcp, false, "limen_rw")
+            .await
+            .expect_err("not mapped");
+        assert!(err.contains("limen_rw"), "{err}");
+        let other = spec(
+            "gcp",
+            json!({ "service_account": "limen-rw@acme-prod.iam.gserviceaccount.com" }),
+        );
+        cloud_login(&logins, &other, false, "limen_ro")
+            .await
+            .expect_err("may not impersonate it");
+        assert_eq!(
+            world.lock().expect("world").audiences,
+            [
+                r#"["https://www.googleapis.com/auth/sqlservice.login","https://www.googleapis.com/auth/alloydb.login"]"#,
+                "https://ossrdbms-aad.database.windows.net",
+            ],
+            "login scopes only, and the second login reused the token"
+        );
     }
 }
