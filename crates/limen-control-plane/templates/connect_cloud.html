@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Connect a cloud account{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Connect a cloud account</h1>
+    <p class="sub">Get the two files that let Limen find everything in an account: Terraform for read-only access, and a discovery document for your policy. Nothing is created or called from here.</p>
+  </div>
+</div>
+<nav class="tabs" aria-label="Cloud">{% for (id, label) in clouds %}<a href="/console/discovered/connect?cloud={{ id }}"{% if *id == cloud %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}</nav>
+{% if let Some(e) = error %}<pre class="error">{{ e }}</pre>{% endif %}
+<form method="get" action="/console/discovered/connect" class="card card-pad bulk-form">
+  <input type="hidden" name="cloud" value="{{ cloud }}">
+  <label>{{ account_label }} <input type="text" name="account" value="{{ account }}" required maxlength="64" autocomplete="off"></label>
+  <label>{{ worker_label }} <input type="text" name="worker" value="{{ worker }}" required maxlength="1000" autocomplete="off"></label>
+  <label>Worker labels, as key=value <input type="text" name="labels" value="{{ labels }}" maxlength="500" placeholder="pool=prod" autocomplete="off"></label>
+  <p class="hint">Which workers scan the account and serve what they find. Empty means every worker that runs discovery.</p>
+  <label>Tags that become labels <input type="text" name="tags" value="{{ tags }}" maxlength="500" placeholder="env, team" autocomplete="off"></label>
+  <label>Regions <input type="text" name="regions" value="{{ regions }}" maxlength="500" placeholder="all" autocomplete="off"></label>
+  <p class="hint">Separate several values with commas.</p>
+  <div><button type="submit">Show the files</button> <a class="button secondary" href="/console/discovered">Back</a></div>
+</form>
+{% if let Some(f) = files %}
+<h2>1. Read-only access: main.tf</h2>
+<p class="hint">Read it, then apply it with Terraform, signed in to that account.</p>
+<div class="card card-pad"><button type="button" class="secondary" data-copy="{{ f.terraform }}" aria-label="Copy main.tf"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#copy"/></svg>Copy</button><pre>{{ f.terraform }}</pre></div>
+<h2>2. Discovery document: discovery.yaml</h2>
+<p class="hint">Add it to your policy. Then start the workers with <code>--discovery</code>. What they find waits under <a href="/console/discovered">Discovered</a>.</p>
+<div class="card card-pad"><button type="button" class="secondary" data-copy="{{ f.document }}" aria-label="Copy discovery.yaml"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#copy"/></svg>Copy</button><pre>{{ f.document }}</pre></div>
+{% endif %}
+{% endblock %}

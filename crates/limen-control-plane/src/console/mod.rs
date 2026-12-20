@@ -171,6 +171,14 @@ pub fn router(state: AppState) -> Router {
             "/console/discovered/review",
             post(workflows::discovered_review),
         )
+        .route(
+            "/console/discovered/accept",
+            post(workflows::discovered_accept),
+        )
+        .route(
+            "/console/discovered/connect",
+            get(workflows::connect_cloud_page),
+        )
         .route("/console/sessions/{id}/watch", get(workflows::watch_page))
         .route(
             "/console/sessions/{id}/watch/stream",

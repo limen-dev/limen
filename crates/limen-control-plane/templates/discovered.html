@@ -6,12 +6,36 @@
     <h1>Resources</h1>
     <p class="sub">Things workers found in your cloud accounts. Discovery grants nothing: a resource is reachable only after you accept it, and then only by roles that select its labels.</p>
   </div>
+  <a class="button" href="/console/discovered/connect">Connect a cloud account</a>
 </div>
 <nav class="tabs" aria-label="Resource views"><a href="/console/resources">Configured</a><a href="/console/discovered" aria-current="true">Discovered{% if pending > 0 %} <span class="count">{{ pending }}</span>{% endif %}</a></nav>
 {% if let Some(n) = notice %}<div class="notice"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#check"/></svg>{{ n }}</div>{% endif %}
 {% if let Some(e) = error %}<pre class="error">{{ e }}</pre>{% endif %}
+{% if !problems.is_empty() %}
+<details class="bulk" open>
+  <summary>{{ problems.len() }} problem{% if problems.len() != 1 %}s{% endif %} in the last scan</summary>
+  <p class="hint">Limen could not read these, so it can't tell what is there. Resources it already knew stay as they are.</p>
+  <ul class="bulk-list">{% for (at, why) in problems %}<li><span class="mono">{{ at }}</span><div class="cell-sub">{{ why }}</div></li>{% endfor %}</ul>
+</details>
+{% endif %}
+{% if new > 1 %}
+<details class="bulk">
+  <summary>Accept several new resources</summary>
+  <form method="post" action="/console/discovered/accept" class="bulk-form">
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <p class="hint">New resources only. Roles that select their labels can reach them at once. Each is audited on its own.</p>
+    <div class="bulk-tools"><button type="button" class="secondary" data-check="all">Select all</button><button type="button" class="secondary" data-check="none">Clear</button></div>
+    <ul class="bulk-list">
+    {% for i in items %}{% if i.ready %}
+      <li><label><input type="checkbox" name="id" value="{{ i.shown }} {{ i.key }}"><span><b>{{ i.name }}</b> · {{ i.kind }} · <span class="mono">{{ i.target }}</span>{% for l in i.labels %} <span class="chip">{{ l }}</span>{% endfor %}</span></label></li>
+    {% endif %}{% endfor %}
+    </ul>
+    <div><input type="text" name="reason" placeholder="Note" maxlength="500" class="w-360" aria-label="Note for the selected resources"> <button type="submit">Accept selected</button></div>
+  </form>
+</details>
+{% endif %}
 {% if items.is_empty() %}
-<div class="card empty"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#search"/></svg><div>Nothing discovered yet. Add a <code>kind: discovery</code> document and run a worker with <code>--discovery</code>.</div></div>
+<div class="card empty"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#search"/></svg><div>Nothing discovered yet. <a href="/console/discovered/connect">Connect a cloud account</a>, then run a worker with <code>--discovery</code>.</div></div>
 {% else %}
 <div class="table-wrap"><table>
   <thead><tr><th>Resource</th><th>Labels</th><th>State</th><th>Seen</th><th></th></tr></thead>

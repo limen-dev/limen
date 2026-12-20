@@ -17,7 +17,7 @@ use limen_proto::v1::enrollment_client::EnrollmentClient;
 use limen_proto::v1::resources_client::ResourcesClient;
 use limen_proto::v1::{
     DiscoveredItem, EnrollRequest, ListDiscoveredRequest, ListResourcesRequest,
-    ReportDiscoveryRequest, ReviewDiscoveredRequest, ScanScope,
+    ReportDiscoveryRequest, ReviewDiscoveredRequest, ScanError, ScanScope,
 };
 use limen_testkit::users::{ADMIN, ONCALL};
 use limen_tunnel::connect::TracedChannel as Channel;
@@ -147,6 +147,7 @@ impl Rig {
                 document: "aws-prod".into(),
                 items,
                 complete: if complete { vec![scope()] } else { vec![] },
+                errors: vec![],
             })
             .await
             .map(tonic::Response::into_inner)
@@ -511,6 +512,7 @@ async fn a_report_can_only_say_what_the_document_asks_for() {
             document: "aws-prod".into(),
             items: vec![],
             complete: vec![],
+            errors: vec![],
         })
         .await
         .expect_err("proxy");
@@ -521,6 +523,7 @@ async fn a_report_can_only_say_what_the_document_asks_for() {
             document: "nope".into(),
             items: vec![],
             complete: vec![],
+            errors: vec![],
         })
         .await
         .expect_err("unknown");
@@ -530,6 +533,7 @@ async fn a_report_can_only_say_what_the_document_asks_for() {
             document: "aws-prod".into(),
             items: vec![],
             complete: vec![],
+            errors: vec![],
         })
         .await
         .expect_err("anonymous");
@@ -785,6 +789,7 @@ async fn all_regions_are_covered_and_one_scan_shows_what_is_gone() {
                 document: "aws-prod".into(),
                 items,
                 complete,
+                errors: vec![],
             })
             .await
             .expect("report")
@@ -840,4 +845,50 @@ async fn an_accept_covers_only_what_was_shown() {
     let now = r.list("").await.remove(0).shown;
     accept(now).await.expect("accept");
     assert_eq!(r.visible_to_sre().await, ["web-1"]);
+}
+
+/// An account that refuses the worker is not the same as an empty one, and an
+/// admin can see which it is.
+#[tokio::test]
+async fn an_admin_sees_why_a_scan_failed() {
+    let Some(r) = rig().await else { return };
+    let report = async |errors: Vec<ScanError>| {
+        DiscoveryClient::new(r.worker_ch.clone())
+            .report(ReportDiscoveryRequest {
+                document: "aws-prod".into(),
+                items: vec![],
+                complete: vec![],
+                errors,
+            })
+            .await
+            .expect("report");
+    };
+    let scans = async || {
+        AdminClient::new(r.proxy_ch.clone())
+            .list_discovered(forwarded(
+                ListDiscoveredRequest {
+                    state: String::new(),
+                },
+                Some(&r.admin),
+            ))
+            .await
+            .expect("list")
+            .into_inner()
+            .scans
+    };
+    let refused = ScanError {
+        account: "111122223333".into(),
+        message: format!("AccessDenied\n{}", "x".repeat(2_000)),
+        ..ScanError::default()
+    };
+    report(vec![refused; 200]).await;
+    let got = scans().await;
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].errors.len(), 50, "bounded");
+    let message = &got[0].errors[0].message;
+    assert!(message.starts_with("AccessDenied x"), "one line: {message}");
+    assert_eq!(message.len(), 500);
+    // The next good scan replaces it.
+    report(vec![]).await;
+    assert!(scans().await[0].errors.is_empty());
 }

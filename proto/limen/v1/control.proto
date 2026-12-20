@@ -685,6 +685,16 @@ message ReportDiscoveryRequest {
   // that was not seen count towards going stale; a scan that failed halfway
   // proves nothing about what is missing.
   repeated ScanScope complete = 3;
+  // What went wrong, for an admin to read. Empty when all of it worked.
+  repeated ScanError errors = 4;
+}
+
+message ScanError {
+  // Empty when the failure is not about one of them.
+  string account = 1;
+  string region = 2;
+  string source = 3;
+  string message = 4;
 }
 
 message ScanScope {
@@ -751,6 +761,16 @@ message ListDiscoveredRequest {
 
 message ListDiscoveredResponse {
   repeated DiscoveredInfo items = 1;
+  // The last scan of each document by each worker.
+  repeated ScanStatus scans = 2;
+}
+
+message ScanStatus {
+  string document = 1;
+  string worker = 2;
+  int64 scanned_at_unix = 3;
+  uint32 found = 4;
+  repeated ScanError errors = 5;
 }
 
 message ReviewDiscoveredRequest {

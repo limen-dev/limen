@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use limen_policy::discovery::{ALL_REGIONS, DiscoveryDoc, Found, Provider};
 use limen_proto::v1::discovery_client::DiscoveryClient;
-use limen_proto::v1::{DiscoveredItem, ReportDiscoveryRequest, ScanScope};
+use limen_proto::v1::{DiscoveredItem, ReportDiscoveryRequest, ScanError, ScanScope};
 use tokio::sync::watch;
 
 use crate::Worker;
@@ -21,6 +21,8 @@ use crate::db::sigv4::Credentials;
 
 /// Most items one report may hold (the control plane's limit too).
 const MAX_ITEMS: usize = 5_000;
+/// Most failures one report names.
+const MAX_ERRORS: usize = 50;
 
 /// Run the discovery documents that name this worker, each at its interval,
 /// until shutdown.
@@ -54,36 +56,28 @@ pub async fn run(worker: Worker, mut shutdown: watch::Receiver<bool>) {
                 continue;
             }
             last.insert(doc.metadata.name.clone(), Instant::now());
-            match scan_document(&worker, &aws, doc).await {
-                Ok((items, complete)) => {
-                    metrics::counter!("limen_discovery_scans_total", "outcome" => "ok")
-                        .increment(1);
-                    if let Err(e) = report(&worker, doc, items, complete).await {
-                        tracing::warn!(document = %doc.metadata.name, error = %e, "reporting discovered resources failed");
-                    }
-                }
-                Err(e) => {
-                    metrics::counter!("limen_discovery_scans_total", "outcome" => "failed")
-                        .increment(1);
-                    tracing::warn!(document = %doc.metadata.name, error = %e, "discovery scan failed");
-                }
+            let scan = scan_document(&worker, &aws, doc).await;
+            let outcome = if scan.complete.is_empty() && !scan.errors.is_empty() {
+                "failed"
+            } else {
+                "ok"
+            };
+            metrics::counter!("limen_discovery_scans_total", "outcome" => outcome).increment(1);
+            if let Err(e) = report(&worker, doc, scan).await {
+                tracing::warn!(document = %doc.metadata.name, error = %e, "reporting discovered resources failed");
             }
         }
     }
 }
 
-async fn report(
-    worker: &Worker,
-    doc: &DiscoveryDoc,
-    items: Vec<DiscoveredItem>,
-    complete: Vec<ScanScope>,
-) -> anyhow::Result<()> {
+async fn report(worker: &Worker, doc: &DiscoveryDoc, scan: Scan) -> anyhow::Result<()> {
     let channel = worker.control_plane()?;
     let resp = DiscoveryClient::new(channel)
         .report(ReportDiscoveryRequest {
             document: doc.metadata.name.clone(),
-            items,
-            complete,
+            items: scan.items,
+            complete: scan.complete,
+            errors: scan.errors,
         })
         .await?
         .into_inner();
@@ -172,28 +166,48 @@ async fn accounts(
 
 /// Scan every account, region, and matcher. Returns the items, and the scopes
 /// that were scanned to the end (only those can show something is missing).
-async fn scan_document(
-    worker: &Worker,
-    aws: &aws::Aws,
-    doc: &DiscoveryDoc,
-) -> Result<(Vec<DiscoveredItem>, Vec<ScanScope>), String> {
+async fn scan_document(worker: &Worker, aws: &aws::Aws, doc: &DiscoveryDoc) -> Scan {
     if doc.spec.provider != Provider::Aws {
-        return Ok(scan_cloud(worker.config.discovery_endpoint_url.as_deref(), doc).await);
+        return scan_cloud(worker.config.discovery_endpoint_url.as_deref(), doc).await;
     }
-    let base = worker.aws_credentials().await?;
     let mut scan = Scan::default();
+    let base = match worker.aws_credentials().await {
+        Ok(c) => c,
+        Err(e) => {
+            scan.failed(
+                doc,
+                "",
+                "",
+                "",
+                &format!("the worker has no AWS credentials: {e}"),
+            );
+            return scan;
+        }
+    };
     for (account, creds) in accounts(aws, doc, &base).await {
         let creds = match creds {
             Ok(c) => c,
             Err(e) => {
-                tracing::warn!(document = %doc.metadata.name, %account, error = %e, "can't use the account's role");
+                scan.failed(
+                    doc,
+                    &account,
+                    "",
+                    "",
+                    &format!("can't use the account's role: {e}"),
+                );
                 continue;
             }
         };
         let regions = match regions(aws, &creds, doc).await {
             Ok(r) => r,
             Err(e) => {
-                tracing::warn!(document = %doc.metadata.name, %account, error = %e, "can't list the account's regions");
+                scan.failed(
+                    doc,
+                    &account,
+                    "",
+                    "",
+                    &format!("can't list the account's regions: {e}"),
+                );
                 continue;
             }
         };
@@ -204,21 +218,24 @@ async fn scan_document(
             }
         }
     }
-    Ok((scan.items, scan.complete))
+    scan
 }
 
 /// Scan the projects or subscriptions of a Google Cloud or Azure document.
-async fn scan_cloud(
-    endpoint: Option<&str>,
-    doc: &DiscoveryDoc,
-) -> (Vec<DiscoveredItem>, Vec<ScanScope>) {
+async fn scan_cloud(endpoint: Option<&str>, doc: &DiscoveryDoc) -> Scan {
     let mut scan = Scan::default();
     for a in &doc.spec.accounts {
         let Some(account) = a.id() else { continue };
         let scope = match clouds::open(doc.spec.provider, a, endpoint).await {
             Ok(s) => s,
             Err(e) => {
-                tracing::warn!(document = %doc.metadata.name, %account, error = %e, "can't sign in to scan the account");
+                scan.failed(
+                    doc,
+                    account,
+                    "",
+                    "",
+                    &format!("can't sign in to scan the account: {e}"),
+                );
                 continue;
             }
         };
@@ -231,7 +248,7 @@ async fn scan_cloud(
             }
         }
     }
-    (scan.items, scan.complete)
+    scan
 }
 
 /// What a scan found, and the scopes it finished.
@@ -239,9 +256,23 @@ async fn scan_cloud(
 struct Scan {
     items: Vec<DiscoveredItem>,
     complete: Vec<ScanScope>,
+    /// For an admin to read; the log has them too.
+    errors: Vec<ScanError>,
 }
 
 impl Scan {
+    fn failed(&mut self, doc: &DiscoveryDoc, account: &str, region: &str, source: &str, why: &str) {
+        tracing::warn!(document = %doc.metadata.name, %account, %region, source, error = why, "scan failed; its resources are not counted as missing");
+        if self.errors.len() < MAX_ERRORS {
+            self.errors.push(ScanError {
+                account: account.to_owned(),
+                region: region.to_owned(),
+                source: source.to_owned(),
+                message: why.to_owned(),
+            });
+        }
+    }
+
     fn add(
         &mut self,
         doc: &DiscoveryDoc,
@@ -254,7 +285,7 @@ impl Scan {
             Ok(f) => f,
             Err(e) => {
                 let source = doc.spec.matchers[matcher].source.as_str();
-                tracing::warn!(document = %doc.metadata.name, %account, %region, source, error = %e, "scan failed; its resources are not counted as missing");
+                self.failed(doc, account, region, source, &e);
                 return;
             }
         };

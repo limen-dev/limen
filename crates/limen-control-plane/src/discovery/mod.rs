@@ -18,7 +18,8 @@ use limen_audit::{Context, EventKind};
 use limen_ca::verify::ComponentIdentity;
 use limen_policy::discovery::{ALL_REGIONS, DiscoveryDoc, Found, Proposal, Source, propose};
 use limen_proto::v1::{
-    DiscoveredInfo, DiscoveredItem, ReportDiscoveryRequest, ReportDiscoveryResponse,
+    DiscoveredInfo, DiscoveredItem, ReportDiscoveryRequest, ReportDiscoveryResponse, ScanError,
+    ScanStatus,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -355,6 +356,7 @@ pub async fn report(
             }
         }
     }
+    record_scan(&mut tx, &doc.metadata.name, &worker.id, kept, &req.errors).await?;
     tx.commit()
         .await
         .map_err(|e| internal("committing a discovery report", e))?;
@@ -366,6 +368,95 @@ pub async fn report(
         accepted: kept,
         dropped,
     })
+}
+
+/// Most failures kept for one scan.
+const MAX_SCAN_ERRORS: usize = 50;
+
+/// Remember how the scan went. The text comes from a worker and from the
+/// cloud's answers, so it is kept short and on one line.
+async fn record_scan(
+    tx: &mut Transaction<'_, Postgres>,
+    document: &str,
+    worker: &str,
+    found: u32,
+    errors: &[ScanError],
+) -> Result<(), Status> {
+    let clean = |s: &str, max: usize| -> String {
+        s.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(max)
+            .collect()
+    };
+    let errors: Vec<Value> = errors
+        .iter()
+        .take(MAX_SCAN_ERRORS)
+        .map(|e| {
+            json!({
+                "account": clean(&e.account, 64),
+                "region": clean(&e.region, 64),
+                "source": clean(&e.source, 32),
+                "message": clean(&e.message, 500),
+            })
+        })
+        .collect();
+    sqlx::query(
+        "INSERT INTO discovery_scans (document, worker, found, errors) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (document, worker) DO UPDATE
+           SET scanned_at = now(), found = EXCLUDED.found, errors = EXCLUDED.errors",
+    )
+    .bind(document)
+    .bind(worker)
+    .bind(i32::try_from(found).unwrap_or(i32::MAX))
+    .bind(Value::Array(errors))
+    .execute(&mut **tx)
+    .await
+    .map(|_| ())
+    .map_err(|e| internal("recording a scan", e))
+}
+
+/// The last scan of each document in policy, by each worker that ran it.
+pub async fn scans(state: &AppState) -> Result<Vec<ScanStatus>, Status> {
+    let rows = sqlx::query(
+        "SELECT document, worker, scanned_at, found, errors FROM discovery_scans ORDER BY document, worker",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| internal("listing scans", e))?;
+    let base = state.policy.base();
+    let mut out = Vec::new();
+    for r in &rows {
+        let read = || -> Result<ScanStatus, sqlx::Error> {
+            let errors: Value = r.try_get("errors")?;
+            let text = |e: &Value, k: &str| e[k].as_str().unwrap_or_default().to_owned();
+            Ok(ScanStatus {
+                document: r.try_get("document")?,
+                worker: r.try_get("worker")?,
+                scanned_at_unix: unix(r.try_get("scanned_at")?),
+                found: u32::try_from(r.try_get::<i32, _>("found")?).unwrap_or(0),
+                errors: errors
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|e| ScanError {
+                        account: text(e, "account"),
+                        region: text(e, "region"),
+                        source: text(e, "source"),
+                        message: text(e, "message"),
+                    })
+                    .collect(),
+            })
+        };
+        let s = read().map_err(|e| internal("reading a scan", e))?;
+        if base
+            .policy
+            .discovery()
+            .any(|d| d.metadata.name == s.document)
+        {
+            out.push(s);
+        }
+    }
+    Ok(out)
 }
 
 fn display_name(row: &Row) -> String {
@@ -897,6 +988,11 @@ pub async fn sweep(state: &AppState) -> Result<(), Status> {
             .await
             .map_err(|e| internal("removing a stale resource", e))?;
     }
+    // A worker that stopped scanning says nothing about the account any more.
+    sqlx::query("DELETE FROM discovery_scans WHERE scanned_at < now() - interval '1 day'")
+        .execute(&state.db)
+        .await
+        .map_err(|e| internal("forgetting old scans", e))?;
     let counts =
         sqlx::query("SELECT state, count(*) AS n FROM discovered_resources GROUP BY state")
             .fetch_all(&state.db)

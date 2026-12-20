@@ -1780,7 +1780,7 @@ pub async fn favourite_toggle(
 
 /// A bulk form: the CSRF token, the reason, and every `id`. A field repeated (`id=..&id=..`) is not
 /// a struct, so the pairs are read by hand.
-fn read_bulk(body: &[u8]) -> (String, String, Vec<String>) {
+pub(super) fn read_bulk(body: &[u8]) -> (String, String, Vec<String>) {
     let (mut csrf, mut reason, mut ids) = (String::new(), String::new(), Vec::new());
     for (k, v) in url::form_urlencoded::parse(body) {
         match k.as_ref() {

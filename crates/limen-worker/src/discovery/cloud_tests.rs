@@ -37,7 +37,9 @@ async fn gke_clusters_are_found_with_the_impersonated_account() {
         ..World::default()
     })
     .await;
-    let (items, complete) = scan_cloud(Some(&url), &gke_doc()).await;
+    let super::Scan {
+        items, complete, ..
+    } = scan_cloud(Some(&url), &gke_doc()).await;
     assert_eq!(items.len(), 1, "{items:?}");
     assert_eq!(items[0].provider_id, "europe-west1/main");
     assert_eq!(items[0].target, "acme-prod/europe-west1/main");
@@ -60,14 +62,16 @@ async fn all_regions_of_a_project_are_one_complete_scan() {
     );
     world.lock().expect("world").service_account =
         "reader@acme-prod.iam.gserviceaccount.com".into();
-    let (items, complete) = scan_cloud(Some(&url), &d).await;
+    let super::Scan {
+        items, complete, ..
+    } = scan_cloud(Some(&url), &d).await;
     let regions: Vec<&str> = items.iter().map(|i| i.region.as_str()).collect();
     assert_eq!(regions, ["europe-west1", "us-central1"]);
     assert_eq!(complete.len(), 1);
     assert_eq!(complete[0].region, "all");
     // A zone left out anywhere means the scan shows nothing is gone.
     world.lock().expect("world").gke = json!({ "missingZones": ["asia-east1-a"] });
-    assert_eq!(scan_cloud(Some(&url), &d).await.1, vec![]);
+    assert_eq!(scan_cloud(Some(&url), &d).await.complete, vec![]);
 }
 
 #[tokio::test]
@@ -78,10 +82,19 @@ async fn a_failed_or_partial_gke_scan_is_not_complete() {
         ..World::default()
     })
     .await;
-    assert_eq!(scan_cloud(Some(&url), &gke_doc()).await.1, vec![]);
+    assert_eq!(scan_cloud(Some(&url), &gke_doc()).await.complete, vec![]);
     // Not allowed to impersonate: no fallback to the worker's own identity.
     world.lock().expect("world").service_account = "someone-else".into();
-    assert_eq!(scan_cloud(Some(&url), &gke_doc()).await.1, vec![]);
+    let scan = scan_cloud(Some(&url), &gke_doc()).await;
+    assert_eq!(scan.complete, vec![]);
+    // An admin is told why, instead of seeing an empty project.
+    assert_eq!(scan.errors.len(), 1);
+    assert_eq!(scan.errors[0].account, "acme-prod");
+    assert!(
+        scan.errors[0].message.contains("may not impersonate"),
+        "{:?}",
+        scan.errors
+    );
 }
 
 fn aks_pages() -> Vec<serde_json::Value> {

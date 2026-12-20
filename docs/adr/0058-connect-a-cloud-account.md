@@ -1,6 +1,6 @@
 # ADR-0058: Connect a cloud account
 
-- Status: Accepted. The owner asked for an integration with a cloud account, to make it simpler to discover everything automatically, on 2026-12-19. The choices below are how it was built; the console page and scan errors are still to come.
+- Status: Accepted. The owner asked for an integration with a cloud account, to make it simpler to discover everything automatically, on 2026-12-19. The choices below are how it was built.
 - Date: 2026-12-19
 
 ## Context
@@ -30,7 +30,10 @@ Discovery (ADR-0027, ADR-0057) finds resources, but setting it up takes work tha
 - If an organization policy denies some regions, `all` logs a failure for each on every scan. List the regions instead.
 - On Google Cloud and Azure it finds what ADR-0057 has built so far: Kubernetes clusters.
 
-## Still to build
-- **A console page** for the same flow, with checkboxes to accept several at once.
-- **Scan errors an admin can see.** Today a role that can't be assumed shows only in the worker's log. The worker should report it, so that "connected" can be told apart from "connected but refused".
+## In the console
+- *Resources → Discovered → Connect a cloud account* asks the same questions and shows the same two files. It is a form that writes text: nothing is stored or called.
+- New resources can be ticked and accepted together. Each goes through the same review as one alone, bound to what was on screen, with its own audit event. Changes to accepted resources are still reviewed one at a time.
+- **Failed scans are shown**, in the console and in `limen admin discovery status`: which account, region and source, and the cloud's answer. So an account that refuses the worker doesn't look like an empty one. The text comes from a worker, so it is cut to 500 characters on one line, 50 per scan, and forgotten a day after the worker's last scan.
+
+## Not verified
 - A check on a real account. **Everything here is unverified against real AWS, Google Cloud and Azure**; the Terraform passes `terraform validate`.

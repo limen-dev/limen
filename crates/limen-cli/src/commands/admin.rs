@@ -410,14 +410,28 @@ async fn discovery(
     use limen_proto::v1::ListDiscoveredRequest;
     match command {
         DiscoveryCommand::Status { state, json } => {
-            let items = admin
+            let listed = admin
                 .list_discovered(ListDiscoveredRequest {
                     state: state.unwrap_or_default(),
                 })
                 .await
                 .map_err(|s| api::status_error(&s))?
-                .into_inner()
-                .items;
+                .into_inner();
+            let items = listed.items;
+            for scan in &listed.scans {
+                for e in &scan.errors {
+                    let at = [&e.account, &e.region, &e.source]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    ui::warn(&format!(
+                        "{} ({}): {at}: {}",
+                        scan.document, scan.worker, e.message
+                    ));
+                }
+            }
             if json {
                 let v: Vec<_> = items
                     .iter()

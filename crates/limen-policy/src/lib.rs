@@ -2,6 +2,7 @@
 //! evaluator (ADR-0008).
 
 pub mod bot;
+pub mod connect;
 pub mod delegation;
 pub mod discovery;
 pub mod duration;

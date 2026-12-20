@@ -1268,6 +1268,53 @@ async fn the_console_pages_for_the_workflows() {
     assert_eq!(dev.get("/console/discovered").await.status, 403);
     let resources = admin.get("/console/resources").await;
     assert!(resources.body.contains("/console/discovered"));
+    // Connecting an account is a form that only writes text.
+    assert_eq!(dev.get("/console/discovered/connect").await.status, 403);
+    let form = admin.get("/console/discovered/connect?cloud=gcp").await;
+    assert_eq!(form.status, 200);
+    assert!(form.body.contains("Project id"), "{}", form.body);
+    let files = admin
+        .get("/console/discovered/connect?cloud=gcp&account=acme-prod&worker=worker@acme-ops.iam.gserviceaccount.com&labels=pool%3Dprod")
+        .await;
+    assert!(files.body.contains("kind: discovery"), "{}", files.body);
+    assert!(files.body.contains("google_service_account"));
+    let refused = admin
+        .get("/console/discovered/connect?cloud=gcp&account=acme-prod&worker=%3Cscript%3E")
+        .await;
+    assert_eq!(refused.status, 200);
+    assert!(!refused.body.contains("kind: discovery"));
+    assert!(!refused.body.contains("<script>\""), "escaped");
+    // Accepting several needs the form's own token, and a selection.
+    let forged = admin
+        .post(
+            "/console/discovered/accept",
+            &[("csrf", "wrong"), ("id", "x y")],
+        )
+        .await;
+    assert_eq!(forged.status, 403, "{}", forged.body);
+    let discovered = admin.get("/console/discovered").await;
+    let csrf = csrf_of(&discovered);
+    let denied = dev
+        .post(
+            "/console/discovered/accept",
+            &[("csrf", &csrf), ("id", "x y")],
+        )
+        .await;
+    assert_eq!(denied.status, 403);
+    let unknown = admin
+        .post(
+            "/console/discovered/accept",
+            &[("csrf", &csrf), ("id", "shown no-such-key")],
+        )
+        .await;
+    assert_eq!(unknown.status, 303, "{}", unknown.body);
+    assert!(
+        !unknown.headers["location"]
+            .to_str()
+            .expect("location")
+            .contains("done="),
+        "nothing was accepted"
+    );
     // Pages the grant made reachable; revoke from the console ends the access.
     let grants = admin.get("/console/access?tab=grants").await;
     let revoke = admin

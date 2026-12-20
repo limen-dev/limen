@@ -99,6 +99,7 @@ fn done_text(code: Option<&str>) -> Option<&'static str> {
         "lifted" => "Lifted.",
         "accepted" => "Accepted. Roles that select its labels can reach it now.",
         "rejected" => "Rejected.",
+        "accepted_all" => "Accepted. Roles that select their labels can reach them now.",
         _ => return None,
     })
 }
@@ -948,6 +949,8 @@ pub struct DiscoveredView {
     pub seen: String,
     pub change_pending: bool,
     pub reviewable: bool,
+    /// New, and nothing stands in the way of accepting it.
+    pub ready: bool,
     /// Digest of what is shown, sent back with the decision.
     pub shown: String,
 }
@@ -960,6 +963,10 @@ pub struct DiscoveredPage {
     pub error: Option<String>,
     pub items: Vec<DiscoveredView>,
     pub pending: usize,
+    /// How many new ones can be accepted together.
+    pub new: usize,
+    /// What the last scans could not read: where, and why.
+    pub problems: Vec<(String, String)>,
 }
 
 pub async fn discovered_page(
@@ -974,11 +981,27 @@ pub async fn discovered_page(
         Ok(v) => v,
         Err(s) => return action_error(&s),
     };
+    let problems = match crate::discovery::scans(&state).await {
+        Ok(v) => v
+            .iter()
+            .flat_map(|s| s.errors.iter().map(move |e| (s, e)))
+            .map(|(s, e)| {
+                let at = [&s.document, &s.worker, &e.account, &e.region, &e.source]
+                    .into_iter()
+                    .filter(|p| !p.is_empty())
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                (at, e.message.clone())
+            })
+            .collect(),
+        Err(s) => return action_error(&s),
+    };
     let pending = items
         .iter()
         .filter(|i| i.state == "pending" || i.change_pending)
         .count();
-    let views = items
+    let views: Vec<DiscoveredView> = items
         .iter()
         .map(|i| {
             let (icon, kclass) = super::views::kind_icon(&i.kind);
@@ -1013,6 +1036,7 @@ pub async fn discovered_page(
                 seen: relative(i.last_seen_unix),
                 change_pending: i.change_pending,
                 reviewable: i.state != "accepted" || i.change_pending,
+                ready: i.state == "pending" && i.blockers.is_empty(),
                 shown: crate::discovery::shown_digest(&i.name, &i.kind, &i.labels, &i.target),
             }
         })
@@ -1022,8 +1046,10 @@ pub async fn discovered_page(
             chrome: chrome(&state, &auth, "resources"),
             notice: done_text(q.done.as_deref()),
             error: q.err.as_deref().map(shown_error),
+            new: views.iter().filter(|v| v.ready).count(),
             items: views,
             pending,
+            problems,
         }
         .render(),
     )
@@ -1083,6 +1109,182 @@ pub async fn discovered_review(
         .into_response(),
         Err(s) => back_with_error("/console/discovered", &s),
     }
+}
+
+/// Most resources one form may accept.
+const BULK_ACCEPT_LIMIT: usize = 1_000;
+
+/// `POST /console/discovered/accept`: accept the ticked new resources. Each goes
+/// through the same review as one alone, with what was on screen, so each has
+/// its own audit event and one that changed since is refused.
+pub async fn discovered_accept(
+    State(state): State<AppState>,
+    auth: Auth,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Err(r) = auth.admin() {
+        return r;
+    }
+    let console = match console(&state) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let (csrf, note, picked) = super::pages::read_bulk(&body);
+    if let Err(r) = auth.check_post(console, &headers, &csrf) {
+        return r;
+    }
+    let back = |text: String| {
+        back_with_error(
+            "/console/discovered",
+            &tonic::Status::invalid_argument(text),
+        )
+    };
+    if picked.is_empty() || picked.len() > BULK_ACCEPT_LIMIT {
+        return back(format!("tick between 1 and {BULK_ACCEPT_LIMIT} resources"));
+    }
+    let (total, mut failed) = (picked.len(), Vec::new());
+    for id in picked {
+        // `<digest of what was shown> <key>`
+        let Some((shown, key)) = id.split_once(' ').filter(|(s, _)| !s.is_empty()) else {
+            return back("unreadable selection".into());
+        };
+        if let Err(s) = crate::discovery::review(
+            &state,
+            &auth.username,
+            "console",
+            key,
+            true,
+            &note,
+            Some(shown),
+        )
+        .await
+        {
+            failed.push(format!("{key}: {}", s.message()));
+        }
+    }
+    if failed.is_empty() {
+        return Redirect::to("/console/discovered?done=accepted_all").into_response();
+    }
+    back(format!(
+        "accepted {} of {total}. {}",
+        total - failed.len(),
+        failed
+            .iter()
+            .take(5)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("; ")
+    ))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ConnectQuery {
+    cloud: String,
+    account: String,
+    worker: String,
+    labels: String,
+    tags: String,
+    regions: String,
+}
+
+#[derive(Template)]
+#[template(path = "connect_cloud.html")]
+pub struct ConnectCloudPage {
+    pub chrome: Chrome,
+    pub clouds: [(&'static str, &'static str); 3],
+    pub cloud: &'static str,
+    pub account_label: &'static str,
+    pub worker_label: &'static str,
+    pub account: String,
+    pub worker: String,
+    pub labels: String,
+    pub tags: String,
+    pub regions: String,
+    pub files: Option<limen_policy::connect::Files>,
+    pub error: Option<String>,
+}
+
+/// `GET /console/discovered/connect`: the files that connect a cloud account
+/// (ADR-0058). It only writes text, so it is a GET that changes nothing.
+pub async fn connect_cloud_page(
+    State(state): State<AppState>,
+    auth: Auth,
+    Query(q): Query<ConnectQuery>,
+) -> Response {
+    use limen_policy::connect::{Request, generate};
+    use limen_policy::discovery::Provider;
+    if let Err(r) = auth.admin() {
+        return r;
+    }
+    let (provider, account_label, worker_label) = match q.cloud.as_str() {
+        "gcp" => (
+            Provider::Gcp,
+            "Project id",
+            "Service account email the workers run as",
+        ),
+        "azure" => (
+            Provider::Azure,
+            "Subscription id",
+            "Object id of the managed identity the workers run as",
+        ),
+        _ => (
+            Provider::Aws,
+            "Account number",
+            "ARN of the IAM role the workers run as",
+        ),
+    };
+    let list = |s: &str| -> Vec<String> {
+        s.split(',')
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let result = (!q.account.is_empty()).then(|| {
+        let worker_labels = list(&q.labels)
+            .into_iter()
+            .map(|l| {
+                l.split_once('=')
+                    .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+                    .ok_or_else(|| format!("worker label {l:?} must be key=value"))
+            })
+            .collect::<Result<_, _>>()?;
+        let mut regions = list(&q.regions);
+        regions.retain(|r| r != limen_policy::discovery::ALL_REGIONS);
+        generate(&Request {
+            provider,
+            account: q.account.clone(),
+            workers: list(&q.worker),
+            name: None,
+            regions,
+            worker_labels,
+            labels_from_tags: list(&q.tags),
+        })
+    });
+    let (files, error) = match result {
+        None => (None, None),
+        Some(Ok(f)) => (Some(f), None),
+        Some(Err(e)) => (None, Some(e)),
+    };
+    html(
+        ConnectCloudPage {
+            chrome: chrome(&state, &auth, "resources"),
+            clouds: [("aws", "AWS"), ("gcp", "Google Cloud"), ("azure", "Azure")],
+            cloud: provider.as_str(),
+            account_label,
+            worker_label,
+            account: q.account,
+            worker: q.worker,
+            labels: q.labels,
+            tags: q.tags,
+            regions: q.regions,
+            files,
+            error,
+        }
+        .render(),
+    )
 }
 
 // ---- watching a live session --------------------------------------------------------------
