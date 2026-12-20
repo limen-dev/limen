@@ -78,8 +78,9 @@ Values without a default fail the install with a message naming them: the OIDC i
 | controlPlaneDefaults.securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}` | Container security context. |
 | controlPlaneDefaults.nodeSelector | object | `{}` | Node selector. |
 | controlPlaneDefaults.podAnnotations | object | `{}` | Pod annotations, e.g. prometheus.io/scrape, /port (the admin port) and /path: /metrics. |
+| controlPlaneDefaults.podLabels | object | `{}` | Extra pod labels. On AKS, azure.workload.identity/use: "true" is needed for Key Vault and Blob Storage. |
 | controlPlaneDefaults.tolerations | list | `[]` | Tolerations. |
-| controlPlaneDefaults.serviceAccount | object | `{"annotations":{},"create":true}` | Service account. Annotate it with the IRSA role for KMS and S3. |
+| controlPlaneDefaults.serviceAccount | object | `{"annotations":{},"create":true}` | Service account. Annotate it with the IRSA role (EKS), iam.gke.io/gcp-service-account (GKE) or azure.workload.identity/client-id (AKS). |
 | proxies | object | `{}` | Proxy groups, by key. One Deployment and LoadBalancer Service per entry. REQUIRED unless you run no proxy. |
 | proxyDefaults.replicas | int | `3` | Replicas per group. |
 | proxyDefaults.drainTimeoutSecs | int | `20` | How long a proxy drains on SIGTERM (LIMEN_DRAIN_TIMEOUT_SECS). |

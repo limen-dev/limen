@@ -97,5 +97,9 @@ out="$(render "${base[@]}" --set controlPlanes.core.caBackend=gcp-kms)"
 grep -q 'name: LIMEN_CA_BACKEND, value: gcp-kms' <<<"$out" || fail "caBackend was ignored"
 render "${base[@]}" --set controlPlanes.core.caBackend=file >/dev/null 2>&1 && fail "the file CA backend rendered"
 
+# 9. On AKS the control plane needs a pod label to reach Key Vault and Blob Storage.
+out="$(render "${base[@]}" --set-string 'controlPlanes.core.podLabels.azure\.workload\.identity/use=true')"
+doc StatefulSet control-plane-core <<<"$out" | grep -q '^        azure.workload.identity/use: "true"' || fail "the control plane ignored podLabels"
+
 if [ "$failures" -ne 0 ]; then echo "$failures check(s) failed" >&2; exit 1; fi
 echo "chart render checks ok"
