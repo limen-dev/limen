@@ -49,17 +49,17 @@ const groups: Group[] = [
     title: 'Servers and networks',
     items: [
       { logo: terminal, name: 'SSH', note: 'Recorded and replayable', href: 'guides/cli/' },
-      { logo: brand(kubernetes, '#326CE5', 'Kubernetes'), name: 'Kubernetes', note: 'Unverified: EKS', href: 'guides/kubernetes/' },
+      { logo: brand(kubernetes, '#326CE5', 'Kubernetes'), name: 'Kubernetes', note: 'Unverified: EKS, GKE, AKS', href: 'guides/kubernetes/' },
       { logo: plug, name: 'Raw TCP', note: 'Through a local port', href: 'guides/tcp/' },
     ],
   },
   {
     title: 'Databases and search',
     items: [
-      { logo: brand(postgresql, '#4169E1', 'PostgreSQL'), name: 'PostgreSQL', note: 'Unverified: AWS IAM, Redshift', href: 'guides/databases/' },
-      { logo: brand(mysql, '#4479A1', 'MySQL'), name: 'MySQL', note: 'Unverified: AWS IAM', href: 'guides/databases/' },
+      { logo: brand(postgresql, '#4169E1', 'PostgreSQL'), name: 'PostgreSQL', note: 'Unverified: cloud IAM, Redshift', href: 'guides/databases/' },
+      { logo: brand(mysql, '#4479A1', 'MySQL'), name: 'MySQL', note: 'Unverified: cloud IAM', href: 'guides/databases/' },
       { logo: brand(mongodb, '#47A248', 'MongoDB'), name: 'MongoDB', note: 'Unverified: Atlas, DocumentDB', href: 'guides/mongodb/' },
-      { logo: brand(redis, '#FF4438', 'Redis'), name: 'Redis and Valkey', note: 'Unverified: ElastiCache IAM', href: 'guides/redis/' },
+      { logo: brand(redis, '#FF4438', 'Redis'), name: 'Redis and Valkey', note: 'Unverified: cloud caches', href: 'guides/redis/' },
       { logo: brand(opensearch, '#005EB8', 'OpenSearch'), name: 'OpenSearch', note: 'Unverified: Amazon OpenSearch', href: 'guides/search/' },
       { logo: brand(elasticsearch, '#005571', 'Elasticsearch'), name: 'Elasticsearch', note: 'Unverified: Elastic Cloud', href: 'guides/search/' },
     ],
@@ -67,7 +67,7 @@ const groups: Group[] = [
   {
     title: 'Messaging and apps',
     items: [
-      { logo: brand(kafka, '#231F20', 'Kafka'), name: 'Kafka', note: 'Unverified: Amazon MSK', href: 'guides/messaging/' },
+      { logo: brand(kafka, '#231F20', 'Kafka'), name: 'Kafka', note: 'Unverified: MSK, Event Hubs', href: 'guides/messaging/' },
       { logo: brand(rabbitmq, '#FF6600', 'RabbitMQ'), name: 'RabbitMQ', note: 'Unverified: Amazon MQ', href: 'guides/messaging/' },
       { logo: globe, name: 'Internal web apps', note: 'Every request audited', href: 'guides/web-apps/' },
     ],
@@ -246,6 +246,7 @@ const reasons = [
               </div>
             ))}
           </div>
+          <p class="sub reveal matrix-more">On AWS, Google Cloud or Azure? The <a href={docs('guides/compatibility/')}>compatibility matrix</a> lists every managed service, how Limen signs in to it, whether discovery finds it, and what it was tested against.</p>
         </div>
       </section>
 
@@ -386,7 +387,7 @@ const reasons = [
           <div class="honest-card duo reveal">
             <div class="honest-text">
               <h2>We tell you what isn't proven.</h2>
-              <p>Limen is tested thoroughly against local stand-ins. <b>It has not yet been verified against real AWS, Okta or Datadog, or with a real AI agent runtime.</b> Those checks are on the roadmap, one issue per service.</p>
+              <p>Limen is tested thoroughly against local stand-ins. <b>It has not yet been verified against real AWS, Google Cloud, Azure, Okta or Datadog, or with a real AI agent runtime.</b> Those checks are on the roadmap, one issue per service.</p>
               <div class="cta left">
                 <a class="btn" href={docs('status/')}>The status page</a>
                 <a class="btn ghost" href={`${GH}/milestone/21`}>Verification roadmap</a>
@@ -396,6 +397,7 @@ const reasons = [
               <li class="y"><span class="mark" aria-hidden="true">✔</span><span>Local stand-ins: Dex, databases and brokers in containers, local S3 and KMS</span><em>tested</em></li>
               <li class="n"><span class="mark" aria-hidden="true">○</span><span>A real AI agent runtime, and real CI tokens</span><em>not yet</em></li>
               <li class="n"><span class="mark" aria-hidden="true">○</span><span>Real AWS: RDS, EKS, MSK, KMS and more</span><em>not yet</em></li>
+              <li class="n"><span class="mark" aria-hidden="true">○</span><span>Real Google Cloud and Azure: GKE, AKS, Cloud SQL, Key Vault and more</span><em>not yet</em></li>
               <li class="n"><span class="mark" aria-hidden="true">○</span><span>Real Okta</span><em>not yet</em></li>
               <li class="n"><span class="mark" aria-hidden="true">○</span><span>Real Datadog</span><em>not yet</em></li>
             </ul>

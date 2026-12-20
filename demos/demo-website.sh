@@ -47,7 +47,7 @@ for f in overview-dark overview-light replay-dark palette-light; do
   curl -fsS -o /dev/null "$base/console/$f.jpg" || fail "console screenshot $f"
 done
 pass "homepage console screenshots, under the Pages path"
-has "" "not yet been verified against real AWS" || fail "homepage honesty statement"
+has "" "not yet been verified against real AWS, Google Cloud, Azure" || fail "homepage honesty statement"
 pass "homepage says what is unverified"
 for p in docs/ docs/quickstart/ docs/concepts/ docs/status/ docs/guides/databases/ docs/guides/access-requests/ docs/guides/console/ docs/guides/scim/ \
          docs/runbooks/audit-verify/ docs/architecture/threat-model/ docs/architecture/adr/ docs/reference/policy/ pagefind/pagefind.js; do
