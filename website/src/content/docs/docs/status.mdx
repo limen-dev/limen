@@ -26,6 +26,8 @@ Limen is tested thoroughly against **local stand-ins**: Dex for the identity pro
 | OIDC login, groups to roles | <span class="chip ok">built</span> with Dex | <span class="chip warn">unverified</span> with Okta |
 | Offboarding from your IdP: deactivate someone and Limen ends their logins and sessions | <span class="chip ok">built</span> with Dex and a stand-in IdP | <span class="chip warn">unverified</span> with Okta, Entra or any hosted IdP ([guide](../guides/offboarding/)) |
 | SCIM pre-provisioning: people appear before their first sign-in | <span class="chip warn">unverified</span> | built against Okta's published SCIM 2.0 requests, never run against a real Okta ([guide](../guides/scim/)) |
+| AI agents working with a person's, a CI job's or a workload's login | <span class="chip ok">built</span>, workload tokens with a stand-in issuer | never run with a real agent runtime ([guide](../guides/ai-agents/)) |
+| Sessions marked with the agent that ran them, less access for agents, approval per action, MCP tools that connect | <span class="chip plan">planned</span> | [ADR-0032](../architecture/adr/0032-ai-agents-as-principals/) |
 | Bots: GitHub Actions, GitLab CI, any OIDC | <span class="chip ok">built</span> with a stand-in issuer | real CI tokens |
 | AWS IAM join for components and bots | <span class="chip plan">planned</span> | Phase 15 |
 | Access requests, approvals, break-glass | <span class="chip ok">built</span> | Slack and webhook notifiers against real endpoints |

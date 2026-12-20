@@ -45,9 +45,16 @@ for (const file of pages) {
 const home = readFileSync(join(dist, 'index.html'), 'utf8');
 if (!/unverified/i.test(home)) fail('the homepage no longer says anything is unverified');
 if (!/not yet been verified against real AWS/i.test(home)) fail('the homepage lost its statement about real-service verification');
-for (const banned of [/access receipts?/i, /more secure than/i, /\bSOC ?2 compliant\b/i, /\bAI agents?\b/i]) {
+for (const banned of [/access receipts?/i, /more secure than/i, /\bSOC ?2 compliant\b/i]) {
   if (banned.test(home)) fail(`the homepage makes a claim ADR-0031 forbids: ${banned}`);
 }
+
+// Agents lead the page (ADR-0031), so it must also say what is missing for them: the trail names the login an agent uses,
+// not the agent, and marking sessions by agent and approval per action (ADR-0032) are not built.
+if (!/with a real AI agent runtime/i.test(home)) fail('the homepage no longer says agents are unverified with a real runtime');
+if (!/id="agents"[\s\S]*Planned, not built[\s\S]*approval for single risky actions/.test(home) || !/the trail names the login, not the agent/.test(home)) fail('the homepage no longer labels the planned agent features');
+
+if (/zero trust/i.test(home) && !/doesn.{1,6}t check the health of the device/i.test(home)) fail('the homepage says zero trust without saying that device health is not checked');
 
 // 3b. Every console screenshot the homepage points at is published, in both themes.
 const shots = [...home.matchAll(/data-(?:dark|light)="([^"]*?(console\/[^/"]+\.jpg))"/g)];

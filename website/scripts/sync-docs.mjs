@@ -25,6 +25,7 @@ const SHORT = {
   'guides/kubernetes': 'Kubernetes',
   'guides/tcp': 'Raw TCP',
   'guides/bots': 'CI bots',
+  'guides/ai-agents': 'AI agents',
   'guides/management-api': 'Management API',
   'guides/rollout': 'Roll out to your organisation',
   'guides/deploy': 'Deploy on AWS or Kubernetes',

@@ -27,6 +27,7 @@
 {% else %}
 {% if to_decide > 0 %}
 <h2>To decide</h2>
+<p class="sub">Removing withholds the role from them at once and ends what they have open on it.</p>
 <div class="queue">
   {% for i in items %}{% if i.pending && i.can_decide %}{% include "review_item.html" %}{% endif %}{% endfor %}
   {% for i in items %}{% if i.pending && !i.can_decide %}{% include "review_item.html" %}{% endif %}{% endfor %}

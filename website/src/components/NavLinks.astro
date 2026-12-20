@@ -1,0 +1,13 @@
+---
+// The top bar's links, the same everywhere. The first three are sections of the homepage: keep them in the
+// order the sections have on that page, so the bar reads left to right as the page reads top to bottom.
+import { docsUrl } from '../data/site';
+interface Props { home?: boolean; docs?: boolean }
+const { home = false, docs = false } = Astro.props;
+const base = import.meta.env.BASE_URL;
+const at = home ? '' : base;
+---
+<a href={`${at}#agents`}>AI agents</a>
+<a href={`${at}#protocols`}>Integrations</a>
+<a href={`${at}#console`}>Console</a>
+<a href={docsUrl(base, '')} aria-current={docs ? 'true' : undefined}>Docs</a>

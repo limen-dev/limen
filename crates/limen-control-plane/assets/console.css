@@ -111,7 +111,7 @@ h3 { font-size: 13px; margin: 18px 0 8px; }
 .notice { display: flex; gap: 10px; align-items: center; background: var(--accent-soft); color: var(--accent-text); border: 1px solid transparent; border-radius: var(--radius); padding: 10px 14px; margin-bottom: 18px; font-weight: 500; }
 
 /* ---- stat cards ---- */
-.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 14px; }
 .stat { display: flex; gap: 14px; align-items: center; padding: 16px 18px; color: var(--text); transition: border-color .15s, transform .15s; }
 .stat:hover { text-decoration: none; border-color: var(--accent); transform: translateY(-1px); }
 .stat-icon { width: 38px; height: 38px; border-radius: 10px; background: var(--accent-soft); color: var(--accent-text); display: grid; place-items: center; flex: none; }
@@ -195,7 +195,9 @@ ul.diff .add { color: var(--ok); } ul.diff .chg { color: var(--warn); } ul.diff 
 .tabs a[aria-current="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
 .pager { display: flex; gap: 14px; margin-top: 14px; }
 .player-card { padding: 14px; overflow: hidden; }
-#player { max-width: 100%; border-radius: 8px; overflow: hidden; }
+/* Never taller than the window, so the play button and the timeline are on screen when the page opens. */
+#player { max-width: 100%; height: clamp(320px, 68vh, 720px); border-radius: 8px; overflow: hidden; background: #121314; }
+#player.player-empty { height: auto; padding: 48px 20px; text-align: center; color: var(--text-3); background: none; }
 .recmark { color: var(--accent-text); display: inline-flex; align-items: center; gap: 4px; }
 
 /* ---- sign-in / message page ---- */
@@ -345,7 +347,7 @@ form.stack label.check input { width: auto; flex: none; }
 form.stack label.check span { flex: 1; }
 ul.plain { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
 /* The Integrations page: wide text columns keep a readable width and the table scrolls inside its box, instead of one word per line. */
-.int-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); gap: 16px; margin: 4px 0 28px; }
+.int-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 16px; margin: 4px 0 28px; }
 .int-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow); padding: 20px; display: flex; flex-direction: column; min-width: 0; transition: border-color .15s; }
 .int-card:hover { border-color: color-mix(in srgb, var(--text-3) 55%, var(--border)); }
 .int-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 14px; }
@@ -852,7 +854,8 @@ th.actions { position: relative; } /* so a hidden header label stays in its cell
 .attention { padding: 14px 20px; margin: 18px 0 22px; border-color: var(--warn-soft); }
 .attention h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 14px; }
 .attention h2 .i { color: var(--warn); }
-.attention ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+/* Side by side: four things to do take one or two lines, not a third of the page. */
+.attention ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 22px; }
 .attention li a { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; color: var(--text); max-width: 100%; }
 .attention .pill { white-space: normal; }
 .attention li a:hover { text-decoration: none; }
@@ -988,10 +991,10 @@ html.js .js-only { display: inline-flex; }
 .builder .built .cmd code { overflow-wrap: anywhere; }
 .builder-problem { color: var(--bad); margin: 4px 0 10px; font-size: 14px; }
 .builder .hint { margin: 4px 0 10px; }
-.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px 20px; margin: 10px 0 0; }
-.facts div { min-width: 0; }
-.facts dt { font-size: 12px; color: var(--text-3); text-transform: none; }
-.facts dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+dl.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px 20px; margin: 10px 0 0; }
+dl.facts div { min-width: 0; }
+dl.facts dt { font-size: 12px; color: var(--text-3); text-transform: none; }
+dl.facts dd { margin: 2px 0 0; overflow-wrap: anywhere; }
 /* Page changes cross-fade instead of blinking. The sidebar has its own name, so it stays where it is
    and only the content changes: a click reads as a new page, not a reload. Browsers without view
    transitions ignore all of this. The default fade is 0.25 s; 0.15 s keeps a click feeling instant. */
@@ -1051,6 +1054,70 @@ a.choose-link:hover { text-decoration: none; }
 a.choose-link .i { flex: none; }
 @media (pointer: coarse) { a.choose-link { min-height: 44px; } }
 
-/* A narrow numeric column whose header may wrap ("Errors" over "24 h") instead of setting the width. */
-th.wrap-head { white-space: normal; width: 1%; }
-.nobr { white-space: nowrap; }
+
+/* ---- tidier lists ---- */
+/* A name, a date or a command is read whole: it never breaks onto a second line. Only sentences wrap. */
+.table-wrap .cell-main, table:not(.facts) td .cmd code { white-space: nowrap; overflow-wrap: normal; }
+.table-wrap table.checks .cell-main { white-space: normal; } /* the name of a check is a sentence */
+/* One role and how many more: a resource reached by seven roles is as tall as one reached by one.
+   The number opens the Access tab, which says who holds each role and as whom. */
+.chips.one-line { flex-wrap: nowrap; align-items: center; }
+a.more-link { display: inline-flex; align-items: center; min-height: 24px; padding: 0 4px; color: var(--text-3); font-size: 13px; font-weight: 500; white-space: nowrap; }
+a.more-link:hover { color: var(--accent-text); }
+/* Kind and address on one line; a long address ends in an ellipsis and is whole in the tooltip and on
+   the resource's page. */
+.cell-sub:has(> .target) { display: flex; gap: 5px; max-width: 210px; white-space: nowrap; }
+.target { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Not on a phone, where some tables become cards with their own spacing. */
+@media (min-width: 601px) {
+  .table-wrap table:not(.facts) :is(th, td) { padding-inline: 14px; }
+  .table-wrap table.workers :is(th, td) { padding-inline: 10px; }
+  table.workers .peers { max-width: 120px; margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
+}
+.pill.wraps::before { flex: none; }
+/* Revoke needs a reason: the box opens from the row, instead of a field and a red button on every row. */
+details.row-action { background: none; border: 0; box-shadow: none; margin: 0; }
+details.row-action > summary { display: inline-flex; align-items: center; justify-content: center; min-height: 32px; padding: 4px 10px; border-radius: 8px; color: var(--bad); font-weight: 550; }
+details.row-action > summary::before { display: none; }
+@media (pointer: coarse) { details.row-action > summary { min-height: 44px; } }
+/* A link inside a sentence is underlined: colour alone does not mark it. */
+.serves a { text-decoration: underline; text-underline-offset: 2px; }
+details.row-action > summary:hover { background: var(--bad-soft); }
+details.row-action form.inline { padding-top: 8px; }
+/* Documents of one kind are one list, not a stack of cards. */
+.doc-list { overflow: hidden; }
+.doc-list > details { border: 0; border-radius: 0; box-shadow: none; margin: 0; }
+.doc-list > details + details { border-top: 1px solid var(--border); }
+/* On a phone a document's name stays whole and its owner goes to the next line. */
+.doc-list summary { flex-wrap: wrap; }
+.doc-list summary > b { max-width: 100%; overflow-wrap: break-word; }
+.doc-list > details > :not(summary, pre) { margin-inline: 14px; }
+
+/* ---- small corrections ---- */
+.state-cell { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+/* The search box and the buttons stay at the top right beside a long introduction. */
+@media (min-width: 1100px) {
+  .page-head { flex-wrap: nowrap; align-items: flex-start; }
+  .page-head > :not(:first-child) { flex: none; }
+}
+/* A ranked bar is stretched to its panel, which turned its round ends into ovals: clip the ends instead. */
+.rk-bar { border-radius: 3px; overflow: hidden; }
+.rk-bar rect { rx: 0; }
+h2 .ml-auto { font-size: 13px; letter-spacing: 0; }
+.title-row .avatar { width: 40px; height: 40px; font-size: 15px; }
+.sub + .int-grid { margin-top: 14px; }
+/* Only the chosen theme is raised: `button.secondary` filled all three. */
+.theme button { border: 0; }
+.theme button:not([aria-pressed="true"]) { background: none; }
+/* A small laptop: less space around and between the columns, so the widest tables fit without scrolling. */
+@media (min-width: 901px) and (max-width: 1400px) {
+  .main { padding-inline: 24px; }
+  .table-wrap table:not(.facts) :is(th, td) { padding-inline: 8px; }
+  .cell-sub:has(> .target) { max-width: 165px; }
+}
+@media (max-width: 600px) {
+    .attention li a { flex-wrap: nowrap; }
+  table.workers td[data-label]::before { margin-right: auto; }
+  table.workers td[data-label="Labels"] { flex-wrap: wrap; }
+  table.workers .serves { flex: 1 0 100%; }
+}

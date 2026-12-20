@@ -149,6 +149,7 @@
       if (a && a !== main && main.contains(a)) return true; // keep keyboard focus and open controls
       var sel = window.getSelection && window.getSelection();
       if (sel && !sel.isCollapsed && main.contains(sel.anchorNode)) return true;
+      if (main.querySelector('details.row-action[open]')) return true; // an opened action stays open
       return Array.prototype.some.call(main.querySelectorAll('input,textarea,select'), function (el) {
         if (el.type === 'hidden' || el.type === 'submit' || el.type === 'button') return false;
         if (el.type === 'checkbox' || el.type === 'radio') return el.checked !== el.defaultChecked;

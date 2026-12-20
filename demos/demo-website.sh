@@ -39,7 +39,7 @@ curl -fs --retry 20 --retry-connrefused --retry-delay 1 -o /dev/null "$base/" ||
 
 step "Fetch what a visitor sees"
 page() { curl -fsS "$base/$1"; }
-page "" | grep -q "No more static keys" || fail "homepage headline"
+page "" | grep -q "Your engineers and their AI agents" || fail "homepage headline"
 pass "homepage"
 for f in overview-dark overview-light replay-dark palette-light; do
   curl -fsS -o /dev/null "$base/console/$f.jpg" || fail "console screenshot $f"

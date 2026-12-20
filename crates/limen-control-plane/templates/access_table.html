@@ -8,9 +8,9 @@
     <td class="nowrap">{{ r.created }}</td>
     <td class="nowrap">{{ r.duration }}</td>
     <td>{{ r.reason }}{% if r.break_glass %} <span class="pill bad">break-glass</span>{% endif %}</td>
-    <td class="nowrap"><span class="pill {{ r.tone }}">{{ r.status }}</span>
-      {% if r.status == "pending" %} {{ r.approvals }} · lapses {{ r.lapses }}{% else if !r.ends.is_empty() %} ends {{ r.ends }}{% endif %}
-      {% if r.can_decide %} <a class="button secondary" href="/console/access/{{ r.id }}">Decide</a>{% endif %}</td>
+    <td class="nowrap"><div class="state-cell"><div><span class="pill {{ r.tone }}">{{ r.status }}</span>
+      {% if r.status == "pending" %}<div class="cell-sub">{{ r.approvals }} · lapses {{ r.lapses }}</div>{% else if !r.ends.is_empty() %}<div class="cell-sub">ends {{ r.ends }}</div>{% endif %}</div>
+      {% if r.can_decide %}<a class="button secondary" href="/console/access/{{ r.id }}">Decide</a>{% endif %}</div></td>
   </tr>
   {% endfor %}
   </tbody>
