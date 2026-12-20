@@ -39,6 +39,10 @@ name = "fake-datadog"
 path = "src/bin/fake-datadog.rs"
 
 [[bin]]
+name = "fake-clouds"
+path = "src/bin/fake-clouds.rs"
+
+[[bin]]
 name = "fake-ci-issuer"
 path = "src/bin/fake-ci-issuer.rs"
 

@@ -16,7 +16,10 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::IntoResponse;
 use serde_json::{Value, json};
 
-#[derive(Debug, Default)]
+/// Everything the stand-in knows. The `fake-clouds` binary reads one from JSON:
+/// a field left out is empty.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct World {
     /// The GKE `clusters.list` answer.
     pub gke: Value,
@@ -430,13 +433,19 @@ pub async fn start(world: World) -> (String, Shared) {
     let addr: SocketAddr = listener.local_addr().expect("addr");
     let base = format!("http://{addr}");
     let shared = Arc::new(Mutex::new(world));
-    let app = Router::new()
-        .fallback(handle)
-        // Recordings are larger than the default limit.
-        .layer(axum::extract::DefaultBodyLimit::disable())
-        .with_state((Arc::clone(&shared), base.clone()));
+    let app = router(Arc::clone(&shared), base.clone());
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
     (base, shared)
+}
+
+/// The stand-in, for a caller that reaches it at `base`: the links it hands
+/// out (next pages, serial logs) start with that.
+pub fn router(world: Shared, base: String) -> Router {
+    Router::new()
+        .fallback(handle)
+        // Recordings are larger than the default limit.
+        .layer(axum::extract::DefaultBodyLimit::disable())
+        .with_state((world, base))
 }
