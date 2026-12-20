@@ -282,15 +282,19 @@ pub(super) struct Backend {
     pub ready: Vec<u8>,
 }
 
+/// Ask the server for TLS (`SSLRequest`). Whether it agreed.
+pub(super) async fn ask_tls(tcp: &mut tokio::net::TcpStream) -> std::io::Result<bool> {
+    tcp.write_all(&[0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f]).await?;
+    Ok(tcp.read_u8().await? == b'S')
+}
+
 /// TCP, then the PostgreSQL TLS negotiation when the target uses TLS.
 async fn open(target: &Target) -> Result<BoxedIo> {
     let mut tcp = target.dial().await?;
     if !target.uses_tls() {
         return Ok(Box::new(tcp));
     }
-    tcp.write_all(&[0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f]).await?;
-    let answer = tcp.read_u8().await?;
-    if answer != b'S' {
+    if !ask_tls(&mut tcp).await? {
         return Err(Error::Refused(
             "the database doesn't accept TLS, and Limen won't connect without it".into(),
         ));

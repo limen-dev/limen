@@ -95,6 +95,15 @@ impl Upstream {
                 std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timed out")
             })??;
         let _ = tcp.set_nodelay(true);
+        self.start_tls(tcp).await
+    }
+
+    /// The API server's `host:port`.
+    pub(crate) fn address(&self) -> &str {
+        &self.addr
+    }
+
+    pub(crate) async fn start_tls(&self, tcp: TcpStream) -> std::io::Result<TlsStream<TcpStream>> {
         tokio::time::timeout(
             CONNECT_TIMEOUT,
             TlsConnector::from(std::sync::Arc::clone(&self.tls))
