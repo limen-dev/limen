@@ -84,7 +84,7 @@
 
 {% if tab == "overview" %}
 <div class="card facts-card"><table class="facts">
-  {% if let Some(o) = origin %}<tr><th>Cloud</th><td>{{ o }}{% if !place.is_empty() %} <span class="cell-sub mono">{{ place }}</span>{% endif %}</td></tr>{% endif %}
+  {% if let Some(o) = origin %}<tr><th>Cloud</th><td><span class="cloud-logo c-{{ o.provider.as_str() }}"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v={{ chrome.assets }}#c-{{ o.provider.as_str() }}"/></svg></span> {{ o }}{% if !place.is_empty() %} <span class="cell-sub mono">{{ place }}</span>{% endif %}</td></tr>{% endif %}
   <tr><th>Labels</th><td><div class="chips">{% for l in labels %}<span class="chip">{{ l }}</span>{% endfor %}{% if labels.is_empty() %}<span class="muted">none</span>{% endif %}</div></td></tr>
   {% if chrome.is_admin %}
   <tr><th>Target</th><td class="mono">{{ target }}{% if pinned %} <span class="pill ok">host key pinned</span>{% endif %}</td></tr>

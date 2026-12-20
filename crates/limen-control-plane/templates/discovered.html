@@ -35,7 +35,7 @@
 </details>
 {% endif %}
 {% if !clouds.is_empty() %}
-<nav class="tabs clouds" aria-label="Cloud provider">{% for c in clouds %}<a href="{{ c.href }}"{% if c.current %} aria-current="true"{% endif %}>{{ c.name }} <span class="count">{{ c.count }}</span></a>{% endfor %}</nav>
+<nav class="tabs clouds" aria-label="Cloud provider">{% for c in clouds %}<a href="{{ c.href }}"{% if c.current %} aria-current="true"{% endif %}>{% if let Some(i) = c.logo %}<span class="cloud-logo c-{{ i }}"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v={{ chrome.assets }}#c-{{ i }}"/></svg></span>{% endif %}{{ c.name }} <span class="count">{{ c.count }}</span></a>{% endfor %}</nav>
 {% endif %}
 {% if items.is_empty() %}
 <div class="card empty"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#search"/></svg><div>{% if clouds.is_empty() %}Nothing discovered yet. <a href="/console/discovered/connect">Connect a cloud account</a>, then run a worker with <code>--discovery</code>.{% else %}Nothing from this provider. <a href="/console/discovered">Show all</a>.{% endif %}</div></div>
@@ -46,7 +46,7 @@
   {% for i in items %}
   <tr>
     <td><div class="kind-cell"><span class="kind {{ i.kclass }}"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#{{ i.icon }}"/></svg></span><div><span class="cell-main">{{ i.name }}</span><div class="cell-sub">{{ i.kind }} · <span class="mono target" title="{{ i.target }}">{{ i.target }}</span></div><div class="cell-sub">{{ i.document }}</div></div></div></td>
-    {% if !clouds.is_empty() %}<td class="nowrap" data-label="Cloud">{% if let Some(o) = i.origin %}{{ o.provider.label() }}{% if !o.service.is_empty() %}<div class="cell-sub">{{ o.service }}</div>{% endif %}{% else %}<span class="muted">—</span>{% endif %}<div class="cell-sub place" title="{{ i.place }}">{{ i.place }}</div></td>{% endif %}
+    {% if !clouds.is_empty() %}<td class="nowrap" data-label="Cloud">{% if let Some(o) = i.origin %}<div class="cloud-cell"><span class="cloud-logo c-{{ o.provider.as_str() }}" role="img" aria-label="{{ o.provider.label() }}" title="{{ o.provider.label() }}"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v={{ chrome.assets }}#c-{{ o.provider.as_str() }}"/></svg></span>{% if o.service.is_empty() %}{{ o.provider.label() }}{% else %}{{ o.service }}{% endif %}</div>{% else %}<span class="muted">—</span>{% endif %}<div class="cell-sub place" title="{{ i.place }}">{{ i.place }}</div></td>{% endif %}
     <td><div class="chips">{% for l in i.labels %}<span class="chip">{{ l }}</span>{% endfor %}</div>
       {% for c in i.changes %}<div class="cell-sub">{{ c }}</div>{% endfor %}</td>
     <td><span class="pill {{ i.tone }}">{{ i.state }}</span>{% for b in i.blockers %}<div class="cell-sub">{{ b }}</div>{% endfor %}</td>

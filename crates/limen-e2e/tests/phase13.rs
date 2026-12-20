@@ -937,6 +937,18 @@ async fn the_console_says_which_cloud(r: &Rig, admin: &mut Browser) {
     ] {
         assert!(all.contains(text), "{text}: {all}");
     }
+    // The logo stands in for the name, so it has to say it too.
+    for (id, name) in [("aws", "AWS"), ("gcp", "Google Cloud"), ("azure", "Azure")] {
+        let logo = format!("class=\"cloud-logo c-{id}\" role=\"img\" aria-label=\"{name}\"");
+        assert!(
+            all.contains(&logo) && all.contains(&format!("#c-{id}\"")),
+            "{logo}: {all}"
+        );
+    }
+    let icons = admin.get("/console/static/icons.svg").await.body;
+    for id in ["c-aws", "c-gcp", "c-azure"] {
+        assert!(icons.contains(&format!("<symbol id=\"{id}\"")), "{id}");
+    }
     let gcp = admin.get("/console/discovered?cloud=gcp").await.body;
     assert!(gcp.contains("payments"), "{gcp}");
     assert!(!gcp.contains("web-1") && !gcp.contains("ledger"), "{gcp}");

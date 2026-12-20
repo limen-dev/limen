@@ -1598,6 +1598,8 @@ pub struct KindTab {
 pub struct CloudTab {
     pub href: String,
     pub name: &'static str,
+    /// The provider, when the tab is one: its logo is the `c-*` icon.
+    pub logo: Option<&'static str>,
     pub count: usize,
     pub current: bool,
 }

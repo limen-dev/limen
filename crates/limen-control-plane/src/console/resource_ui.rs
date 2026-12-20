@@ -129,15 +129,16 @@ pub fn cloud_tabs(
     if origins.iter().all(Option::is_none) {
         return Vec::new();
     }
-    let tab = |value: Option<&str>, name| CloudTab {
+    let tab = |value: Option<&str>, name, logo| CloudTab {
         href: href(value),
         name,
+        logo,
         count: origins.iter().filter(|o| in_cloud(**o, value)).count(),
         current: current == value,
     };
-    let mut tabs = vec![tab(None, "Any cloud")];
-    tabs.extend(Provider::ALL.map(|p| tab(Some(p.as_str()), p.label())));
-    tabs.push(tab(Some(NO_CLOUD), "Other"));
+    let mut tabs = vec![tab(None, "Any cloud", None)];
+    tabs.extend(Provider::ALL.map(|p| tab(Some(p.as_str()), p.label(), Some(p.as_str()))));
+    tabs.push(tab(Some(NO_CLOUD), "Other", None));
     tabs.retain(|t| t.count > 0 || t.current);
     tabs
 }

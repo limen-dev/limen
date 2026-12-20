@@ -1127,3 +1127,12 @@ h2 .ml-auto { font-size: 13px; letter-spacing: 0; }
 .place { max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hint.linked a { text-decoration: underline; text-underline-offset: 3px; }
 form.card.card-pad.bulk-form { padding: 18px 20px; }
+
+/* Cloud logos. The AWS letters take the text colour; its smile is orange in the sprite. */
+.cloud-logo { display: inline-flex; vertical-align: middle; }
+.cloud-logo .i { width: 20px; height: 20px; }
+.cloud-logo.c-aws { color: var(--text); } .cloud-logo.c-gcp { color: #4285f4; } .cloud-logo.c-azure { color: #0078d4; }
+:root[data-theme="dark"] .cloud-logo.c-azure { color: #3a9bea; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .cloud-logo.c-azure { color: #3a9bea; } }
+.tabs .cloud-logo { margin-right: 7px; } .tabs .cloud-logo .i { width: 18px; height: 18px; }
+.cloud-cell { display: flex; align-items: center; gap: 8px; }
