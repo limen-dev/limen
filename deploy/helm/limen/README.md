@@ -116,6 +116,7 @@ Values without a default fail the install with a message naming them: the OIDC i
 | workerDefaults.securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}` | Container security context. |
 | workerDefaults.nodeSelector | object | `{}` | Node selector. |
 | workerDefaults.podAnnotations | object | `{}` | Pod annotations, e.g. prometheus.io/scrape, /port (the admin port) and /path: /metrics. |
+| workerDefaults.podLabels | object | `{}` | Extra pod labels, e.g. azure.workload.identity/use: "true" on AKS. |
 | workerDefaults.tolerations | list | `[]` | Tolerations. |
 
 ----------------------------------------------

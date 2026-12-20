@@ -170,5 +170,7 @@ workerDefaults:
   nodeSelector: {}
   # -- Pod annotations, e.g. prometheus.io/scrape, /port (the admin port) and /path: /metrics.
   podAnnotations: {}
+  # -- Extra pod labels, e.g. azure.workload.identity/use: "true" on AKS.
+  podLabels: {}
   # -- Tolerations.
   tolerations: []
