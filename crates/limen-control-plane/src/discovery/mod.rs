@@ -703,14 +703,17 @@ fn info(row: &Row) -> DiscoveredInfo {
     }
 }
 
-pub async fn list(db: &Db, filter: &str) -> Result<Vec<DiscoveredInfo>, Status> {
+/// Of one document, or of all when `document` is empty.
+pub async fn list(db: &Db, filter: &str, document: &str) -> Result<Vec<DiscoveredInfo>, Status> {
     let rows = sqlx::query(concat!(
         "SELECT ",
         cols!(),
         " FROM discovered_resources WHERE ($1 = '' OR state = $1 OR ($1 = 'changed' AND change_pending))
+            AND ($2 = '' OR document = $2)
           ORDER BY (state = 'pending' OR change_pending) DESC, last_seen_at DESC LIMIT 1000"
     ))
     .bind(filter)
+    .bind(document)
     .fetch_all(db)
     .await
     .map_err(|e| internal("listing discovered resources", e))?;
@@ -718,6 +721,19 @@ pub async fn list(db: &Db, filter: &str) -> Result<Vec<DiscoveredInfo>, Status> 
         .map(|r| row_from(r).map(|r| info(&r)))
         .collect::<Result<_, _>>()
         .map_err(|e| internal("reading discovered resources", e))
+}
+
+/// For each document, how many resources it found and how many of them wait
+/// for an admin.
+pub async fn counts(db: &Db) -> Result<BTreeMap<String, (i64, i64)>, Status> {
+    sqlx::query_as::<_, (String, i64, i64)>(
+        "SELECT document, count(*), count(*) FILTER (WHERE state = 'pending' OR change_pending)
+           FROM discovered_resources GROUP BY document",
+    )
+    .fetch_all(db)
+    .await
+    .map(|v| v.into_iter().map(|(d, n, w)| (d, (n, w))).collect())
+    .map_err(|e| internal("counting discovered resources", e))
 }
 
 /// Accept or reject a discovered resource, or the change waiting on one.

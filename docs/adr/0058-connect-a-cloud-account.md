@@ -40,3 +40,8 @@ Discovery (ADR-0027, ADR-0057) finds resources, but setting it up takes work tha
 
 ## Addendum: showing where a resource is
 The console's resource pages and `limen admin discovery status` name the provider and service, and the console filters by provider. It comes from the discovery label, else the cloud's own domain in the address, else the cloud settings (`limen_policy::origin`). Nothing is shown rather than guessed, and no access decision uses it.
+
+## Addendum: Cloud accounts is a page of its own
+The *Discovered* tab of Resources became *Administration → Cloud accounts* (`/console/clouds`): connecting an account and reviewing what was found are an admin's work, and Resources is for things people open. `/console/discovered` redirects there. Not the Integrations page: that one shows what was set when Limen was deployed and changes nothing.
+
+*Add to policy* on the connect page saves the discovery document. The form is no longer only text, but nothing new can be written: it goes through the console's policy write, so the owner, policy tests, approval of widening changes and audit are the same. The server builds the document again from the answers, so a request can only add a document this form could have written. Limen still never calls the cloud; applying the Terraform stays yours.

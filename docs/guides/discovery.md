@@ -15,7 +15,7 @@ limen admin connect azure --subscription ID --worker-principal OBJECT_ID
 It writes two files and calls nothing ([ADR-0058](../adr/0058-connect-a-cloud-account.md)):
 
 1. `main.tf`: the read-only access. Read it, then apply it with Terraform, signed in to that account.
-2. `discovery.yaml`: a discovery document with every source in every region. Add it to your policy.
+2. `discovery.yaml`: a discovery document with every source in every region. Add it to your policy: commit it with the rest, or `limen admin apply discovery.yaml --source NAME`, where `NAME` is the document's. Applied alone without `--source`, it replaces the rest of the policy you applied from files.
 
 Start the workers with `--discovery`. After the first scan, look at what was found and take it in:
 
@@ -31,7 +31,7 @@ limen admin discovery accept --all                 # asks once; add --source rds
 1. A **worker** with `--discovery` runs the `discovery` documents whose `worker_selector` matches its labels, every `interval` (default 5 minutes), with **read-only access**. The control plane never calls your accounts.
 2. The worker reports *facts* (an instance id, an address, the few tags the matcher uses). It doesn't choose names or labels.
 3. The **control plane** builds the name and labels from the document and holds the result as **pending**: visible to admins, reachable by nobody.
-4. An admin **accepts** it (console: *Resources → Discovered*; CLI: `limen admin discovery accept <key>`). It's then an ordinary resource: roles select it by labels, and access stays deny-by-default.
+4. An admin **accepts** it (console: *Administration → Cloud accounts*; CLI: `limen admin discovery accept <key>`). It's then an ordinary resource: roles select it by labels, and access stays deny-by-default.
 
 ## The document
 
@@ -108,8 +108,8 @@ Anyone with root on a machine can change what it publishes there: the key proves
 
 - CLI: `limen admin discovery status [--state pending|accepted|stale|changed]`, `accept`, `reject`.
 - Both also show what the last scan **couldn't read** and why: a role that can't be assumed, a missing permission, an API that is off. Resources already known stay as they are until a scan works again.
-- Both name the provider and service of each resource; the console filters by provider.
-- Console: **Connect a cloud account** gives the same two files as the CLI, and **Accept several new resources** reviews the ticked ones together.
+- Both name the provider and service of each resource.
+- Console: **Administration → Cloud accounts** lists each account with its last scan and how much waits for review. **Connect an account** gives the same two files as the CLI, and **Add to policy** saves the document, owned by the console. An account's page has what was found there; **Accept several new resources** reviews the ticked ones together.
 - Events: `resource.discovered`, `resource.relabel`, `resource.review`, `resource.stale`. Each has `origin: discovered`.
 - Resources written in policy leave `resource.created` and `resource.deleted` (`origin: static`), so one search shows both kinds appearing and going. A resource's page links to this history; on the CLI, `limen audit search 'kind:resource.created'` and `'kind:resource.deleted'` show it (kinds are exact there, no `*`). A discovered resource that an admin had accepted also leaves `resource.deleted` when the stale sweep removes it (ADR-0056).
 - Metrics: `limen_discovery_scans_total`, `limen_discovered_resources{state}`, `limen_discovered_resources_new_total`.

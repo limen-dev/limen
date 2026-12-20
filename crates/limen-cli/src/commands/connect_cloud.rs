@@ -132,9 +132,13 @@ pub fn run(command: &ConnectCommand) -> anyhow::Result<()> {
         "1. Read main.tf, then give Limen the read-only access it describes: terraform -chdir={dir} init && terraform -chdir={dir} apply"
     ));
     ui::hint("2. Start the workers with --discovery (`discovery: true` in the Helm chart).");
-    ui::hint(
-        "3. Add discovery.yaml to your policy: commit it, or run `limen admin apply` with it and the rest of your policy.",
-    );
+    // Its own source: applied alone under the default one, it would replace
+    // every other document there.
+    ui::hint(&format!(
+        "3. Add discovery.yaml to your policy: commit it with the rest, or run: limen admin apply {} --source {}",
+        document.display(),
+        files.name
+    ));
     ui::hint("4. After a few minutes: limen admin discovery accept --all");
     Ok(())
 }

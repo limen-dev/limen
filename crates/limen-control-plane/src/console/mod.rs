@@ -17,6 +17,7 @@
 
 mod assets;
 mod auth;
+mod clouds;
 mod connect_builder;
 mod controls;
 mod dashboards;
@@ -166,19 +167,21 @@ pub fn router(state: AppState) -> Router {
             "/console/reviews/overrides/{id}/lift",
             post(workflows::deny_lift),
         )
-        .route("/console/discovered", get(workflows::discovered_page))
+        .route("/console/clouds", get(clouds::index))
         .route(
-            "/console/discovered/review",
-            post(workflows::discovered_review),
+            "/console/clouds/connect",
+            get(clouds::connect).post(clouds::add),
+        )
+        .route("/console/clouds/accounts/{name}", get(clouds::account))
+        .route(
+            "/console/clouds/accounts/{name}/review",
+            post(clouds::review),
         )
         .route(
-            "/console/discovered/accept",
-            post(workflows::discovered_accept),
+            "/console/clouds/accounts/{name}/accept",
+            post(clouds::accept),
         )
-        .route(
-            "/console/discovered/connect",
-            get(workflows::connect_cloud_page),
-        )
+        .route("/console/discovered", get(clouds::moved))
         .route("/console/sessions/{id}/watch", get(workflows::watch_page))
         .route(
             "/console/sessions/{id}/watch/stream",
@@ -337,6 +340,8 @@ pub struct Auth {
     pub sees_reviews: bool,
     /// Show the Policy changes page: admins, and approvers of a writer grant.
     pub sees_changes: bool,
+    /// Discovered resources waiting for an admin; 0 for anyone else.
+    pub clouds_waiting: i64,
     pub expires_at: time::OffsetDateTime,
     pub addr: Option<IpAddr>,
 }
@@ -479,8 +484,17 @@ impl FromRequestParts<AppState> for Auth {
         } else {
             store::menu_pages(state, &session.username).await
         };
+        // A number in the menu, so a failure to count only leaves it out.
+        let clouds_waiting = if is_admin {
+            crate::discovery::counts(&state.db)
+                .await
+                .map_or(0, |c| c.values().map(|(_, waiting)| waiting).sum())
+        } else {
+            0
+        };
         Ok(Auth {
             is_admin,
+            clouds_waiting,
             is_auditor,
             sees_access,
             sees_reviews,

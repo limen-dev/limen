@@ -874,36 +874,106 @@ async fn signed_in(r: &Rig, email: &str, groups: &[&str]) -> Browser {
     b
 }
 
-/// One resource found in each cloud, next to one written in policy: both pages
-/// name the provider and the service, and filter by it.
-async fn the_console_says_which_cloud(r: &Rig, admin: &mut Browser) {
+/// Each cloud connected from the console, with one resource found in it, next
+/// to one written in policy.
+#[allow(clippy::too_many_lines)]
+async fn cloud_accounts_in_the_console(r: &Rig, admin: &mut Browser, dev: &mut Browser) {
+    const CONNECT: &str = "/console/clouds/connect";
+    const GCP: &str = "/console/clouds/accounts/gcp-acme-prod";
+    let empty = admin.get("/console/clouds").await;
+    assert!(
+        empty.body.contains("No cloud account is connected"),
+        "{}",
+        empty.body
+    );
+    let csrf = csrf_of(&empty);
+
+    // Connecting writes the policy, so it is an admin's, with the form's token.
+    let aws = [
+        ("cloud", "aws"),
+        ("account", "111122223333"),
+        ("worker", "arn:aws:iam::111122223333:role/limen-worker"),
+        ("labels", "pool=dev"),
+        ("tags", "env"),
+    ];
+    let with = |csrf: &'static str| {
+        let mut fields = vec![("csrf", csrf)];
+        fields.extend(aws);
+        fields
+    };
+    assert_eq!(dev.get("/console/clouds").await.status, 403);
+    assert_eq!(dev.get(CONNECT).await.status, 403);
+    assert_eq!(dev.post(CONNECT, &with("x")).await.status, 403);
+    assert_eq!(admin.post(CONNECT, &with("wrong")).await.status, 403);
+    let still = admin.get("/console/clouds").await.body;
+    assert!(still.contains("No cloud account is connected"), "{still}");
+
     let mut db = sqlx::PgConnection::connect(&r.d.db_url).await.expect("db");
-    for (source, account, region, name, kind, target) in [
+    for (cloud, account, worker, document, source, region, name, kind, target) in [
         (
-            "ec2",
+            "aws",
             "111122223333",
+            "arn:aws:iam::111122223333:role/limen-worker",
+            "aws-111122223333",
+            "ec2",
             "eu-west-1",
             "web-1",
             "ssh",
             "10.0.0.5:22",
         ),
         (
-            "gke",
+            "gcp",
             "acme-prod",
+            "worker@acme-ops.iam.gserviceaccount.com",
+            "gcp-acme-prod",
+            "gke",
             "europe-west1",
             "payments",
             "kubernetes",
             "acme-prod/europe-west1/payments",
         ),
         (
-            "azure_database",
+            "azure",
             "0a1b2c3d-0000-1111-2222-333344445555",
+            "0a1b2c3d-0000-1111-2222-333344445556",
+            "azure-0a1b2c3d-0000-1111-2222-333344445555",
+            "azure_database",
             "westeurope",
             "ledger",
             "postgres",
             "ledger.postgres.database.azure.com:5432",
         ),
     ] {
+        let fields = [
+            ("csrf", csrf.as_str()),
+            ("cloud", cloud),
+            ("account", account),
+            ("worker", worker),
+            ("labels", "pool=dev"),
+            ("tags", "env"),
+        ];
+        let added = admin.post(CONNECT, &fields).await;
+        assert_eq!(added.status, 303, "{}", added.body);
+        let to = added.headers["location"].to_str().expect("location");
+        assert!(
+            to.starts_with(&format!(
+                "/console/clouds/accounts/{document}?done=applied-"
+            )),
+            "{to}"
+        );
+        let page = admin.get(to).await;
+        assert_eq!(page.status, 200);
+        assert!(page.body.contains("is active") && page.body.contains("Nothing found yet"));
+        // Once: again is refused, and the form says where it is.
+        let again = admin.post(CONNECT, &fields).await;
+        assert_eq!(again.status, 200);
+        assert!(again.body.contains("class=\"error\""), "{}", again.body);
+        assert!(
+            again
+                .body
+                .contains(&format!("/console/clouds/accounts/{document}"))
+        );
+
         let proposal = serde_json::json!({
             "name": name, "kind": kind, "target": target, "spec": {}, "blockers": [],
             "labels": { "env": "prod", "limen.io/source": source },
@@ -914,7 +984,7 @@ async fn the_console_says_which_cloud(r: &Rig, admin: &mut Browser) {
         });
         sqlx::query(
             "INSERT INTO discovered_resources (key, document, matcher, source, account, region, provider_id, found, proposal, state, reported_by)
-             VALUES ($1, 'clouds', 0, $2, $3, $4, $5, $6, $7, 'pending', 'worker-1')",
+             VALUES ($1, $9, 0, $2, $3, $4, $5, $6, $7, $8, 'worker-1')",
         )
         .bind(format!("test:{source}:{name}"))
         .bind(source)
@@ -923,39 +993,49 @@ async fn the_console_says_which_cloud(r: &Rig, admin: &mut Browser) {
         .bind(name)
         .bind(found)
         .bind(proposal)
+        .bind("pending")
+        .bind(document)
         .execute(&mut db)
         .await
         .expect("a discovered resource");
     }
-    let all = admin.get("/console/discovered").await.body;
-    for text in [
-        "EC2",
-        "GKE",
-        "Google Cloud",
-        "Azure",
-        "europe-west1 · acme-prod",
-    ] {
-        assert!(all.contains(text), "{text}: {all}");
-    }
-    // The logo stands in for the name, so it has to say it too.
+
+    // The list has each account with its logo, which also says its name, and
+    // the menu counts what waits. The old address still leads here.
+    let all = admin.get("/console/discovered").await;
+    assert!(all.url.ends_with("/console/clouds"), "{}", all.url);
     for (id, name) in [("aws", "AWS"), ("gcp", "Google Cloud"), ("azure", "Azure")] {
         let logo = format!("class=\"cloud-logo c-{id}\" role=\"img\" aria-label=\"{name}\"");
-        assert!(
-            all.contains(&logo) && all.contains(&format!("#c-{id}\"")),
-            "{logo}: {all}"
-        );
+        assert!(all.body.contains(&logo), "{logo}: {}", all.body);
     }
+    assert_eq!(all.body.matches("1 waiting</a>").count(), 3, "{}", all.body);
+    assert!(
+        all.body
+            .contains(">3<span class=\"sr-only\"> waiting for review")
+    );
+    let theirs = dev.get("/console/resources").await.body;
+    assert!(!theirs.contains("/console/clouds"), "{theirs}");
     let icons = admin.get("/console/static/icons.svg").await.body;
-    for id in ["c-aws", "c-gcp", "c-azure"] {
+    for id in ["c-aws", "c-gcp", "c-azure", "cloud"] {
         assert!(icons.contains(&format!("<symbol id=\"{id}\"")), "{id}");
     }
-    let gcp = admin.get("/console/discovered?cloud=gcp").await.body;
-    assert!(gcp.contains("payments"), "{gcp}");
-    assert!(!gcp.contains("web-1") && !gcp.contains("ledger"), "{gcp}");
 
+    // An account's page has what was found there and nothing else.
+    let gcp = admin.get(GCP).await;
+    for text in ["payments", "GKE", "europe-west1 · acme-prod"] {
+        assert!(gcp.body.contains(text), "{text}: {}", gcp.body);
+    }
+    assert!(!gcp.body.contains("web-1") && !gcp.body.contains("ledger"));
+    assert_eq!(dev.get(GCP).await.status, 403);
+    let nowhere = admin.get("/console/clouds/accounts/no-such").await;
+    assert_eq!(nowhere.status, 404);
+
+    // Resources only point to what waits.
     let all = admin.get("/console/resources").await.body;
+    assert!(all.contains("3 found in your cloud accounts"), "{all}");
     assert!(all.contains("orders-db") && all.contains("web-prod"));
-    assert!(all.contains(">RDS<"), "{all}");
+    assert!(!all.contains(">payments<"), "not accepted yet");
+    assert!(all.contains("aria-label=\"AWS\"") && all.contains("</span>RDS</div>"));
     let aws = admin.get("/console/resources?cloud=aws").await.body;
     assert!(aws.contains("orders-db") && !aws.contains("/console/resources/web-prod"));
     let found = admin.get("/console/resources?q=rds").await.body;
@@ -967,10 +1047,11 @@ async fn the_console_says_which_cloud(r: &Rig, admin: &mut Browser) {
 
     // To look at them in a browser (docs/runbooks/console.md).
     if let Ok(dir) = std::env::var("LIMEN_SAVE_CONSOLE_PAGES") {
-        let connect = "/console/discovered/connect?cloud=azure&account=0a1b2c3d-0000-1111-2222-333344445555&worker=0a1b2c3d-0000-1111-2222-333344445556&labels=pool%3Dprod";
+        let connect = "/console/clouds/connect?cloud=azure&account=0a1b2c3d-0000-1111-2222-333344445999&worker=0a1b2c3d-0000-1111-2222-333344445556&labels=pool%3Dprod";
         for (page, path) in [
-            ("console/discovered", "/console/discovered"),
-            ("console/discovered/connect", connect),
+            ("console/clouds", "/console/clouds"),
+            ("console/clouds/accounts/gcp-acme-prod", GCP),
+            ("console/clouds/connect", connect),
             ("console/resources", "/console/resources"),
             (
                 "console/resources/orders-db",
@@ -989,7 +1070,32 @@ async fn the_console_says_which_cloud(r: &Rig, admin: &mut Browser) {
                 .expect("page");
         }
     }
-    sqlx::query("DELETE FROM discovered_resources WHERE document = 'clouds'")
+    // A decision from the page goes back to the page, and the count drops.
+    let shown = gcp
+        .body
+        .split("name=\"shown\" value=\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .expect("what was shown");
+    let decided = admin
+        .post(
+            &format!("{GCP}/review"),
+            &[
+                ("csrf", &csrf),
+                ("key", "test:gke:payments"),
+                ("shown", shown),
+                ("decision", "reject"),
+            ],
+        )
+        .await;
+    assert_eq!(decided.status, 303, "{}", decided.body);
+    assert_eq!(
+        decided.headers["location"],
+        format!("{GCP}?done=rejected").as_str()
+    );
+    let left = admin.get("/console/clouds").await.body;
+    assert!(left.contains(">2<span class=\"sr-only\"> waiting for review"));
+    sqlx::query("DELETE FROM discovered_resources")
         .execute(&mut db)
         .await
         .expect("cleanup");
@@ -1390,23 +1496,19 @@ async fn the_console_pages_for_the_workflows() {
         403
     );
 
-    // ---- discovered resources are an admin's tab --------------------------
-    assert_eq!(admin.get("/console/discovered").await.status, 200);
-    assert_eq!(dev.get("/console/discovered").await.status, 403);
-    let resources = admin.get("/console/resources").await;
-    assert!(resources.body.contains("/console/discovered"));
-    // Connecting an account is a form that only writes text.
-    assert_eq!(dev.get("/console/discovered/connect").await.status, 403);
-    let form = admin.get("/console/discovered/connect?cloud=gcp").await;
+    // ---- cloud accounts are an admin's page --------------------------------
+    // The form only writes text.
+    let form = admin.get("/console/clouds/connect?cloud=gcp").await;
     assert_eq!(form.status, 200);
     assert!(form.body.contains("Project id"), "{}", form.body);
     let files = admin
-        .get("/console/discovered/connect?cloud=gcp&account=acme-prod&worker=worker@acme-ops.iam.gserviceaccount.com&labels=pool%3Dprod")
+        .get("/console/clouds/connect?cloud=gcp&account=acme-prod&worker=worker@acme-ops.iam.gserviceaccount.com&labels=pool%3Dprod")
         .await;
     assert!(files.body.contains("kind: discovery"), "{}", files.body);
     assert!(files.body.contains("google_service_account"));
+    assert!(files.body.contains("--source gcp-acme-prod"));
     let refused = admin
-        .get("/console/discovered/connect?cloud=gcp&account=acme-prod&worker=%3Cscript%3E")
+        .get("/console/clouds/connect?cloud=gcp&account=acme-prod&worker=%3Cscript%3E")
         .await;
     assert_eq!(refused.status, 200);
     assert!(!refused.body.contains("kind: discovery"));
@@ -1414,24 +1516,24 @@ async fn the_console_pages_for_the_workflows() {
     // Accepting several needs the form's own token, and a selection.
     let forged = admin
         .post(
-            "/console/discovered/accept",
+            "/console/clouds/accounts/aws-111122223333/accept",
             &[("csrf", "wrong"), ("id", "x y")],
         )
         .await;
     assert_eq!(forged.status, 403, "{}", forged.body);
-    the_console_says_which_cloud(&r, &mut admin).await;
-    let discovered = admin.get("/console/discovered").await;
+    cloud_accounts_in_the_console(&r, &mut admin, &mut dev).await;
+    let discovered = admin.get("/console/clouds").await;
     let csrf = csrf_of(&discovered);
     let denied = dev
         .post(
-            "/console/discovered/accept",
+            "/console/clouds/accounts/aws-111122223333/accept",
             &[("csrf", &csrf), ("id", "x y")],
         )
         .await;
     assert_eq!(denied.status, 403);
     let unknown = admin
         .post(
-            "/console/discovered/accept",
+            "/console/clouds/accounts/aws-111122223333/accept",
             &[("csrf", &csrf), ("id", "shown no-such-key")],
         )
         .await;

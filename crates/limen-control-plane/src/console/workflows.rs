@@ -19,15 +19,12 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
-use limen_policy::discovery::Source;
-use limen_policy::origin::Origin;
 use limen_proto::v1::{ListAccessRequestsRequest, ReviewInfo, ReviewItemInfo};
 use serde::Deserialize;
 use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
 use super::pages::{action_error, chrome, console, db_error};
-use super::resource_ui::{cloud_tabs, in_cloud};
 use super::views::{Chip, Chrome, chip_color, error_page, path_segment, time_text};
 use super::{Auth, html};
 use crate::access::{self, Who as AccessWho};
@@ -67,7 +64,7 @@ fn when(unix: i64) -> String {
 }
 
 /// "in 12 min" / "3 h ago".
-fn relative(unix: i64) -> String {
+pub(super) fn relative(unix: i64) -> String {
     let secs = unix - time::OffsetDateTime::now_utc().unix_timestamp();
     let n = secs.unsigned_abs();
     let text = match n {
@@ -88,7 +85,7 @@ fn duration_text(secs: u32) -> String {
 }
 
 /// Fixed messages for `?done=`, so no page reflects arbitrary text.
-fn done_text(code: Option<&str>) -> Option<&'static str> {
+pub(super) fn done_text(code: Option<&str>) -> Option<&'static str> {
     Some(match code? {
         "requested" => "Request sent. Approvers have been told.",
         "granted" => "Granted. Proxies and workers pick it up within about 20 seconds.",
@@ -109,8 +106,6 @@ fn done_text(code: Option<&str>) -> Option<&'static str> {
 
 #[derive(Deserialize)]
 pub struct PageQuery {
-    /// Discovered resources: only this provider.
-    cloud: Option<String>,
     tab: Option<String>,
     resource: Option<String>,
     done: Option<String>,
@@ -121,12 +116,18 @@ pub struct PageQuery {
     show: Option<String>,
 }
 
+/// The text of a failure passed back in a link. Anyone can put anything in a
+/// link, so it is escaped by the template and kept short.
+pub(super) fn shown_error(e: &str) -> String {
+    e.chars().take(300).collect()
+}
+
 /// Where a failed form goes back to, with the reason kept short and escaped by the template.
 /// Reads a two-way form decision: `Some(true)` for `yes`, `Some(false)` for
 /// `no`, and `None` for anything else, so a missing or mangled value is refused
 /// instead of being read as the irreversible choice (a deny, or a flag that
 /// ends the subject's sessions).
-fn decision(value: &str, yes: &str, no: &str) -> Option<bool> {
+pub(super) fn decision(value: &str, yes: &str, no: &str) -> Option<bool> {
     if value == yes {
         Some(true)
     } else if value == no {
@@ -136,7 +137,7 @@ fn decision(value: &str, yes: &str, no: &str) -> Option<bool> {
     }
 }
 
-fn back_with_error(path: &str, status: &tonic::Status) -> Response {
+pub(super) fn back_with_error(path: &str, status: &tonic::Status) -> Response {
     let msg: String = status.message().chars().take(200).collect();
     Redirect::to(&format!(
         "{path}{}err={}",
@@ -928,384 +929,6 @@ pub async fn evidence(
             .into_response(),
         Err(s) => back_with_error("/console/reviews", &s),
     }
-}
-
-// ---- discovered resources ---------------------------------------------------------------
-
-/// The text of a failure passed back in a link. Anyone can put anything in a
-/// link, so it is escaped by the template and kept short.
-fn shown_error(e: &str) -> String {
-    e.chars().take(300).collect()
-}
-
-pub struct DiscoveredView {
-    pub origin: Option<Origin>,
-    /// The account and region it was found in.
-    pub place: String,
-    pub key: String,
-    pub name: String,
-    pub kind: String,
-    pub icon: &'static str,
-    pub kclass: &'static str,
-    pub state: String,
-    pub tone: &'static str,
-    pub labels: Vec<String>,
-    pub target: String,
-    pub changes: Vec<String>,
-    pub blockers: Vec<String>,
-    pub document: String,
-    pub seen: String,
-    pub change_pending: bool,
-    pub reviewable: bool,
-    /// New, and nothing stands in the way of accepting it.
-    pub ready: bool,
-    /// Digest of what is shown, sent back with the decision.
-    pub shown: String,
-}
-
-#[derive(Template)]
-#[template(path = "discovered.html")]
-pub struct DiscoveredPage {
-    pub chrome: Chrome,
-    pub clouds: Vec<super::views::CloudTab>,
-    pub notice: Option<&'static str>,
-    pub error: Option<String>,
-    pub items: Vec<DiscoveredView>,
-    pub pending: usize,
-    /// How many new ones can be accepted together.
-    pub new: usize,
-    /// What the last scans could not read: where, and why.
-    pub problems: Vec<(String, String)>,
-}
-
-pub async fn discovered_page(
-    State(state): State<AppState>,
-    auth: Auth,
-    Query(q): Query<PageQuery>,
-) -> Response {
-    if let Err(r) = auth.admin() {
-        return r;
-    }
-    let items = match crate::discovery::list(&state.db, "").await {
-        Ok(v) => v,
-        Err(s) => return action_error(&s),
-    };
-    let problems = match crate::discovery::scans(&state).await {
-        Ok(v) => v
-            .iter()
-            .flat_map(|s| s.errors.iter().map(move |e| (s, e)))
-            .map(|(s, e)| {
-                let at = [&s.document, &s.worker, &e.account, &e.region, &e.source]
-                    .into_iter()
-                    .filter(|p| !p.is_empty())
-                    .map(String::as_str)
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                (at, e.message.clone())
-            })
-            .collect(),
-        Err(s) => return action_error(&s),
-    };
-    let pending = items
-        .iter()
-        .filter(|i| i.state == "pending" || i.change_pending)
-        .count();
-    let cloud = q.cloud.as_deref().filter(|c| !c.is_empty());
-    let origin = |i: &limen_proto::v1::DiscoveredInfo| Source::parse(&i.source).map(Origin::from);
-    let origins: Vec<_> = items.iter().map(origin).collect();
-    let views: Vec<DiscoveredView> = items
-        .iter()
-        .filter(|i| in_cloud(origin(i), cloud))
-        .map(|i| {
-            let (icon, kclass) = super::views::kind_icon(&i.kind);
-            let mut labels: Vec<String> = i
-                .labels
-                .iter()
-                .filter(|(k, _)| !k.starts_with("limen.io/"))
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect();
-            labels.sort();
-            DiscoveredView {
-                origin: origin(i),
-                place: format!("{} · {}", i.region, i.account),
-                key: i.key.clone(),
-                name: i.name.clone(),
-                kind: i.kind.clone(),
-                icon,
-                kclass,
-                tone: match (i.state.as_str(), i.change_pending) {
-                    ("accepted", false) => "ok",
-                    ("stale" | "rejected", _) => "bad",
-                    _ => "warn",
-                },
-                state: if i.change_pending {
-                    "change pending".into()
-                } else {
-                    i.state.clone()
-                },
-                labels,
-                target: i.target.clone(),
-                changes: i.changes.clone(),
-                blockers: i.blockers.clone(),
-                document: i.document.clone(),
-                seen: relative(i.last_seen_unix),
-                change_pending: i.change_pending,
-                reviewable: i.state != "accepted" || i.change_pending,
-                ready: i.state == "pending" && i.blockers.is_empty(),
-                shown: crate::discovery::shown_digest(&i.name, &i.kind, &i.labels, &i.target),
-            }
-        })
-        .collect();
-    html(
-        DiscoveredPage {
-            chrome: chrome(&state, &auth, "resources"),
-            clouds: cloud_tabs(&origins, cloud, |c| {
-                c.map_or_else(
-                    || "/console/discovered".to_owned(),
-                    |c| format!("/console/discovered?cloud={c}"),
-                )
-            }),
-            notice: done_text(q.done.as_deref()),
-            error: q.err.as_deref().map(shown_error),
-            new: views.iter().filter(|v| v.ready).count(),
-            items: views,
-            pending,
-            problems,
-        }
-        .render(),
-    )
-}
-
-#[derive(Deserialize)]
-pub struct DiscoveredForm {
-    csrf: String,
-    key: String,
-    decision: String,
-    #[serde(default)]
-    note: String,
-    /// What the admin was shown; empty fails an accept.
-    #[serde(default)]
-    shown: String,
-}
-
-pub async fn discovered_review(
-    State(state): State<AppState>,
-    auth: Auth,
-    headers: HeaderMap,
-    Form(f): Form<DiscoveredForm>,
-) -> Response {
-    if let Err(r) = auth.admin() {
-        return r;
-    }
-    let console = match console(&state) {
-        Ok(c) => c,
-        Err(r) => return r,
-    };
-    if let Err(r) = auth.check_post(console, &headers, &f.csrf) {
-        return r;
-    }
-    // A missing or mangled value is refused, not read as a reject: rejecting
-    // an accepted resource takes it out of the policy.
-    let Some(accept) = decision(&f.decision, "accept", "reject") else {
-        return back_with_error(
-            "/console/discovered",
-            &tonic::Status::invalid_argument("unknown decision"),
-        );
-    };
-    match crate::discovery::review(
-        &state,
-        &auth.username,
-        "console",
-        &f.key,
-        accept,
-        &f.note,
-        Some(&f.shown),
-    )
-    .await
-    {
-        Ok(_) => Redirect::to(&format!(
-            "/console/discovered?done={}",
-            if accept { "accepted" } else { "rejected" }
-        ))
-        .into_response(),
-        Err(s) => back_with_error("/console/discovered", &s),
-    }
-}
-
-/// Most resources one form may accept.
-const BULK_ACCEPT_LIMIT: usize = 1_000;
-
-/// `POST /console/discovered/accept`: accept the ticked new resources. Each goes
-/// through the same review as one alone, with what was on screen, so each has
-/// its own audit event and one that changed since is refused.
-pub async fn discovered_accept(
-    State(state): State<AppState>,
-    auth: Auth,
-    headers: HeaderMap,
-    body: axum::body::Bytes,
-) -> Response {
-    if let Err(r) = auth.admin() {
-        return r;
-    }
-    let console = match console(&state) {
-        Ok(c) => c,
-        Err(r) => return r,
-    };
-    let (csrf, note, picked) = super::pages::read_bulk(&body);
-    if let Err(r) = auth.check_post(console, &headers, &csrf) {
-        return r;
-    }
-    let back = |text: String| {
-        back_with_error(
-            "/console/discovered",
-            &tonic::Status::invalid_argument(text),
-        )
-    };
-    if picked.is_empty() || picked.len() > BULK_ACCEPT_LIMIT {
-        return back(format!("tick between 1 and {BULK_ACCEPT_LIMIT} resources"));
-    }
-    let (total, mut failed) = (picked.len(), Vec::new());
-    for id in picked {
-        // `<digest of what was shown> <key>`
-        let Some((shown, key)) = id.split_once(' ').filter(|(s, _)| !s.is_empty()) else {
-            return back("unreadable selection".into());
-        };
-        if let Err(s) = crate::discovery::review(
-            &state,
-            &auth.username,
-            "console",
-            key,
-            true,
-            &note,
-            Some(shown),
-        )
-        .await
-        {
-            failed.push(format!("{key}: {}", s.message()));
-        }
-    }
-    if failed.is_empty() {
-        return Redirect::to("/console/discovered?done=accepted_all").into_response();
-    }
-    back(format!(
-        "accepted {} of {total}. {}",
-        total - failed.len(),
-        failed
-            .iter()
-            .take(5)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("; ")
-    ))
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct ConnectQuery {
-    cloud: String,
-    account: String,
-    worker: String,
-    labels: String,
-    tags: String,
-    regions: String,
-}
-
-#[derive(Template)]
-#[template(path = "connect_cloud.html")]
-pub struct ConnectCloudPage {
-    pub chrome: Chrome,
-    pub clouds: [(&'static str, &'static str); 3],
-    pub cloud: &'static str,
-    pub account_label: &'static str,
-    pub worker_label: &'static str,
-    pub account: String,
-    pub worker: String,
-    pub labels: String,
-    pub tags: String,
-    pub regions: String,
-    pub files: Option<limen_policy::connect::Files>,
-    pub error: Option<String>,
-}
-
-/// `GET /console/discovered/connect`: the files that connect a cloud account
-/// (ADR-0058). It only writes text, so it is a GET that changes nothing.
-pub async fn connect_cloud_page(
-    State(state): State<AppState>,
-    auth: Auth,
-    Query(q): Query<ConnectQuery>,
-) -> Response {
-    use limen_policy::connect::{Request, generate};
-    use limen_policy::discovery::Provider;
-    if let Err(r) = auth.admin() {
-        return r;
-    }
-    let (provider, account_label, worker_label) = match q.cloud.as_str() {
-        "gcp" => (
-            Provider::Gcp,
-            "Project id",
-            "Service account email the workers run as",
-        ),
-        "azure" => (
-            Provider::Azure,
-            "Subscription id",
-            "Object id of the managed identity the workers run as",
-        ),
-        _ => (
-            Provider::Aws,
-            "Account number",
-            "ARN of the IAM role the workers run as",
-        ),
-    };
-    let list = |s: &str| -> Vec<String> {
-        s.split(',')
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(str::to_owned)
-            .collect()
-    };
-    let result = (!q.account.is_empty()).then(|| {
-        let worker_labels = list(&q.labels)
-            .into_iter()
-            .map(|l| {
-                l.split_once('=')
-                    .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
-                    .ok_or_else(|| format!("worker label {l:?} must be key=value"))
-            })
-            .collect::<Result<_, _>>()?;
-        let mut regions = list(&q.regions);
-        regions.retain(|r| r != limen_policy::discovery::ALL_REGIONS);
-        generate(&Request {
-            provider,
-            account: q.account.clone(),
-            workers: list(&q.worker),
-            name: None,
-            regions,
-            worker_labels,
-            labels_from_tags: list(&q.tags),
-        })
-    });
-    let (files, error) = match result {
-        None => (None, None),
-        Some(Ok(f)) => (Some(f), None),
-        Some(Err(e)) => (None, Some(e)),
-    };
-    html(
-        ConnectCloudPage {
-            chrome: chrome(&state, &auth, "resources"),
-            clouds: [("aws", "AWS"), ("gcp", "Google Cloud"), ("azure", "Azure")],
-            cloud: provider.as_str(),
-            account_label,
-            worker_label,
-            account: q.account,
-            worker: q.worker,
-            labels: q.labels,
-            tags: q.tags,
-            regions: q.regions,
-            files,
-            error,
-        }
-        .render(),
-    )
 }
 
 // ---- watching a live session --------------------------------------------------------------

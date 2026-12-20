@@ -24,6 +24,8 @@ pub struct Chrome {
     pub sees_access: bool,
     pub sees_reviews: bool,
     pub sees_changes: bool,
+    /// Discovered resources waiting for an admin.
+    pub clouds_waiting: i64,
     pub csrf: String,
     /// This page can be saved as a view (and the viewer may open the page).
     pub saveable: bool,
@@ -50,6 +52,7 @@ impl Chrome {
             sees_access: auth.sees_access,
             sees_reviews: auth.sees_reviews,
             sees_changes: auth.sees_changes,
+            clouds_waiting: auth.clouds_waiting,
             csrf: auth.csrf.clone(),
             // The script shows the control only where the address is exactly one of these pages.
             saveable: matches!(active, "resources" | "sessions" | "audit" | "dashboards"),

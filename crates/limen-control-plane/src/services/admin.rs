@@ -228,7 +228,7 @@ impl Admin for AdminService {
         request: Request<ListDiscoveredRequest>,
     ) -> Result<Response<ListDiscoveredResponse>, Status> {
         caller::resolve_current(&request, &self.0).await?.admin()?;
-        let items = crate::discovery::list(&self.0.db, &request.into_inner().state).await?;
+        let items = crate::discovery::list(&self.0.db, &request.into_inner().state, "").await?;
         let scans = crate::discovery::scans(&self.0).await?;
         Ok(Response::new(ListDiscoveredResponse { items, scans }))
     }

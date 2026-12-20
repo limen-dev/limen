@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Cloud accounts{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Cloud accounts</h1>
+    <p class="sub">The accounts your workers look in. What they find is reachable only after you accept it, and then only by roles that select its labels.</p>
+  </div>
+  <a class="button" href="/console/clouds/connect">Connect an account</a>
+</div>
+{% if let Some(n) = notice %}<div class="notice"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#check"/></svg>{{ n }}</div>{% endif %}
+{% if let Some(e) = error %}<pre class="error">{{ e }}</pre>{% endif %}
+{% if rows.is_empty() %}
+<div class="card empty"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#cloud"/></svg><div>No cloud account is connected. <a href="/console/clouds/connect">Connect an account</a> to find its servers, databases and clusters.</div></div>
+{% else %}
+<div class="table-wrap"><table>
+  <thead><tr><th>Account</th><th>Regions</th><th>Last scan</th><th>Status</th><th class="num">Found</th><th>To review</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+  <tr>
+    <td><div class="cloud-cell">{% if let Some(p) = r.provider %}<span class="cloud-logo c-{{ p.as_str() }}" role="img" aria-label="{{ p.label() }}" title="{{ p.label() }}"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v={{ chrome.assets }}#c-{{ p.as_str() }}"/></svg></span>{% endif %}<div><a class="cell-main" href="{{ r.href }}">{{ r.name }}</a><div class="cell-sub">{{ r.accounts }}</div></div></div></td>
+    <td>{{ r.regions }}</td>
+    <td class="nowrap">{{ r.last_scan }}</td>
+    <td><span class="pill {{ r.tone }}">{{ r.status }}</span></td>
+    <td class="num">{{ r.found }}</td>
+    <td class="nowrap">{% if r.waiting > 0 %}<a class="more-link" href="{{ r.href }}">{{ r.waiting }} waiting</a>{% else %}<span class="muted">none</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% endif %}
+{% endblock %}
