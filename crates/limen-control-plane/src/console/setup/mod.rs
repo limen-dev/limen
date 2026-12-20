@@ -645,7 +645,12 @@ impl Setup<'_> {
         }
         let blocks = if step == Step::Prepare {
             match self.state.cas.ssh_user.public_key_openssh() {
-                Ok(ca) => prepare::steps(self.kind, &self.answers, &ca),
+                Ok(ca) => prepare::steps(
+                    self.kind,
+                    &self.answers,
+                    &ca,
+                    fields::other_cloud(self.kind, self.base.as_ref()),
+                ),
                 Err(e) => {
                     tracing::error!(error = %e, "reading the SSH user CA's public key");
                     return error_page(

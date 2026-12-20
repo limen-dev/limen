@@ -73,9 +73,14 @@ pub const BOOTSTRAP: &str = "bootstrap_database";
 
 const IAM_OR_PASSWORD: Input = Input::Flag(&[
     ("false", "Passwords held by the worker"),
-    ("true", "AWS IAM"),
+    ("true", "IAM, without a password"),
 ]);
-const REGION: FieldDef = f("region", "AWS region", "eu-west-1", "Needed with AWS IAM.");
+const REGION: FieldDef = f(
+    "region",
+    "AWS region",
+    "eu-west-1",
+    "Needed with IAM on AWS.",
+);
 const TLS_CA: FieldDef = f(
     "tls_ca_file",
     "CA file on the worker",
@@ -209,7 +214,7 @@ const REDIS: &[FieldDef] = &[
         "cache_name",
         "Replication group ID",
         "cache-prod",
-        "Needed with AWS IAM (ElastiCache).",
+        "Needed with IAM on AWS (ElastiCache).",
     ),
 ];
 const MONGODB: &[FieldDef] = &[
@@ -381,6 +386,18 @@ pub fn labels(text: &str) -> Result<BTreeMap<String, String>, String> {
         .collect()
 }
 
+/// Whether `doc` runs on another cloud than AWS (ADR-0057). Its identities
+/// are only in the YAML: the form keeps them, and asks for nothing of AWS's.
+#[must_use]
+pub fn other_cloud(kind: ResourceKind, doc: Option<&Document>) -> bool {
+    doc.and_then(|d| serde_json::to_value(d).ok())
+        .is_some_and(|v| on_other_cloud(&v["spec"][kind.as_str()]))
+}
+
+fn on_other_cloud(target: &Value) -> bool {
+    target["cloud"].as_str().is_some_and(|c| c != "aws")
+}
+
 /// The target's section from the answers, over `base` when editing: fields
 /// the form doesn't show keep their value.
 fn target(kind: ResourceKind, a: &Answers, base: Option<&Value>) -> Result<Value, Problems> {
@@ -418,11 +435,12 @@ fn target(kind: ResourceKind, a: &Answers, base: Option<&Value>) -> Result<Value
         }
     };
     let iam = answer(a, "iam_auth") == "true";
+    let aws = !base.is_some_and(on_other_cloud);
     match kind {
         ResourceKind::Postgres | ResourceKind::Mysql | ResourceKind::Redshift => {
-            if iam {
-                need("region", "AWS IAM needs the region.");
-            } else {
+            if iam && aws {
+                need("region", "IAM on AWS needs the region.");
+            } else if !iam {
                 need("password_dir", "Passwords need a directory on the worker.");
             }
             if kind == ResourceKind::Redshift && iam && answer(a, "workgroup").is_empty() {
@@ -439,8 +457,8 @@ fn target(kind: ResourceKind, a: &Answers, base: Option<&Value>) -> Result<Value
                 );
             }
         }
-        ResourceKind::Redis if iam => {
-            need("region", "AWS IAM needs the region.");
+        ResourceKind::Redis if iam && aws => {
+            need("region", "IAM on AWS needs the region.");
             need("cache_name", "AWS IAM needs the replication group ID.");
         }
         ResourceKind::Opensearch | ResourceKind::Kafka if answer(a, "aws") == "true" => {
@@ -720,6 +738,33 @@ pub(super) mod tests {
                 resource(kind, &sample(kind), None),
                 "a forged field is ignored"
             );
+        }
+    }
+
+    /// Fields this version doesn't know, as a later one will have them.
+    #[test]
+    fn another_clouds_identities_survive_an_edit_and_nothing_of_awss_is_asked() {
+        let ids =
+            json!({ "limen_ro": { "service_account": "limen-ro@p.iam.gserviceaccount.com" } });
+        let base = json!({ "endpoint": "old:5432", "cloud": "gcp", "identities": ids });
+        for kind in [
+            ResourceKind::Postgres,
+            ResourceKind::Mysql,
+            ResourceKind::Redis,
+        ] {
+            let a = Answers::from(
+                [
+                    ("endpoint", "new:5432"),
+                    ("iam_auth", "true"),
+                    ("tls_ca_file", "/ca.pem"),
+                ]
+                .map(|(k, v)| (k.to_owned(), v.to_owned())),
+            );
+            let edited = target(kind, &a, Some(&base)).expect("no region asked for");
+            assert_eq!(edited["cloud"], "gcp");
+            assert_eq!(edited["identities"], ids);
+            assert_eq!(edited["endpoint"], "new:5432");
+            assert!(target(kind, &a, None).is_err(), "AWS still needs a region");
         }
     }
 

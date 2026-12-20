@@ -41,10 +41,20 @@ fn json_text(value: &serde_json::Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_default()
 }
 
-/// The steps for one type. `ssh_ca` is the public key of the SSH user CA.
+/// The steps for one type. `ssh_ca` is the public key of the SSH user CA;
+/// `other_cloud` is a target on Google Cloud or Azure (ADR-0057).
 #[must_use]
-pub fn steps(kind: ResourceKind, a: &Answers, ssh_ca: &str) -> Vec<Block> {
+pub fn steps(kind: ResourceKind, a: &Answers, ssh_ca: &str, other_cloud: bool) -> Vec<Block> {
     let get = |name: &str| a.get(name).map_or("", |v| v.trim());
+    let identities =
+        get("iam_auth") == "true" || (kind == ResourceKind::Kafka && get("sasl").is_empty());
+    if other_cloud && identities {
+        return vec![block(
+            "Check the cloud identities",
+            "This resource signs in with one Google Cloud or Azure identity per role. They are in its YAML, on the Policy page: this form keeps them and can't change them. The guide for your cloud says what each one needs.",
+            None,
+        )];
+    }
     let (name, endpoint) = (get("name"), get("endpoint"));
     match kind {
         ResourceKind::Ssh => ssh(get("address"), ssh_ca),
@@ -320,7 +330,7 @@ mod tests {
     #[test]
     fn every_type_has_something_to_do() {
         for kind in ResourceKind::ALL {
-            let steps = steps(kind, &sample(kind), "ssh-ed25519 CA");
+            let steps = steps(kind, &sample(kind), "ssh-ed25519 CA", false);
             assert!(!steps.is_empty(), "{}", kind.as_str());
             for s in steps {
                 assert!(s.code.is_none_or(|c| !c.is_empty()), "{}", s.title);
@@ -329,15 +339,29 @@ mod tests {
     }
 
     #[test]
+    fn another_cloud_gets_no_aws_instructions() {
+        let mut a = sample(ResourceKind::Postgres);
+        a.insert("iam_auth".into(), "true".into());
+        assert!(format!("{:?}", steps(ResourceKind::Postgres, &a, "", false)).contains("rds-db"));
+        for kind in [ResourceKind::Postgres, ResourceKind::Redis] {
+            let text = format!("{:?}", steps(kind, &a, "", true));
+            assert!(
+                !text.contains("rds-db") && !text.contains("ElastiCache"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn what_was_typed_cannot_add_a_command() {
         let mut a = sample(ResourceKind::Ssh);
         a.insert("address".into(), "x; rm -rf ~ #:22".into());
-        let all = steps(ResourceKind::Ssh, &a, "ssh-ed25519 CA");
+        let all = steps(ResourceKind::Ssh, &a, "ssh-ed25519 CA", false);
         let code = all[1].code.as_deref().expect("a command");
         assert!(code.contains("'x; rm -rf ~ #'"), "{code}");
         let mut a = sample(ResourceKind::Postgres);
         a.insert(BOOTSTRAP.into(), "o\"; DROP DATABASE x; --".into());
-        let sql = steps(ResourceKind::Postgres, &a, "")[1]
+        let sql = steps(ResourceKind::Postgres, &a, "", false)[1]
             .code
             .clone()
             .expect("sql");
