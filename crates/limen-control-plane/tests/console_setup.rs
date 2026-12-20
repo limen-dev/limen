@@ -315,6 +315,14 @@ async fn every_type_goes_from_an_empty_form_to_a_saved_resource_and_role() {
     };
     let catalogue = f.get("/console/setup", ADMIN).await;
     save_page("", &catalogue.body);
+    for cloud in ["aws", "gcp", "azure"] {
+        assert!(
+            catalogue
+                .body
+                .contains(&format!("href=\"/console/clouds/connect?cloud={cloud}\"")),
+            "the catalogue opens Connect a cloud account for {cloud}"
+        );
+    }
     f.worker("dev").await;
     for kind in ResourceKind::ALL {
         let id = kind.as_str();

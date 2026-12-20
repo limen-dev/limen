@@ -1,6 +1,6 @@
 # ADR-0059: Guided resource setup in the console
 
-- Status: Accepted. Approved by the owner on 2026-12-20, the connection test included, and built in one pull request. The cloud entries of the catalogue wait for #425.
+- Status: Accepted. Approved by the owner on 2026-12-20, the connection test included, and built in one pull request.
 - Date: 2026-12-20
 
 ## Context
@@ -37,7 +37,7 @@ It needs a decision because ADR-0017 says the console "doesn't author policy in 
 - **What another owner manages stays read-only.** A console resource can be edited through the same form; one from files or a pipeline can't.
 
 ### Cloud accounts
-*Connect a cloud account* (ADR-0058, in #425) will become the AWS, Google Cloud and Azure entries of the catalogue once it is merged. Until then the catalogue links to *Discovered*. A Google Cloud or Azure resource that signs in with cloud identities (ADR-0057, also in #425) can be edited through the form, which keeps its identities unchanged. Creating one needs the YAML until the form has fields for them. What it does is unchanged: it writes the read-only Terraform and the discovery document, Limen never holds a credential that can create that access, and what a scan finds waits for an admin.
+The catalogue's AWS, Google Cloud and Azure entries open *Connect a cloud account* (ADR-0058) for that cloud. A Google Cloud or Azure resource that signs in with cloud identities (ADR-0057) can be edited through the form, which keeps its identities unchanged. Creating one needs the YAML until the form has fields for them. What it does is unchanged: it writes the read-only Terraform and the discovery document, Limen never holds a credential that can create that access, and what a scan finds waits for an admin.
 
 ### Connection test
 On a resource's page, *Test connection* asks a worker whether it can reach the target.

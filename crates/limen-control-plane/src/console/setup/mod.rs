@@ -122,6 +122,8 @@ pub struct Tile {
 struct CataloguePage {
     chrome: Chrome,
     tiles: Vec<Tile>,
+    /// Each opens *Connect a cloud account* (ADR-0058) for that cloud.
+    clouds: [limen_policy::discovery::Provider; 3],
 }
 
 /// What people call a type, and what it covers.
@@ -166,6 +168,7 @@ pub async fn catalogue(State(state): State<AppState>, auth: Auth) -> Response {
         CataloguePage {
             chrome: chrome(&state, &auth, "resources"),
             tiles,
+            clouds: limen_policy::discovery::Provider::ALL,
         }
         .render(),
     )
