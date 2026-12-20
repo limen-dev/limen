@@ -1,6 +1,6 @@
 # ADR-0057: Google Cloud and Azure
 
-- Status: **Proposed.** The owner asked on 2026-12-19 for Google Cloud and Azure support across every integration that has an AWS one. The scope is theirs; the decisions below are proposals. Stage 1 is built; nothing else is.
+- Status: **Accepted**, except decision 5 (CA keys), which is on hold until the owner decides. The owner asked for Google Cloud and Azure support across every integration on 2026-12-19, then approved these decisions, including one cloud identity per database role. Stage 1 is built; nothing else is.
 - Date: 2026-12-19
 
 ## Context
@@ -47,6 +47,8 @@ This follows ADR-0027, which signs AWS calls by hand. Sources: the instance meta
 A VM whose SSH host key can't be read stays pending with a blocker, as on EC2.
 
 ### 5. CA keys
+**On hold.** Without it, an install outside AWS signs with AWS KMS or with key files, which are for development only.
+
 `--ca-backend` gains `gcp-kms` and `azure-key-vault`, both P-256 with SHA-256. Key references are versioned (a key version on both), since a CA certificate belongs to one public key. Key Vault is expected to return the JOSE form (`r || s`, RFC 7518), which is converted to DER; the sign response layout is to be confirmed. Every signer checks a signature against its public key at startup and refuses to start if it fails.
 
 ### 6. Audit storage
@@ -63,7 +65,7 @@ Each stage is its own PR, with tests, docs and a demo, and leaves AWS behavior u
 6. Virtual machines: discovery.
 7. Terraform modules, then BigQuery and Azure dashboards.
 
-Stages 1 to 3 let someone run Limen on GKE or AKS with no AWS account.
+Stages 1 to 3 let someone run Limen on GKE or AKS with no AWS account. Stage 2 is on hold, so until it is built that needs CA keys in files.
 
 ## As built (stage 1)
 - Discovery of GKE and AKS clusters (`provider: gcp | azure`, `type: gke | aks`). Access to the clusters needed no code.
