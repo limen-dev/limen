@@ -212,7 +212,7 @@ Traces carry only ids and outcomes, never user names, SQL statements or tokens. 
 | **Kubernetes**, several copies of each program | ✅ example manifests and a Helm chart; ⚠️ the chart has not been installed on a real cluster |
 | **Terraform** for the audit store (S3, Glue, Athena) and the Datadog monitors | ✅ works |
 | **Terraform for the rest**: PostgreSQL, KMS keys, secrets, and Limen on **Amazon ECS and EC2** or Kubernetes ([deploy guide](docs/guides/deploy.md)) | ⚠️ written and checked with `terraform validate`, never applied to AWS |
-| **Google Cloud and Azure**: discovery, sign-in to managed databases, Redis and Kafka, CA keys, audit storage, and Terraform ([deploy guide](docs/guides/deploy.md#on-google-cloud-and-azure)) | ⚠️ tested against a local stand-in, never run on either cloud |
+| **Google Cloud and Azure**: discovery, sign-in to managed databases, Redis and Kafka, CA keys, audit storage, and Terraform ([cloud providers](docs/guides/cloud.md)) | ⚠️ tested against a local stand-in, never run on either cloud |
 
 ## What is not verified yet
 

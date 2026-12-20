@@ -2,7 +2,7 @@
 
 Connect with any AMQP 0-9-1 client (pika, amqplib, Bunny, the Java client) or Kafka client (librdkafka, `kcat`, the Java client, franz-go). You never see a password: the worker logs in as the broker user your role names, checks every operation against your role, and audits it. Message bodies and record values are never read into the audit trail. Design: [ADR-0037](../adr/0037-messaging-access.md).
 
-## RabbitMQ and Amazon MQ
+## RabbitMQ
 
 ```sh
 limen mq connect events-rabbit-staging        # user picked from policy when there's only one
@@ -31,7 +31,7 @@ A role grants broker users with limits shaped like RabbitMQ's own permissions:
 - A refused operation closes **that channel** with `403 ACCESS_REFUSED` (as RabbitMQ does for permission errors); other channels and the connection carry on. An unknown vhost is refused when the connection opens.
 - Not supported: AMQP 1.0, Streams, MQTT, STOMP (clients offering them are told what is supported) and Amazon MQ IAM sign-in (use a broker user whose password the worker holds). The management UI and API are [web apps](web-apps.md).
 
-## Kafka and MSK
+## Kafka
 
 ```sh
 limen kafka connect events-kafka-staging --brokers 4
@@ -56,23 +56,17 @@ Use `127.0.0.1:51234` as the bootstrap server with `security.protocol=PLAINTEXT`
 - **API versions** are pinned to what the worker reads (non-flexible encodings): Produce 3–8, Fetch 4–11, Metadata 1–8, plus the group, offset and topic APIs in the ADR. The worker answers `ApiVersions` itself so clients negotiate down; the Java and librdkafka clients do this unaided. **Transactions, ACL and config changes, partition reassignment and other administration APIs are unavailable.**
 - The worker logs in with SASL `PLAIN`, `SCRAM-SHA-256`, `SCRAM-SHA-512`, `AWS_MSK_IAM` (**unverified** against MSK), or nothing (mutual TLS or an open listener). Set `sasl:` on the resource.
 
-### Managed Kafka and Event Hubs
+### Managed services
 
-Set `cloud` and map each Kafka user your roles name to its own identity (**unverified** against both services). A user that isn't mapped is refused; the worker's own identity is never used instead.
+Signing in with a cloud identity instead of a password:
 
-```yaml
-  kafka:
-    endpoint: "acme-events.servicebus.windows.net:9093"
-    region: westeurope
-    cloud: azure                    # or gcp
-    identities:                     # gcp: { service_account: events-app@acme-prod.iam.gserviceaccount.com }
-      consumer: { client_id: 0a1b2c3d-0000-1111-2222-333344445555, object_id: 0a1b2c3d-0000-1111-2222-333344445556 }
-```
+| | |
+|---|---|
+| AWS | [MSK](cloud-aws.md#kafka) |
+| Google Cloud | [Managed Service for Apache Kafka](cloud-google.md#kafka) |
+| Azure | [Event Hubs](cloud-azure.md#kafka) |
 
-- **Google Cloud**: grant the service account `roles/managedkafka.client`, and the worker `roles/iam.serviceAccountTokenCreator` on it. Managed Kafka's own ACLs still apply.
-- **Azure**: give the managed identity `Azure Event Hubs Data Receiver` or `Data Sender` on the namespace, and assign it to the worker. The `endpoint` must be a namespace's own address. The Basic tier has no Kafka endpoint.
-- Leave `sasl` out: setting it turns identity sign-in off. `tls` must be on.
-- The worker logs in once per connection. If the server closes one when its token expires, the client reconnects and the worker logs in again.
+RabbitMQ: [Amazon MQ](cloud-aws.md#other-services). The worker logs in once per connection. If the server closes one when its token expires, the client reconnects and the worker logs in again.
 
 ## Configuring the worker
 

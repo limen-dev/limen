@@ -87,7 +87,7 @@ spec:
 | `default_database` | Used when the user names none. |
 | `iam_auth` | `true` (default) to log in with a cloud identity; `false` for secret mode. |
 | `cloud` | `aws` (default), `gcp` or `azure`: whose identities `iam_auth` uses. |
-| `identities`, `admin_identity` | Google Cloud and Azure: see [below](#google-cloud-and-azure). |
+| `identities`, `admin_identity` | Google Cloud and Azure: see [Google Cloud](cloud-google.md#databases) and [Azure](cloud-azure.md#databases). |
 | `region` | AWS region (IAM only). |
 | `password_dir` | Secret mode: a worker directory with one file per role, named for the role. |
 | `tls_ca_file` | PEM bundle that signs the database's certificate. **Required**: certificate and name are verified. |
@@ -107,55 +107,15 @@ allow:
 
 Role names must be `limen_` plus lowercase letters, digits or underscores. The prefix is reserved: Limen never creates or changes any other role.
 
-## Aurora
+## Managed databases
 
-Same code. The cluster **writer** and **reader** endpoints are separate `postgres` or `mysql` resources, each with its own `endpoint`. With IAM, set `region` and use the cluster endpoint.
+**Unverified against the real services**: the relay is tested against real PostgreSQL and MySQL servers, and each cloud's sign-in against a local stand-in. How the worker signs in, and who creates the users, differ:
 
-## Redshift
-
-`redshift` resources use the PostgreSQL relay, with these differences:
-
-- **Login.** Password mode works as for PostgreSQL, with SCRAM or the legacy MD5 exchange. With IAM, the worker calls `GetClusterCredentials` (set `cluster_identifier`) or Serverless `GetCredentials` (set `workgroup`) and logs in as the user the API returns (`IAM:<role>`, `IAMR:<role>`). Policy and audit still show `<role>`.
-- **Compatibility.** Only the startup, simple query, extended query, `COPY` and cancel messages are relayed. Features Redshift lacks (`LISTEN`/`NOTIFY`, large objects, many catalog functions) fail on the cluster, not in Limen.
-- **Bootstrap** works in password mode. Redshift has no `rds_iam`, so IAM mode creates the user and relies on the credential API.
-- **Unverified.** There is no Redshift emulator. The credential APIs and MD5 against a real cluster are untested; the shared PostgreSQL suite runs against vanilla PostgreSQL with the Redshift profile.
-
-## Google Cloud and Azure
-
-Cloud SQL and AlloyDB, and Azure Database for PostgreSQL and MySQL (flexible server), use the same relay. The worker logs in with a short-lived token instead of a password ([ADR-0057](../adr/0057-google-cloud-and-azure.md)). There the token *is* the identity, so **each `limen_*` role has an identity of its own**, and a role without one is refused:
-
-```yaml
-spec:
-  postgres:
-    endpoint: "abc.def.europe-west1.sql.goog:5432"
-    cloud: gcp
-    tls_ca_file: /etc/limen/cloud-sql-ca.pem
-    identities:
-      limen_read: { service_account: limen-read@acme-prod.iam.gserviceaccount.com }
-```
-
-```yaml
-  postgres:
-    endpoint: "orders.postgres.database.azure.com:5432"
-    cloud: azure
-    tls_ca_file: /etc/limen/azure-ca.pem
-    identities:
-      limen_read: { client_id: 0a1b..., object_id: 9f8e... }   # a user-assigned managed identity
-```
-
-| | Google Cloud | Azure |
-|---|---|---|
-| Turn on | the flag `cloudsql.iam_authentication` (MySQL: `cloudsql_iam_authentication`; AlloyDB: `alloydb.iam_authentication`) | Microsoft Entra authentication |
-| Give the worker | `roles/iam.serviceAccountTokenCreator` on each of those accounts, never on the project | each managed identity, assigned to its VM or federated with its AKS service account |
-| Give the identity | `roles/cloudsql.instanceUser`, or `roles/alloydb.databaseUser` | nothing in Azure |
-| Database user | the account's email without `.gserviceaccount.com`; on MySQL the part before `@`. The name must start with `limen-` | the role's own name, such as `limen_read` |
-| Who creates the user | you, with Terraform or `gcloud sql users create --type=cloud_iam_service_account`: only Google's API can | role bootstrap, signed in as an Entra administrator (`admin_user` and `admin_identity`) |
-
-Role bootstrap then grants and repairs privileges as on AWS. On Google Cloud the admin can be a password login or `admin_identity`. An Azure role that exists but belongs to another identity is reported, not changed.
-
-**The server's certificate must carry its host name.** Cloud SQL's default per-instance CA doesn't do that; use a shared or customer-managed CA (`serverCaMode`). A token is never sent without verified TLS.
-
-**Unverified** against real Google Cloud and Azure. Sign-in is tested against a stand-in, and bootstrap against a local PostgreSQL with Azure's two functions stubbed. Azure's MySQL statements have not run anywhere.
+| | |
+|---|---|
+| AWS | [RDS, Aurora, Redshift](cloud-aws.md#databases) |
+| Google Cloud | [Cloud SQL, AlloyDB](cloud-google.md#databases) |
+| Azure | [Azure Database for PostgreSQL and MySQL](cloud-azure.md#databases) |
 
 ## Limits
 

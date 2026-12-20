@@ -2,46 +2,25 @@
 
 New here? [Roll out Limen to your organisation](rollout.md) gives the whole sequence, from the identity provider to developers logging in, and links back to this page for the infrastructure.
 
-This page is written for AWS. [On Google Cloud and Azure](#on-google-cloud-and-azure) says what differs there.
+**Unverified.** The Terraform modules and the Helm chart pass `terraform validate`, `helm lint` and `helm template`. Nobody has applied them to a cloud account or installed the chart on a cluster (issues #80, #85). Expect to fix things on the first real run, and tell us what.
 
-**Unverified.** The Terraform modules and the Helm chart pass `terraform validate`, `helm lint` and `helm template`. Nobody has applied them to AWS or installed the chart on a cluster (issues #80, #85). Expect to fix things on the first real run, and tell us what.
+## Pick your cloud
 
-## What a deployment needs
+A deployment needs a PostgreSQL database, four signing keys, an audit store, secrets (join tokens, the internal CA certificate) and an identity for the control plane. Terraform creates these in each cloud:
 
-| Part | Terraform (`modules/foundation`) | You |
+| | On Kubernetes | On virtual machines |
 |---|---|---|
-| PostgreSQL (RDS, TLS forced) and its URL secret | creates | |
-| Four KMS signing keys (`ECC_NIST_P256`, `SIGN_VERIFY`) | creates | |
-| S3 audit store, Athena, Glue (`modules/audit`) | creates | |
-| Join tokens for every proxy and worker group, and the control plane's `LIMEN_STATIC_JOIN_TOKENS` | creates (Secrets Manager) | |
-| Secret for the internal CA certificate | creates | |
-| IAM: control plane can sign with the keys and write audit | creates (role for EKS via IRSA) | |
-| VPC, load balancers, services | `deploy/terraform/examples/complete` creates | |
-| Identity provider client (OIDC issuer, client id) | | create it; pass issuer and client id |
-| Public DNS name of each proxy | | point it at the load balancer |
-| A TLS certificate the proxy serves publicly | | get one for the proxy's name; only the Helm chart can mount it so far, see [the public certificate](#the-proxys-public-certificate) |
-| EKS cluster | | bring your own |
+| [AWS](cloud-aws.md#deploy-limen) | EKS: `examples/kubernetes` | ECS and EC2: `examples/complete` |
+| [Google Cloud](cloud-google.md#deploy-limen) | GKE: `modules/gcp-foundation` | Compute Engine: also `modules/gcp-instances` |
+| [Azure](cloud-azure.md#deploy-limen) | AKS: `modules/azure-foundation` | Virtual machines: also `modules/azure-instances` |
+
+Everywhere, you bring the identity provider client (pass its issuer and client id), a public DNS name for each proxy, pointed at its load balancer, and [the proxy's public certificate](#the-proxys-public-certificate). Except for `examples/complete`, you also bring the network, the cluster and the load balancers, which must pass TCP through.
 
 Generated secrets (database password, join tokens) are in Terraform state. Use an encrypted remote backend with restricted access.
 
-## Everything on ECS and EC2: `deploy/terraform/examples/complete`
-
-```sh
-cd deploy/terraform/examples/complete
-cp terraform.tfvars.example my.tfvars   # edit: images, OIDC, proxy names, worker VPCs
-terraform init
-terraform apply -var-file=my.tfvars
-```
-
-It creates the VPC, the database, keys, audit store and secrets (foundation), an internal Network Load Balancer for the control planes, a public one per proxy, control planes and proxies on ECS Fargate, and worker groups on EC2 in the VPCs you name. Then point each proxy's public name at the load balancer (`terraform output proxy_dns_names`).
-
-Scale by editing the maps: `desired_count` resizes an ECS service, and a new entry adds a group, such as another worker group in another VPC. On EC2, `desired_capacity` only sets the size at the first apply (Terraform then leaves the live count to your scaling policies); resize later with a scaling policy or `aws autoscaling set-desired-capacity`, and change `min_size` and `max_size` in the map.
-
-**The internal CA.** Proxies and workers must trust the internal CA before they enroll, and only the control plane creates it. The control plane task runs a small sidecar (the AWS CLI image) that copies the exported `internal-ca.pem` into the `.../internal-ca` secret; proxy and worker tasks wait for it (an init container on ECS, a boot loop on EC2) and fail and retry until it is there. So the first apply brings up control planes first and the others settle within a few minutes. Helper image defaults are in `modules/ecs/variables.tf` (`helper_images`).
-
 ## On Kubernetes
 
-Terraform creates what is not Kubernetes; the chart installs Limen. You bring the EKS cluster.
+Terraform creates what is not Kubernetes; the chart installs Limen. You bring the cluster. The steps show EKS; on GKE and AKS, step 1 is the foundation module of that cloud, whose outputs have the same names.
 
 1. **Create the dependencies.**
    ```sh
@@ -84,27 +63,11 @@ Terraform creates what is not Kubernetes; the chart installs Limen. You bring th
    ```
 5. **Point the proxy's public name** at its load balancer (`kubectl -n limen get svc proxy-public`).
 
-The `limen-values.yaml` includes the IRSA role annotation, so the control plane can reach KMS and S3 without keys. The debug-container step is unverified; if your cluster disallows ephemeral containers, `kubectl cp` needs `tar`, which the image lacks, so mount the export directory on a volume instead.
-
-## On Google Cloud and Azure
-
-**Unverified**, like the rest: planned against mocked providers, never applied.
-
-| | Google Cloud | Azure |
-|---|---|---|
-| Database, CA keys, audit store, secrets, control plane identity | `modules/gcp-foundation` | `modules/azure-foundation` |
-| Kubernetes: the Helm chart, same steps as above | GKE with Workload Identity Federation; set `gke` on the module | AKS with workload identity; set `aks` on the module |
-| Virtual machines | `modules/gcp-instances` | `modules/azure-instances` |
-| Identities for databases, Redis and Kafka | `modules/gcp-identities` | `modules/azure-identities` |
-| Dashboards | BigQuery | Synapse serverless SQL |
-
-`helm_values` sets the CA backend, the audit store, the service account annotation and, on AKS, the pod label. The modules create no network, cluster or load balancer. The load balancer in front of a proxy must pass TCP through. See [CA keys](ca-keys.md), [audit storage](audit-storage.md) and the [dashboards](../../deploy/grafana/README.md).
-
-On Compute Engine a worker has only 50 seconds to drain, since an instance is powered off 90 seconds after it starts to stop. Prefer GKE for workers with long sessions.
+The `limen-values.yaml` includes the service account annotation, so the control plane can reach its keys and audit store without a secret. The debug-container step is unverified; if your cluster disallows ephemeral containers, `kubectl cp` needs `tar`, which the image lacks, so mount the export directory on a volume instead.
 
 ## Discovery
 
-Workers can find EC2 instances, databases, caches and clusters ([discovery guide](discovery.md)). Set `discovery = true` on a worker group in `deploy/terraform/examples/complete`: it sets `LIMEN_DISCOVERY` and creates the describe-only role through `modules/discovery`; use the `discovery_role_arn` output as `role_arn` in your discovery document. On Kubernetes, apply `modules/discovery` with your worker IRSA role in `worker_role_arns`, then set `discovery: true` and `serviceAccount.annotations` on the worker group. Discovery in other accounts needs one `modules/discovery` per account and the `assume_policy_arn` on the worker role.
+Workers can [find your machines, databases, caches and clusters](discovery.md). The permissions and Helm settings are on each [provider's page](cloud.md#connect-an-account).
 
 ## After it runs
 

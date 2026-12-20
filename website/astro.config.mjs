@@ -90,6 +90,18 @@ export default defineConfig({
           ],
         },
         {
+          label: 'Cloud providers',
+          items: [
+            { slug: 'docs/guides/cloud' },
+            { slug: 'docs/guides/cloud-aws' },
+            { slug: 'docs/guides/cloud-google' },
+            { slug: 'docs/guides/cloud-azure' },
+            { slug: 'docs/guides/discovery' },
+            { slug: 'docs/guides/ca-keys' },
+            { slug: 'docs/guides/audit-storage' },
+          ],
+        },
+        {
           label: 'Identity and access',
           items: [
             { slug: 'docs/guides/okta' },
@@ -99,7 +111,6 @@ export default defineConfig({
             { slug: 'docs/guides/terraform' },
             { slug: 'docs/guides/access-requests' },
             { slug: 'docs/guides/access-reviews' },
-            { slug: 'docs/guides/discovery' },
             { slug: 'docs/guides/policy-tooling' },
             { slug: 'docs/reference/policy' },
             { slug: 'docs/reference/cli' },
@@ -124,8 +135,6 @@ export default defineConfig({
           items: [
             { slug: 'docs/guides/rollout' },
             { slug: 'docs/guides/deploy' },
-            { slug: 'docs/guides/ca-keys' },
-            { slug: 'docs/guides/audit-storage' },
             {
               label: 'Deploy reference',
               collapsed: true,

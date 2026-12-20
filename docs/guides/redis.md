@@ -49,10 +49,8 @@ version: v1
 metadata: { name: cache-prod, labels: { env: prod } }
 spec:
   redis:
-    endpoint: "master.cache-prod.abc123.euw1.cache.amazonaws.com:6379"
-    region: eu-west-1
-    cache_name: cache-prod          # the replication group ID (names the IAM token's host)
-    iam_auth: true                  # default
+    endpoint: "cache.internal:6379"
+    iam_auth: false                 # default true: sign in with a cloud identity
     tls: true                       # default
     audit: { redact_keys: true }
   worker_selector: { pool: prod-vpc }
@@ -60,28 +58,16 @@ spec:
 
 | Worker flag / variable | Purpose |
 |---|---|
-| `--redis-ca-file` / `LIMEN_REDIS_CA_FILE` | PEM bundle to verify the server (ElastiCache: the [Amazon bundle](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/in-transit-encryption.html)). Required for any `tls: true` target |
+| `--redis-ca-file` / `LIMEN_REDIS_CA_FILE` | PEM bundle to verify the server. Required for any `tls: true` target |
 | `--redis-credentials-file` / `LIMEN_REDIS_CREDENTIALS_FILE` | JSON `{"<resource>": {"<user>": "<password>"}}` for targets with `iam_auth: false`. Mount as a secret, mode 0400. Never put these in policy |
 
-**IAM (ElastiCache)** needs Redis OSS 7.0+ or Valkey 7.2+ with in-transit encryption; a user created with `authentication-mode Type=iam` whose name equals its ID, in the replication group's user group; and an IAM policy on the worker's role allowing `elasticache:Connect` on the replication group and the user. The worker signs a 15-minute token with its AWS credentials (the SDK's usual chain) and logs in again at 11 hours, because ElastiCache drops IAM connections after 12. Limen doesn't create ElastiCache users; create them in Terraform, since their ACL is your first control.
+**Managed services.** Signing in with a cloud identity instead of a password:
 
-**Google Cloud and Azure (unverified).** Set `cloud` and map each Redis user your roles name to its own identity. A user that isn't mapped is refused; the worker's own identity is never used instead.
-
-```yaml
-  redis:
-    endpoint: "cache-prod.westeurope.redis.azure.net:10000"
-    region: westeurope
-    cloud: azure                    # or gcp
-    identities:                     # gcp: { service_account: cache-read@acme-prod.iam.gserviceaccount.com }
-      read: { client_id: 0a1b2c3d-0000-1111-2222-333344445555, object_id: 0a1b2c3d-0000-1111-2222-333344445556 }
-```
-
-| | Server | What to grant |
-|---|---|---|
-| Google Cloud | Memorystore for Valkey with IAM authorization. Memorystore for Redis has no IAM sign-in: use `iam_auth: false` and the credentials file, with the user `default` | `roles/memorystore.dbConnectionUser` to the mapped service account, and `roles/iam.serviceAccountTokenCreator` on that account to the worker |
-| Azure | Azure Managed Redis, or Azure Cache for Redis with Entra on | an access policy for the managed identity's object id, and the identity assigned to the worker |
-
-**On Google Cloud every identity logs in as the same Redis user**, so the server can't tell a reader from a writer: there, Limen's `deny_commands` and `keys` are the only limits. Azure tokens expire, so the worker logs in again at least three minutes before. `tls` must be on, and `--redis-ca-file` must hold the CA that signs the server's certificate.
+| | |
+|---|---|
+| AWS | [ElastiCache](cloud-aws.md#redis-and-valkey) |
+| Google Cloud | [Memorystore](cloud-google.md#redis-and-valkey) |
+| Azure | [Azure Managed Redis, Azure Cache for Redis](cloud-azure.md#redis-and-valkey) |
 
 **Self-hosted.** Create one ACL user per Redis user your roles name (`user read on >... ~* +@read +@connection +command`) and list their passwords in the credentials file. `+command` is needed (the worker reads `COMMAND INFO` once per session), as is `+@connection` (`HELLO`, `CLIENT SETNAME`). The dev stack's ACL is `deploy/compose/config/targets/redis/users.acl` (default user off; ACL files take no comments): `read` is read-only, `write` has everything except the admin and dangerous categories.
 
@@ -89,7 +75,7 @@ The server sees the Redis user, not the person. The worker names each connection
 
 ## Limits
 
-- Standalone and replication-group endpoints only. **Cluster mode** (`MOVED`/`ASK`) isn't supported; ElastiCache Serverless is untested.
+- Standalone and replication-group endpoints only. **Cluster mode** (`MOVED`/`ASK`) isn't supported.
 - A request or reply over 256 MiB ends the session.
 - **Audit comes first**: the event is on disk (one fsync, shared by whatever is waiting) before the command is forwarded. In the dev stack, one command at a time measured about 9 ms end to end, about 3 ms of it fsync (disk-dependent); a pipeline pays once per batch (60,000 pipelined commands took about 1.6 s). That is the price of failing closed.
 - **Pub/Sub.** After a `SUBSCRIBE`-family command the connection is a stream: the worker passes frames through, answers refusals at once, and no longer matches replies to commands, so use a separate connection for commands. Channels aren't key-limited, except that a role with `keys` can't subscribe to keyspace or key-event channels (`__keyspace@*`, `__keyevent@*`, or a pattern that could match them) or use `CLIENT TRACKING` or `PUBSUB CHANNELS`, which reveal other roles' key names.

@@ -117,7 +117,7 @@ spec:
 
 | Flag / variable | Purpose |
 |---|---|
-| `--search-ca-file` / `LIMEN_SEARCH_CA_FILE` | PEM bundle to verify the server. Required for any `tls: true` target (the default). Use the [Amazon bundle](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/encryption-at-rest.html) for Amazon OpenSearch Service, the system bundle (`/etc/ssl/certs/ca-certificates.crt`) for Elastic Cloud or any public CA |
+| `--search-ca-file` / `LIMEN_SEARCH_CA_FILE` | PEM bundle to verify the server. Required for any `tls: true` target (the default). Use the system bundle (`/etc/ssl/certs/ca-certificates.crt`) for Elastic Cloud or any public CA |
 | `--search-credentials-file` / `LIMEN_SEARCH_CREDENTIALS_FILE` | JSON of the engine-side logins, below. Mount as a secret, mode 0400. Never put these in policy |
 
 ```json
@@ -133,7 +133,7 @@ spec:
 
 Each entry has at most one of `basic`, `api_key` (the encoded key Elasticsearch shows, or `id:key`) and `bearer`; a client certificate pair can stand alone or combine with one. The worker reads the file at start-up and refuses to start if it can't. A role with no entry connects without a credential.
 
-**Amazon OpenSearch Service** (`aws: true`). The worker signs each request with SigV4 (service `es`; `serverless: true` for OpenSearch Serverless, service `aoss`) using its own AWS credentials from the SDK's usual chain. With fine-grained access control, map the worker's IAM role as a backend role to an OpenSearch role with the privileges your Limen roles need. One IAM role is one engine-side identity: the Limen roles' classes and index patterns separate people, not several OpenSearch roles. Every request is buffered (up to the body cap) so its body can be hashed. **Unverified against the real service:** the signature matches an independent implementation and AWS's published examples, but no AWS account has been available.
+**Amazon OpenSearch Service.** Set `aws: true`; see [AWS](cloud-aws.md#other-services).
 
 **Self-hosted.** Create the engine users and roles in the engine (`deploy/compose/config/targets/search/provision.sh` shows both) and list the logins in the credentials file.
 
