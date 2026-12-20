@@ -1,0 +1,205 @@
+{
+  "apiVersion": 1,
+  "groups": [
+    {
+      "folder": "Limen",
+      "interval": "5m",
+      "name": "limen-audit",
+      "orgId": 1,
+      "rules": [
+        {
+          "annotations": {
+            "summary": "More than 20 denied logins or sessions in 10 minutes."
+          },
+          "condition": "C",
+          "data": [
+            {
+              "datasourceUid": "limen-bigquery",
+              "model": {
+                "datasource": {
+                  "type": "grafana-bigquery-datasource",
+                  "uid": "limen-bigquery"
+                },
+                "editorMode": "code",
+                "format": 1,
+                "rawQuery": true,
+                "rawSql": "SELECT count(DISTINCT event_id) AS value FROM limen_audit.events WHERE kind = 'auth.denied' AND TIMESTAMP(`time`) > TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 10 MINUTE) AND dt >= FORMAT_TIMESTAMP('%Y-%m-%d', TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 DAY))",
+                "refId": "A"
+              },
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 86400,
+                "to": 0
+              }
+            },
+            {
+              "datasourceUid": "__expr__",
+              "model": {
+                "expression": "A",
+                "reducer": "last",
+                "refId": "B",
+                "type": "reduce"
+              },
+              "refId": "B"
+            },
+            {
+              "datasourceUid": "__expr__",
+              "model": {
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "params": [
+                        20
+                      ],
+                      "type": "gt"
+                    }
+                  }
+                ],
+                "expression": "B",
+                "refId": "C",
+                "type": "threshold"
+              },
+              "refId": "C"
+            }
+          ],
+          "execErrState": "Error",
+          "for": "5m",
+          "labels": {
+            "service": "limen"
+          },
+          "noDataState": "OK",
+          "title": "Limen: spike in denied access",
+          "uid": "limen-denied-spike-bigquery"
+        },
+        {
+          "annotations": {
+            "summary": "A producer's audit sequence has gaps: events were lost."
+          },
+          "condition": "C",
+          "data": [
+            {
+              "datasourceUid": "limen-bigquery",
+              "model": {
+                "datasource": {
+                  "type": "grafana-bigquery-datasource",
+                  "uid": "limen-bigquery"
+                },
+                "editorMode": "code",
+                "format": 1,
+                "rawQuery": true,
+                "rawSql": "SELECT coalesce(sum(missing), 0) AS value FROM (SELECT max(producer.seq) - min(producer.seq) + 1 - count(DISTINCT producer.seq) AS missing FROM limen_audit.events WHERE dt >= FORMAT_TIMESTAMP('%Y-%m-%d', TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 DAY)) GROUP BY producer.instance_id)",
+                "refId": "A"
+              },
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 86400,
+                "to": 0
+              }
+            },
+            {
+              "datasourceUid": "__expr__",
+              "model": {
+                "expression": "A",
+                "reducer": "last",
+                "refId": "B",
+                "type": "reduce"
+              },
+              "refId": "B"
+            },
+            {
+              "datasourceUid": "__expr__",
+              "model": {
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "params": [
+                        0
+                      ],
+                      "type": "gt"
+                    }
+                  }
+                ],
+                "expression": "B",
+                "refId": "C",
+                "type": "threshold"
+              },
+              "refId": "C"
+            }
+          ],
+          "execErrState": "Error",
+          "for": "5m",
+          "labels": {
+            "service": "limen"
+          },
+          "noDataState": "OK",
+          "title": "Limen: audit events missing",
+          "uid": "limen-sequence-gaps-bigquery"
+        },
+        {
+          "annotations": {
+            "summary": "No audit event has reached the audit store in over an hour."
+          },
+          "condition": "C",
+          "data": [
+            {
+              "datasourceUid": "limen-bigquery",
+              "model": {
+                "datasource": {
+                  "type": "grafana-bigquery-datasource",
+                  "uid": "limen-bigquery"
+                },
+                "editorMode": "code",
+                "format": 1,
+                "rawQuery": true,
+                "rawSql": "SELECT coalesce(UNIX_SECONDS(CURRENT_TIMESTAMP()) - UNIX_SECONDS(max(TIMESTAMP(`time`))), 0) AS value FROM limen_audit.events WHERE dt >= FORMAT_TIMESTAMP('%Y-%m-%d', TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 DAY))",
+                "refId": "A"
+              },
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 86400,
+                "to": 0
+              }
+            },
+            {
+              "datasourceUid": "__expr__",
+              "model": {
+                "expression": "A",
+                "reducer": "last",
+                "refId": "B",
+                "type": "reduce"
+              },
+              "refId": "B"
+            },
+            {
+              "datasourceUid": "__expr__",
+              "model": {
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "params": [
+                        3600
+                      ],
+                      "type": "gt"
+                    }
+                  }
+                ],
+                "expression": "B",
+                "refId": "C",
+                "type": "threshold"
+              },
+              "refId": "C"
+            }
+          ],
+          "execErrState": "Error",
+          "for": "5m",
+          "labels": {
+            "service": "limen"
+          },
+          "noDataState": "OK",
+          "title": "Limen: audit ingestion stalled",
+          "uid": "limen-ingestion-stalled-bigquery"
+        }
+      ]
+    }
+  ]
+}
