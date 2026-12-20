@@ -53,21 +53,25 @@ impl From<Source> for Origin {
 }
 
 impl Origin {
-    /// The console's icon for it: the service's own logo where there is one
-    /// (simple-icons has AWS's), else the cloud's.
+    /// The console's icon for it: one style for every cloud, the kind of
+    /// service in a frame that CSS colours by cloud, or the cloud's logo when
+    /// the service isn't known. Not the clouds' own service icons: Google and
+    /// Microsoft license theirs for diagrams and documentation only, and one
+    /// set reads the same across clouds.
     #[must_use]
     pub fn icon(&self) -> &'static str {
-        match (self.provider, self.service) {
-            (Provider::Aws, "EC2") => "s-ec2",
-            (Provider::Aws, "RDS") => "s-rds",
-            (Provider::Aws, "EKS") => "s-eks",
-            (Provider::Aws, "ElastiCache") => "s-elasticache",
-            (Provider::Aws, "Redshift") => "s-redshift",
-            (Provider::Aws, "DocumentDB") => "s-docdb",
-            (Provider::Aws, "OpenSearch Service" | "OpenSearch Serverless") => "k-opensearch",
-            (Provider::Aws, _) => "c-aws",
-            (Provider::Gcp, _) => "c-gcp",
-            (Provider::Azure, _) => "c-azure",
+        match self.service {
+            "EC2" | "Compute Engine" | "Virtual Machines" => "g-vm",
+            "EKS" | "GKE" | "AKS" => "g-k8s",
+            "RDS" | "Redshift" | "DocumentDB" | "Cloud SQL" | "AlloyDB" | "Database" => "g-db",
+            "ElastiCache" | "Memorystore" | "Redis" => "g-cache",
+            "MSK" | "Amazon MQ" | "Managed Kafka" | "Event Hubs" => "g-stream",
+            "OpenSearch Service" | "OpenSearch Serverless" => "g-search",
+            _ => match self.provider {
+                Provider::Aws => "c-aws",
+                Provider::Gcp => "c-gcp",
+                Provider::Azure => "c-azure",
+            },
         }
     }
 }
@@ -232,15 +236,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_service_has_its_own_logo_where_there_is_one_else_its_clouds() {
-        assert_eq!(Origin::from(Source::Ec2).icon(), "s-ec2");
-        assert_eq!(Origin::from(Source::Gke).icon(), "c-gcp");
-        assert_eq!(Origin::from(Source::AzureVm).icon(), "c-azure");
-        let msk = Origin {
-            provider: Provider::Aws,
-            service: "MSK",
+    fn every_service_has_a_glyph_in_one_style_and_an_unknown_one_its_clouds_logo() {
+        assert_eq!(Origin::from(Source::Ec2).icon(), "g-vm");
+        assert_eq!(Origin::from(Source::Gke).icon(), "g-k8s");
+        assert_eq!(Origin::from(Source::EventHubs).icon(), "g-stream");
+        for s in Source::ALL {
+            assert!(Origin::from(s).icon().starts_with("g-"), "{s:?}");
+        }
+        let unknown = Origin {
+            provider: Provider::Gcp,
+            service: "",
         };
-        assert_eq!(msk.icon(), "c-aws");
+        assert_eq!(unknown.icon(), "c-gcp");
     }
 
     fn of(labels: &str, spec: &str) -> String {
