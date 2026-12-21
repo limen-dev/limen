@@ -1011,7 +1011,7 @@ async fn the_resources_list_shows_where_each_cloud_resource_is() {
         return;
     };
     let mut yaml = String::from(
-        "kind: resource\nversion: v1\nmetadata: { name: web-staging-1, labels: { env: staging, team: payments } }\nspec: { ssh: { address: \"sshd-target:22\" }, worker_selector: { pool: dev } }\n---\nkind: role\nversion: v1\nmetadata: { name: platform-oncall-engineers }\nspec:\n  allow:\n    - resources: { kind: [ssh], labels: { env: [prod, staging] } }\n      ssh: { logins: [ubuntu] }\n",
+        "kind: resource\nversion: v1\nmetadata: { name: web-staging-1, labels: { env: staging, team: payments } }\nspec: { ssh: { address: \"sshd-target:22\" }, worker_selector: { pool: dev } }\n---\nkind: role\nversion: v1\nmetadata: { name: platform-oncall-engineers }\nspec:\n  allow:\n    - resources: { kind: [ssh], labels: { env: [prod, staging] } }\n      ssh: { logins: [ubuntu] }\n    - resources: { kind: [redis], labels: { env: [prod] } }\n      redis: { users: [read] }\n",
     );
     for (name, spec, source, region, account) in FROM_CLOUDS {
         write!(
@@ -1080,6 +1080,12 @@ async fn the_resources_list_shows_where_each_cloud_resource_is() {
         own.contains("#g-cache\"") && own.contains("<p class=\"sub\">valkey"),
         "{own}"
     );
+    // The overview's list says the same, without Limen's own labels.
+    let overview = f.get("/console/", token).await.body;
+    for text in ["<div class=\"cell-sub\">valkey</div>", ">env=prod<"] {
+        assert!(overview.contains(text), "{text}: {overview}");
+    }
+    assert!(!overview.contains("limen.io/"), "{overview}");
     let own = f.get("/console/resources/web-1", ADMIN).await.body;
     assert!(own.contains("limen.io/region=eu-west-1"), "{own}");
 }

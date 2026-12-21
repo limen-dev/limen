@@ -107,14 +107,14 @@ pub fn kind_icon(kind: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// The icon of a resource known by name, falling back to its kind's.
+/// The labels to show in a list: Limen's own (`limen.io/*`) are on the resource's page.
 #[must_use]
-pub fn icon_for(
-    policy: &limen_policy::Policy,
-    name: &str,
-    kind: &str,
-) -> (&'static str, &'static str) {
-    kind_icon(policy.resource(name).map_or(kind, |r| r.spec.product()))
+pub fn own_labels(labels: impl IntoIterator<Item = (String, String)>) -> Vec<String> {
+    labels
+        .into_iter()
+        .filter(|(k, _)| !k.starts_with("limen.io/"))
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect()
 }
 
 /// A group of audit event kinds, shown as a tab and as the icon beside each event.
@@ -874,7 +874,8 @@ pub fn card_connect(kind: &str, name: &str, principals: &[String]) -> CardConnec
 pub struct FavouriteResource {
     pub name: String,
     pub path: String,
-    pub kind: String,
+    /// The kind as people read it.
+    pub product: &'static str,
     pub icon: &'static str,
     pub kclass: &'static str,
     /// `None` for an admin who can see the resource but has no principal on it.
@@ -886,7 +887,8 @@ pub struct FavouriteResource {
 pub struct RecentResource {
     pub name: String,
     pub path: String,
-    pub kind: String,
+    /// The kind as people read it.
+    pub product: &'static str,
     pub icon: &'static str,
     pub kclass: &'static str,
     pub connect: CardConnect,
@@ -898,6 +900,8 @@ pub struct ResourceView {
     pub path: String,
     pub connect: Connect,
     pub kind: String,
+    /// The kind as people read it.
+    pub product: &'static str,
     pub icon: &'static str,
     pub kclass: &'static str,
     pub labels: Vec<String>,

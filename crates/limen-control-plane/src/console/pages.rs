@@ -123,19 +123,19 @@ fn access_for(policy: &limen_policy::Policy, roles: &[String]) -> Vec<ResourceVi
         .accessible(roles)
         .into_iter()
         .map(|r| {
-            let (icon, kclass) = views::icon_for(policy, &r.name, r.kind.as_str());
+            let product = policy
+                .resource(&r.name)
+                .map_or(r.kind.as_str(), |d| d.spec.product());
+            let (icon, kclass) = views::kind_icon(product);
             ResourceView {
                 connect: views::connect_for(r.kind.as_str(), &r.name),
                 path: path_segment(&r.name),
                 name: r.name,
                 kind: r.kind.as_str().to_owned(),
+                product,
                 icon,
                 kclass,
-                labels: r
-                    .labels
-                    .into_iter()
-                    .map(|(k, v)| format!("{k}={v}"))
-                    .collect(),
+                labels: views::own_labels(r.labels),
                 principals: r.principals,
             }
         })
@@ -486,7 +486,7 @@ async fn favourites_and_saved(
         resources.push(views::FavouriteResource {
             name: item.target.clone(),
             path: path_segment(&item.target),
-            kind: kind.to_owned(),
+            product: res.spec.product(),
             icon,
             kclass,
             connect: mine.map(|m| views::card_connect(kind, &item.target, &m.principals)),
@@ -514,7 +514,7 @@ async fn recent_resources(
             Some(views::RecentResource {
                 name: r.name.clone(),
                 path: r.path.clone(),
-                kind: r.kind.clone(),
+                product: r.product,
                 icon: r.icon,
                 kclass: r.kclass,
                 connect: views::card_connect(&r.kind, &r.name, &r.principals),
@@ -545,19 +545,19 @@ pub async fn home(
     let resources: Vec<ResourceView> = reach
         .into_iter()
         .map(|r| {
-            let (icon, kclass) = views::icon_for(&policy, &r.name, r.kind.as_str());
+            let product = policy
+                .resource(&r.name)
+                .map_or(r.kind.as_str(), |d| d.spec.product());
+            let (icon, kclass) = views::kind_icon(product);
             ResourceView {
                 connect: views::connect_for(r.kind.as_str(), &r.name),
                 path: path_segment(&r.name),
                 name: r.name,
                 kind: r.kind.as_str().to_owned(),
+                product,
                 icon,
                 kclass,
-                labels: r
-                    .labels
-                    .into_iter()
-                    .map(|(k, v)| format!("{k}={v}"))
-                    .collect(),
+                labels: views::own_labels(r.labels),
                 principals: r.principals,
             }
         })
@@ -3179,7 +3179,7 @@ pub async fn resource_suggest(
             .map(|(k, v)| format!("{k}={v}"))
             .collect();
         if let Some(rank) = palette_rank(&needle, name, &labels) {
-            hits.push((rank, name.clone(), spec_kind(&r.spec)));
+            hits.push((rank, name.clone(), r.spec.product()));
         }
     }
     hits.sort();
