@@ -51,6 +51,9 @@ impl Recorder {
             "title": title,
         });
         writeln!(file, "{header}")?;
+        // To the disk's file system now, so a full disk refuses the session
+        // here and not after it has run.
+        file.flush()?;
         Ok(Self {
             path: path.to_owned(),
             file,
@@ -61,10 +64,14 @@ impl Recorder {
         })
     }
 
+    /// Write one event through to the file: a write that fails is known before
+    /// the caller passes the output on, and a killed worker leaves the
+    /// recording up to its last event.
     fn event(&mut self, code: &str, data: &str) -> std::io::Result<()> {
         let interval = self.interval(self.start.elapsed());
         let line = json!([interval, code, data]);
-        writeln!(self.file, "{line}")
+        writeln!(self.file, "{line}")?;
+        self.file.flush()
     }
 
     /// Seconds since the previous event, at millisecond precision as the
@@ -162,6 +169,20 @@ mod tests {
         // Each interval is still whole milliseconds.
         let next = rec.interval(Duration::from_micros(4_001_600));
         assert!((next - 0.002).abs() < 1e-9, "{next}");
+        drop(rec);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_event_is_in_the_file_before_the_call_returns() {
+        let dir = std::env::temp_dir().join(format!("limen-rec-{}", uuid::Uuid::now_v7()));
+        let path = dir.join("s.cast");
+        let part = path.with_extension("cast.part");
+        let read = || std::fs::read_to_string(&part).expect("read");
+        let mut rec = Recorder::create(&path, 80, 24, "test").expect("create");
+        assert_eq!(read().lines().count(), 1, "the header");
+        rec.output(b"hello").expect("o");
+        assert!(read().contains("hello"));
         drop(rec);
         let _ = std::fs::remove_dir_all(dir);
     }

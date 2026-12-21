@@ -363,6 +363,19 @@ impl client::Handler for TargetSide {
     }
 }
 
+/// End the whole SSH session, every channel in it: it can't be recorded, and
+/// audit fails closed.
+async fn unrecorded(replies: &russh::server::Handle, target: &Channel<client::Msg>) {
+    let _ = replies
+        .disconnect(
+            russh::Disconnect::ByApplication,
+            "this Limen session can't be recorded, so it was ended; ask an administrator to check the worker's disk".into(),
+            "en".into(),
+        )
+        .await;
+    let _ = target.close().await;
+}
+
 /// Relay one session channel between the user and the target, recording
 /// output and auditing commands.
 async fn bridge(
@@ -374,14 +387,19 @@ async fn bridge(
     audit: Emitter,
     recorder: SharedRecorder,
 ) {
+    // Both answer whether the session is still being recorded. If not, it ends
+    // (`unrecorded`): nothing runs, and no output is passed on, off the tape.
     let record = |f: &mut dyn FnMut(&mut Recorder) -> std::io::Result<()>| {
-        if let Some(rec) = recorder
+        let mut guard = recorder
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_mut()
-            && let Err(e) = f(rec)
-        {
-            tracing::error!(error = %e, "recording write failed");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match guard.as_mut().map(f) {
+            Some(Ok(())) => true,
+            None => false, // nothing was started, or the session is over
+            Some(Err(e)) => {
+                tracing::error!(session = %config.session_id, error = %e, "recording write failed; ending the session");
+                false
+            }
         }
     };
     let ensure_recorder = |cols: u32, rows: u32| {
@@ -392,9 +410,13 @@ async fn bridge(
             let title = format!("{}@{} ({})", config.login, config.resource, config.username);
             match Recorder::create(&config.recording_path, cols.max(1), rows.max(1), &title) {
                 Ok(r) => *guard = Some(r),
-                Err(e) => tracing::error!(error = %e, "couldn't create the session recording"),
+                Err(e) => {
+                    tracing::error!(session = %config.session_id, error = %e, "couldn't create the session recording; ending the session");
+                    return false;
+                }
             }
         }
+        true
     };
     let ctx = Context {
         user: Some(config.username.clone()),
@@ -404,18 +426,26 @@ async fn bridge(
     loop {
         tokio::select! {
             msg = user.wait() => {
+                let taped = match &msg {
+                    Some(ChannelMsg::RequestPty { col_width, row_height, .. }) => ensure_recorder(*col_width, *row_height),
+                    Some(ChannelMsg::RequestShell { .. } | ChannelMsg::Exec { .. } | ChannelMsg::RequestSubsystem { .. }) => ensure_recorder(80, 24),
+                    Some(ChannelMsg::WindowChange { col_width, row_height, .. }) => record(&mut |r| r.resize(*col_width, *row_height)),
+                    _ => true,
+                };
+                if !taped {
+                    unrecorded(&replies, &target).await;
+                    break;
+                }
                 let result = match msg {
                     Some(ChannelMsg::Data { data }) => target.data_bytes(data).await,
                     Some(ChannelMsg::Eof) => target.eof().await,
                     Some(ChannelMsg::RequestPty { term, col_width, row_height, pix_width, pix_height, terminal_modes, .. }) => {
-                        ensure_recorder(col_width, row_height);
                         if let Some(tap) = &config.tap {
                             tap.resize(col_width, row_height);
                         }
                         target.request_pty(false, &term, col_width, row_height, pix_width, pix_height, &terminal_modes).await
                     }
                     Some(ChannelMsg::RequestShell { .. }) => {
-                        ensure_recorder(80, 24);
                         if config.notify_observed {
                             // Before the shell prints anything: the user knows.
                             let _ = user.data(&b"\r\n[limen] This session may be observed by an administrator.\r\n"[..]).await;
@@ -423,7 +453,6 @@ async fn bridge(
                         target.request_shell(false).await
                     }
                     Some(ChannelMsg::Exec { command, .. }) => {
-                        ensure_recorder(80, 24);
                         let cmd = String::from_utf8_lossy(&command).into_owned();
                         let data = json!({ "actor_type": limen_core::identity::actor_type(&config.username), "resource": config.resource, "login": config.login, "command": cmd });
                         if let Err(e) = audit.emit(EventKind::SshExec, ctx.clone(), data).await {
@@ -435,7 +464,6 @@ async fn bridge(
                         target.exec(false, command).await
                     }
                     Some(ChannelMsg::RequestSubsystem { name, .. }) => {
-                        ensure_recorder(80, 24);
                         let data = json!({ "actor_type": limen_core::identity::actor_type(&config.username), "resource": config.resource, "login": config.login, "command": format!("subsystem {name}") });
                         if audit.emit(EventKind::SshExec, ctx.clone(), data).await.is_err() {
                             let _ = user.close().await;
@@ -446,7 +474,6 @@ async fn bridge(
                         target.request_subsystem(true, name).await
                     }
                     Some(ChannelMsg::WindowChange { col_width, row_height, pix_width, pix_height }) => {
-                        record(&mut |r| r.resize(col_width, row_height));
                         if let Some(tap) = &config.tap {
                             tap.resize(col_width, row_height);
                         }
@@ -466,16 +493,24 @@ async fn bridge(
                 }
             }
             msg = target.wait() => {
+                // On tape before it reaches the user.
+                let taped = match &msg {
+                    Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => record(&mut |r| r.output(data)),
+                    Some(ChannelMsg::ExitStatus { exit_status }) => record(&mut |r| r.exit(*exit_status)),
+                    _ => true,
+                };
+                if !taped {
+                    unrecorded(&replies, &target).await;
+                    break;
+                }
                 let result = match msg {
                     Some(ChannelMsg::Data { data }) => {
-                        record(&mut |r| r.output(&data));
                         if let Some(tap) = &config.tap {
                             tap.output(&data);
                         }
                         user.data_bytes(data).await
                     }
                     Some(ChannelMsg::ExtendedData { data, ext }) => {
-                        record(&mut |r| r.output(&data));
                         if let Some(tap) = &config.tap {
                             tap.output(&data);
                         }
@@ -483,7 +518,6 @@ async fn bridge(
                     }
                     Some(ChannelMsg::Eof) => user.eof().await,
                     Some(ChannelMsg::ExitStatus { exit_status }) => {
-                        record(&mut |r| r.exit(exit_status));
                         user.exit_status(exit_status).await
                     }
                     // Only a subsystem request asks for an answer.
