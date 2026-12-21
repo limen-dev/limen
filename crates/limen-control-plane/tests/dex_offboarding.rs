@@ -279,14 +279,43 @@ async fn a_token_dex_refuses_ends_the_login_and_locks_until_the_next_sign_in() {
         "{:?}",
         ended[0].data
     );
-    assert!(
+    // The lock follows the end of the login.
+    eventually("the lock", || async {
         limen_control_plane::db::is_locked(&h.state.db, PERSON)
             .await
             .expect("lock")
-    );
+    })
+    .await;
 
     // Signing in at Dex again is the IdP vouching for them: the lock lifts.
     limen_login(&h, &dex, None).await;
+    assert!(
+        !limen_control_plane::db::is_locked(&h.state.db, PERSON)
+            .await
+            .expect("lock")
+    );
+}
+
+#[tokio::test]
+async fn signing_in_to_dex_twice_ends_the_first_login_and_locks_nobody() {
+    let Some(dex) = limen_testkit::dex_refresh_url() else {
+        return;
+    };
+    let _one = ONE_AT_A_TIME.lock().await;
+    let Some(h) = start(&dex, "5s").await else {
+        return;
+    };
+    let (_, proxy) = h.enroll_proxy().await;
+    // Dex keeps one refresh token per person and client: the second sign-in
+    // uses up the first one's.
+    let (_, first, _) = limen_login(&h, &dex, None).await;
+    let (_, second, _) = limen_login(&h, &dex, None).await;
+    eventually("the first login to be ended", || async {
+        !alive(&h, &proxy, &first).await
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert!(alive(&h, &proxy, &second).await, "the second login stays");
     assert!(
         !limen_control_plane::db::is_locked(&h.state.db, PERSON)
             .await

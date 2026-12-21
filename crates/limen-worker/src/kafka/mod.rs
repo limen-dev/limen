@@ -27,7 +27,7 @@ mod tests;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
@@ -45,6 +45,7 @@ use self::proto::{
 };
 use self::rules::Rules;
 use self::wire::{api, error, parse_request_header, response_message};
+use crate::backlog::Backlog;
 use crate::broker::{Credential, Settings};
 use crate::ssh::SessionOutcome;
 
@@ -57,6 +58,7 @@ const OPEN: Duration = Duration::from_secs(25);
 /// How long what is queued for the client gets to go out when the session ends.
 const FLUSH_WAIT: Duration = Duration::from_secs(2);
 /// More than this waiting for a client that isn't reading ends the session.
+/// Reading from the broker pauses long before ([`crate::backlog::PAUSE_AT`]).
 const MAX_CLIENT_BACKLOG: usize = 512 * 1024 * 1024;
 /// `Produce` and `Fetch` traffic on a topic is logged at first contact and
 /// then once per window, with the counts since.
@@ -325,7 +327,7 @@ enum Pending {
 struct Shared {
     out: std::sync::Mutex<VecDeque<Pending>>,
     to_client: mpsc::UnboundedSender<Vec<u8>>,
-    client_backlog: Arc<AtomicUsize>,
+    client_backlog: Arc<Backlog>,
     to_broker: mpsc::Sender<Vec<u8>>,
     rules: Arc<Rules>,
     /// The cluster's real brokers, as last seen.
@@ -348,8 +350,7 @@ impl Shared {
     }
 
     fn send_to_client(&self, bytes: Vec<u8>) -> anyhow::Result<()> {
-        let backlog = self.client_backlog.fetch_add(bytes.len(), Ordering::SeqCst) + bytes.len();
-        if backlog > MAX_CLIENT_BACKLOG {
+        if self.client_backlog.queued(bytes.len()) > MAX_CLIENT_BACKLOG {
             bail!("the client isn't reading its responses");
         }
         self.bytes_out
@@ -547,7 +548,7 @@ where
     let (broker_read, mut broker_write) = tokio::io::split(up.stream);
     let (to_client, mut for_client) = mpsc::unbounded_channel::<Vec<u8>>();
     let (to_broker, mut for_broker) = mpsc::channel::<Vec<u8>>(64);
-    let backlog = Arc::new(AtomicUsize::new(0));
+    let backlog = Arc::new(Backlog::default());
     let shared = Arc::new(Shared {
         out: std::sync::Mutex::default(),
         to_client,
@@ -573,7 +574,7 @@ where
             }
             client_write.write_all(&bytes).await?;
             client_write.flush().await?;
-            backlog.fetch_sub(bytes.len(), Ordering::SeqCst);
+            backlog.wrote(bytes.len());
         }
         let _ = client_write.shutdown().await;
         anyhow::Ok(())
@@ -1542,6 +1543,10 @@ where
     R: AsyncRead + Unpin,
 {
     loop {
+        tokio::select! {
+            () = shared.client_backlog.room() => {}
+            () = shared.to_client.closed() => bail!("the client connection closed"),
+        }
         let Some(msg) = reader.next().await? else {
             return Ok(());
         };

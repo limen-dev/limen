@@ -91,6 +91,8 @@ pub struct H2Settings {
     pub keepalive_interval: Duration,
     pub keepalive_timeout: Duration,
     pub max_concurrent_streams: u32,
+    /// How much one stream may have in flight before its reader takes it.
+    pub stream_window: u32,
 }
 
 impl Default for H2Settings {
@@ -99,7 +101,30 @@ impl Default for H2Settings {
             keepalive_interval: Duration::from_secs(15),
             keepalive_timeout: Duration::from_secs(45),
             max_concurrent_streams: 1024,
+            stream_window: 256 * 1024,
         }
+    }
+}
+
+/// The largest window HTTP/2 allows (RFC 9113 §6.9.1).
+const MAX_WINDOW: u32 = (1 << 31) - 1;
+
+impl H2Settings {
+    /// The connection's window: room for every stream's window at once.
+    ///
+    /// A stream whose reader has stopped (a client that stopped reading, a
+    /// target that stopped accepting) keeps up to its window of the
+    /// connection's window, because HTTP/2 only gives capacity back once the
+    /// data is read. With hyper's defaults (a 5 MiB connection, 2 MiB a stream
+    /// on the client; 1 MiB each on the server), three stalled sessions on the
+    /// proxy side, or one on the worker side, used it all and froze every
+    /// other session on the tunnel and the health ping with them. Sized like
+    /// this, stalled streams can only ever hold their own share.
+    #[must_use]
+    pub fn connection_window(&self) -> u32 {
+        self.stream_window
+            .saturating_mul(self.max_concurrent_streams.saturating_add(1))
+            .min(MAX_WINDOW)
     }
 }
 
@@ -155,6 +180,8 @@ where
         .keep_alive_interval(Some(settings.keepalive_interval))
         .keep_alive_timeout(settings.keepalive_timeout)
         .max_concurrent_streams(settings.max_concurrent_streams)
+        .initial_stream_window_size(settings.stream_window)
+        .initial_connection_window_size(settings.connection_window())
         .serve_connection(TokioIo::new(io), TowerToHyperService::new(service));
     let mut conn = std::pin::pin!(conn);
     tokio::select! {

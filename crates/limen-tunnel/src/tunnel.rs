@@ -40,6 +40,8 @@ impl TunnelChannel {
             .keep_alive_interval(Some(settings.keepalive_interval))
             .keep_alive_timeout(settings.keepalive_timeout)
             .keep_alive_while_idle(true)
+            .initial_stream_window_size(settings.stream_window)
+            .initial_connection_window_size(settings.connection_window())
             .handshake(TokioIo::new(io))
             .await?;
         Ok((Self { sender }, connection))

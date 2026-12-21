@@ -464,6 +464,86 @@ async fn a_session_at_its_ttl_keeps_its_recording() {
     );
 }
 
+/// Audit fails closed: a session that can't be recorded doesn't run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_cannot_be_recorded_is_ended() {
+    let Some(d) = Deployment::start().await else {
+        return;
+    };
+    let target = SshTarget::start(&d.public_ca("ssh-user-ca.pub")).await;
+    let host_ca = d.public_ca("ssh-host-ca.pub");
+    let ca_pem = std::fs::read_to_string(d.ca_file()).expect("ca");
+    let admin_user = d.login(ADMIN, &["admins"]).await.expect("admin");
+    let mut admin = AdminClient::new(d.proxy_channel(Some(admin_user)));
+    let applied = admin
+        .apply_policy(ApplyPolicyRequest {
+            source: String::new(),
+            require_tests: false,
+            sources: policy(&target.addr.to_string(), &target.host_key),
+            dry_run: false,
+            source_ref: String::new(),
+            replay_days: 0,
+        })
+        .await
+        .expect("apply")
+        .into_inner();
+    let token = admin
+        .create_join_token(CreateJoinTokenRequest {
+            kind: "worker".into(),
+            ttl_seconds: 600,
+            labels: HashMap::from([("pool".to_owned(), "dev".to_owned())]),
+            dns_names: vec![],
+            name: String::new(),
+        })
+        .await
+        .expect("token")
+        .into_inner()
+        .token;
+    let worker = d.start_worker(&token, "worker").await;
+    eventually(
+        Duration::from_secs(15),
+        "the worker tunnels and has the policy",
+        || async {
+            d.proxy().tunnels.summaries().len() == 2
+                && d.proxy().policy_version() == Some(applied.version)
+                && worker.worker.policy_version() == Some(applied.version)
+        },
+    )
+    .await;
+
+    // The worker can't create a recording: a file is where its directory goes.
+    let recordings = worker.data_dir.join("recordings");
+    let _ = std::fs::remove_dir_all(&recordings);
+    std::fs::write(&recordings, b"").expect("block the recordings directory");
+
+    let whoami = || async {
+        let user = d.login(DEVELOPER, &["ops"]).await.expect("developer");
+        let addr = d.proxy_addr.to_string();
+        let conn = ssh_client::connect(&addr, &ca_pem, user, &host_ca, "web-1", "ubuntu")
+            .await
+            .expect("ssh session");
+        tokio::time::timeout(Duration::from_secs(20), ssh_client::exec(&conn, "whoami"))
+            .await
+            .expect("the session ends, it doesn't hang")
+    };
+    let ran = whoami().await;
+    assert!(
+        !matches!(&ran, Ok((out, _)) if out.contains("login=ubuntu")),
+        "the command ran unrecorded: {ran:?}"
+    );
+    assert!(
+        !read_jsonl(&d, AUDIT)
+            .iter()
+            .any(|e| e["kind"] == "ssh.exec"),
+        "refused before the command was forwarded"
+    );
+
+    // With the directory back, the next session works.
+    std::fs::remove_file(&recordings).expect("unblock");
+    let (out, _) = whoami().await.expect("exec");
+    assert_eq!(out, "target: login=ubuntu command=whoami\n");
+}
+
 async fn read_until(channel: &mut russh::Channel<russh::client::Msg>, want: &str) -> bool {
     let mut seen = Vec::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);

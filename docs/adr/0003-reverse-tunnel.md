@@ -21,6 +21,6 @@ Option 1.
 - Each worker holds 2 tunnels by default. Drain is signaled through `PingResponse.draining`.
 
 ## Consequences
-- \+ Standard HTTP/2 multiplexing and flow control. Backpressure comes for free. Tooling (tracing, metrics) is shared with every other gRPC surface.
+- \+ Standard HTTP/2 multiplexing and flow control. Backpressure comes for free, per stream, only if the connection window holds every stream's window: hyper's defaults let three stalled downloads (or one stalled upload) take the whole connection window and freeze every session on the tunnel, so `H2Settings::connection_window` sizes it to `stream_window × (max_concurrent_streams + 1)` (`crates/limen-tunnel/tests/stalled_sessions.rs`). Tooling (tracing, metrics) is shared with every other gRPC surface.
 - − Running a tonic server over an outbound connection is less common. A Phase 1 spike must prove it, including h2 keepalive and the max concurrent streams setting.
 - **Verified in Phase 1** (`crates/limen-tunnel/tests/reverse_tunnel.rs`): unary and bidirectional-streaming RPCs work through the flipped connection. The worker's serve future returns when the proxy closes the connection. A worker certificate from another CA is rejected. We used hyper directly instead of tonic's `serve_with_incoming`, because it gives exact per-connection lifetime control.

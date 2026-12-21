@@ -3,6 +3,7 @@
 //! (SSH in Phase 2, Redis in Phase 7; databases and Kubernetes later).
 
 pub mod amqp;
+mod backlog;
 pub mod broker;
 pub mod db;
 pub mod dial;

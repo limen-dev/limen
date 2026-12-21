@@ -27,6 +27,9 @@ use std::time::Duration;
 use tokio::sync::{Notify, watch};
 
 const HEADER: u64 = 8;
+/// A segment remembers where every `MARK_EVERY`th record starts, so a read
+/// seeks near its first record instead of scanning the segment from the start.
+const MARK_EVERY: u64 = 64;
 /// A single event is small; refuse anything absurd.
 pub const MAX_RECORD: usize = 1024 * 1024;
 
@@ -93,6 +96,22 @@ struct Segment {
     count: u64,
     bytes: u64,
     path: PathBuf,
+    /// Byte offset of record `first + i * MARK_EVERY`, for each `i`.
+    marks: Vec<u64>,
+}
+
+/// Where each [`MARK_EVERY`]th of `records`, laid out one after another from
+/// the start of a segment, begins.
+fn marks_of(records: &[Vec<u8>]) -> Vec<u64> {
+    let mut marks = Vec::new();
+    let mut pos = 0;
+    for (i, r) in records.iter().enumerate() {
+        if (i as u64).is_multiple_of(MARK_EVERY) {
+            marks.push(pos);
+        }
+        pos += HEADER + r.len() as u64;
+    }
+    marks
 }
 
 #[derive(Debug)]
@@ -293,6 +312,7 @@ impl Spool {
                 count: records.len() as u64,
                 bytes: valid_end,
                 path,
+                marks: marks_of(&records),
             });
         }
 
@@ -309,6 +329,7 @@ impl Spool {
                 count: 0,
                 bytes: 0,
                 path,
+                marks: Vec::new(),
             });
         }
         let active_path = &segments
@@ -503,6 +524,9 @@ impl Spool {
             st.next += 1;
             st.dirty = true;
             let seg = st.segments.last_mut().ok_or(SpoolError::Closed)?;
+            if seg.count.is_multiple_of(MARK_EVERY) {
+                seg.marks.push(seg.bytes);
+            }
             seg.count += 1;
             seg.bytes += buf.len() as u64;
             if seg.bytes >= self.config.segment_bytes {
@@ -548,6 +572,7 @@ impl Spool {
             count: 0,
             bytes: 0,
             path,
+            marks: Vec::new(),
         });
         // Everything in the old segment is durable now.
         self.synced.send_if_modified(|v| {
@@ -570,31 +595,84 @@ impl Spool {
 
     /// Up to `max` durable records starting at record `start` (or at the
     /// oldest retained record, if `start` was already deleted).
+    ///
+    /// Reads only the records it returns (from the nearest mark before
+    /// `start`), and without holding the lock appends need: reading a whole
+    /// segment under it for every batch slowed every append behind it.
     pub fn read_from(&self, start: u64, max: usize) -> Result<Vec<(u64, Vec<u8>)>, SpoolError> {
-        let synced = *self.synced.borrow();
-        let st = self.lock();
-        let mut out = Vec::new();
-        for seg in &st.segments {
-            if Self::end(seg) <= start || seg.first >= synced || out.len() >= max {
-                continue;
+        // A segment can be deleted between planning and reading, once every
+        // consumer has passed it; planning again then skips it.
+        let mut attempts = 0;
+        loop {
+            match self.read_planned(start, max) {
+                Err(SpoolError::Io(e))
+                    if e.kind() == std::io::ErrorKind::NotFound && attempts < 3 =>
+                {
+                    attempts += 1;
+                }
+                other => return other,
             }
-            let mut file = File::open(&seg.path)?;
-            let want = Self::end(seg).min(synced) - seg.first;
-            let (records, _, _) = scan(&mut file, &seg.path, Some(want))?;
+        }
+    }
+
+    fn read_planned(&self, start: u64, max: usize) -> Result<Vec<(u64, Vec<u8>)>, SpoolError> {
+        struct Part {
+            path: PathBuf,
+            /// Record number at `pos`.
+            index: u64,
+            pos: u64,
+            /// Records to read past before the first one wanted.
+            skip: u64,
+            want: u64,
+        }
+        let synced = *self.synced.borrow();
+        let plan = {
+            let st = self.lock();
+            let mut left = max as u64;
+            let mut plan = Vec::new();
+            for seg in &st.segments {
+                let end = Self::end(seg).min(synced);
+                let from = start.max(seg.first);
+                if left == 0 || from >= end {
+                    continue;
+                }
+                let mark = (from - seg.first) / MARK_EVERY;
+                let pos = *usize::try_from(mark)
+                    .ok()
+                    .and_then(|m| seg.marks.get(m))
+                    .ok_or_else(|| corrupt(&seg.path, "no mark for a record it holds"))?;
+                let index = seg.first + mark * MARK_EVERY;
+                let want = (end - from).min(left);
+                left -= want;
+                plan.push(Part {
+                    path: seg.path.clone(),
+                    index,
+                    pos,
+                    skip: from - index,
+                    want,
+                });
+            }
+            plan
+        };
+        let mut out = Vec::new();
+        for part in plan {
+            let mut file = File::open(&part.path)?;
+            file.seek(std::io::SeekFrom::Start(part.pos))?;
+            let need = part.skip + part.want;
+            let (records, _, _) = scan(&mut file, &part.path, Some(need))?;
             // Everything below `synced` was fsynced, so a segment that now
             // holds fewer records was damaged after the fact. Returning what
             // is left would leave a gap that a consumer commits past.
-            if records.len() as u64 != want {
+            if records.len() as u64 != need {
                 return Err(corrupt(
-                    &seg.path,
+                    &part.path,
                     "segment holds fewer records than were written to it",
                 ));
             }
-            for (i, payload) in records.into_iter().enumerate() {
-                let index = seg.first + i as u64;
-                if index >= start && index < synced && out.len() < max {
-                    out.push((index, payload));
-                }
+            #[allow(clippy::cast_possible_truncation)] // at most `max` records
+            let skip = part.skip as usize;
+            for (i, payload) in records.into_iter().enumerate().skip(skip) {
+                out.push((part.index + i as u64, payload));
             }
         }
         Ok(out)
@@ -741,6 +819,42 @@ mod tests {
         c.segment_bytes = 256;
         c.fsync_interval = Duration::from_millis(2);
         c
+    }
+
+    /// Reads seek to a mark near their first record; whatever the start and
+    /// size, they return the same records a scan from the start would, before
+    /// and after a restart rebuilds the marks.
+    #[tokio::test]
+    async fn reads_from_any_record_match_what_was_written() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut c = config(dir.path());
+        c.segment_bytes = 8 * 1024;
+        let payload = |i: u64| format!("event-{i}-{}", "x".repeat((i % 37) as usize)).into_bytes();
+        let total = 1000;
+        let check = |spool: &Spool| {
+            for start in [0, 1, 63, 64, 65, 127, 128, 500, 998, 999, 1000] {
+                for max in [1, 7, 64, 200, 5000] {
+                    let got = spool.read_from(start, max).expect("read");
+                    let want: Vec<(u64, Vec<u8>)> =
+                        (start..total).take(max).map(|i| (i, payload(i))).collect();
+                    assert_eq!(got, want, "start {start}, max {max}");
+                }
+            }
+        };
+        {
+            let spool = Spool::open(c.clone()).expect("open");
+            spool.start();
+            for i in 0..total {
+                spool.append(&payload(i)).await.expect("append");
+            }
+            let segments = std::fs::read_dir(dir.path().join("segments"))
+                .expect("ls")
+                .count();
+            assert!(segments > 2, "the records span several segments");
+            check(&spool);
+        }
+        let spool = Spool::open(c).expect("reopen");
+        check(&spool);
     }
 
     #[tokio::test]

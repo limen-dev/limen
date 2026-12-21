@@ -612,3 +612,27 @@ async fn rows_larger_than_one_packet_pass_through() {
         2
     );
 }
+
+/// MySQL accepts a NUL byte in a statement, and the audit event keeps it as it
+/// was sent. So whatever stores events has to cope with one: `PostgreSQL`
+/// refuses it, which the console projection handles.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nul_byte_in_a_statement_runs_and_is_audited_as_sent() {
+    let Some(env) = env() else { return };
+    let _one_at_a_time = LOCK.lock().await;
+    let (dir, _) = prepared(&env).await;
+    let r = relay(&env, dir.path(), false).await;
+    let mut c = client(&r, "limen_my_ro", "orders", 0)
+        .await
+        .expect("connect");
+    let length = c.scalar("select length('a\0b')").await.expect("query");
+    assert_eq!(length.as_deref(), Some("3"));
+    c.close().await;
+    assert!(
+        events(&r, "db.query")
+            .iter()
+            .filter_map(|e| e["data"]["statement"].as_str())
+            .any(|t| t.contains("a\0b")),
+        "the statement is audited with its NUL byte"
+    );
+}

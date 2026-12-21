@@ -200,6 +200,19 @@ async fn claim_due(db: &Db, interval: Duration) -> Result<Vec<Tracked>, sqlx::Er
     .collect()
 }
 
+/// Whether the same person has a later login that is still being checked.
+async fn has_newer_login(db: &Db, t: &Tracked) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM idp_logins n JOIN idp_logins t ON t.login_id = $1
+             WHERE lower(n.username) = lower(t.username)
+               AND n.created_at > t.created_at AND n.expires_at > now())",
+    )
+    .bind(&t.login_id)
+    .fetch_one(db)
+    .await
+}
+
 async fn forget(db: &Db, login_id: &str) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM idp_logins WHERE login_id = $1")
         .bind(login_id)
@@ -693,13 +706,26 @@ async fn check_one(state: &AppState, idp: &Idp, key: &[u8; 32], t: Tracked) {
     match idp.refresh(state, token.expose()).await {
         Answer::Refused(why) => {
             metrics::counter!("limen_idp_checks_total", "outcome" => "refused").increment(1);
-            end_login(
-                state,
-                &t,
-                &format!("the identity provider refused the session ({why})"),
-                true,
-            )
-            .await;
+            let newer = match has_newer_login(&state.db, &t).await {
+                Ok(newer) => newer,
+                Err(e) => {
+                    tracing::error!(error = %e, user = %t.username, "looking for a newer login failed; not ending this one yet");
+                    return;
+                }
+            };
+            // An IdP may keep one refresh token per person and client (Dex
+            // does), so signing in again elsewhere uses up the older login's.
+            // Only the newest login's refusal says the person is gone. That
+            // login keeps its own schedule (so within one interval): making it
+            // due now could redeem a token another replica is redeeming.
+            let reason = if newer {
+                format!(
+                    "the identity provider refused the session ({why}); they have signed in again since, so they are not locked"
+                )
+            } else {
+                format!("the identity provider refused the session ({why})")
+            };
+            end_login(state, &t, &reason, !newer).await;
         }
         Answer::Unreachable(why) => check_failed(state, &t, &why).await,
         Answer::Valid {

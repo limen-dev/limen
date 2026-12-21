@@ -224,6 +224,7 @@ async fn serve_fake(mut stream: TcpStream, broker: FakeBroker, cluster: Cluster)
                 else {
                     return;
                 };
+                let big = vec![0u8; 1 << 20];
                 let mut w = Writer::new()
                     .i32(0)
                     .i16(0)
@@ -242,7 +243,7 @@ async fn serve_fake(mut stream: TcpStream, broker: FakeBroker, cluster: Cluster)
                             .i64(0)
                             .i32(-1)
                             .i32(-1)
-                            .bytes(b"");
+                            .bytes(if t.name.starts_with("big") { &big } else { b"" });
                     }
                 }
                 Some(w.finish())
@@ -1248,4 +1249,37 @@ fn a_user_without_a_cloud_identity_is_refused_before_connecting() {
     prepare(&settings, vec![], config("app")).expect("needs no password");
     let err = prepare(&settings, vec![], config("other")).expect_err("not mapped");
     assert!(err.to_string().contains("no cloud identity"), "{err}");
+}
+
+/// A consumer that stops reading makes the worker stop reading from the
+/// broker, instead of holding up to 512 MiB for it, and gets every response,
+/// in order, once it reads again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_stops_reading_pauses_the_broker() {
+    let mut rig = start(
+        vec![grant(&[KafkaClass::Read], &["big*"], &[])],
+        0,
+        &[41000, 41001, 41002],
+        |_| {},
+    )
+    .await;
+    let mut sent = Vec::new();
+    for _ in 0..100 {
+        sent.push(
+            rig.client
+                .send(wire::api::FETCH, 11, &fetch_body("big.topic"))
+                .await,
+        );
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let answered = rig.brokers[0].seen(wire::api::FETCH).len();
+    assert!(
+        (4..50).contains(&answered),
+        "the broker answered {answered} of 100 fetches of 1 MiB nobody read"
+    );
+    for id in sent {
+        let (got, body) = rig.client.recv().await;
+        assert_eq!(got, id);
+        assert!(body.len() > 1 << 20);
+    }
 }

@@ -9,7 +9,7 @@ Every component writes audit events to a local spool before anything else (ADR-0
 - Control plane log: `audit sink failing` with the cause.
 
 ## Fix
-1. Find which consumer is behind (the `consumer` label: `s3`, `datadog`, `jsonl`) and read its error in the control plane log.
+1. Find which consumer is behind (the `consumer` label: `s3`, `datadog`, `jsonl`, `ocsf`, `console`) and read its error in the control plane log.
 2. Restore the dependency, usually one of:
    - S3: IAM (the writer policy), KMS key access, bucket policy, network.
    - Datadog: API key (`DD_API_KEY`), intake URL, a 4xx other than 408/429. 401/403 are retried because a rotated key may be coming.

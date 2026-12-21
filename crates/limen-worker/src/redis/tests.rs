@@ -625,3 +625,42 @@ async fn a_cloud_cache_login_is_the_users_identity() {
             .expect_err("not mapped, or plain text");
     }
 }
+
+/// A client that stops reading makes the worker stop reading from the target,
+/// instead of holding up to 512 MiB for it. The `SELECT` behind the unread
+/// replies doesn't count as unanswered meanwhile, and every reply arrives once
+/// the client reads again.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_stops_reading_pauses_the_target() {
+    let Rig {
+        mut client, seen, ..
+    } = rig(vec![grant(&[], &[])]);
+    let value = "v".repeat(1 << 20);
+    client
+        .write_all(&cmd(&["SET", "k", &value]))
+        .await
+        .expect("set");
+    assert_eq!(read_replies(&mut client, 1).await, ["+OK"]);
+    let mut pipeline = Vec::new();
+    for _ in 0..40 {
+        pipeline.extend(cmd(&["GET", "k"]));
+    }
+    pipeline.extend(cmd(&["SELECT", "0"]));
+    pipeline.extend(cmd(&["PING"]));
+    client.write_all(&pipeline).await.expect("write");
+    // Longer than a `SELECT` may go unanswered.
+    tokio::time::sleep(SELECT_WAIT * 3).await;
+    let answered = seen
+        .lock()
+        .expect("lock")
+        .iter()
+        .filter(|c| c[0] == "GET")
+        .count();
+    assert!(
+        (4..15).contains(&answered),
+        "the server answered {answered} of 40 GETs of 1 MiB nobody read"
+    );
+    let mut got = vec![0u8; 40 * ("$1048576\r\n\r\n".len() + value.len())];
+    client.read_exact(&mut got).await.expect("every value");
+    assert_eq!(read_replies(&mut client, 2).await, ["+OK", "+PONG"]);
+}

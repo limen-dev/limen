@@ -41,6 +41,7 @@ use self::codec::{
 };
 use self::rules::{KeySpecs, Rules};
 use self::target::{BoxedStream, Settings};
+use crate::backlog::Backlog;
 use crate::ssh::SessionOutcome;
 
 /// The most a single request or reply may take in memory.
@@ -161,7 +162,9 @@ struct Out {
 }
 
 /// More than this waiting for a client that isn't reading ends the session
-/// (the server's own output-buffer limit plays the same part).
+/// (the server's own output-buffer limit plays the same part). Reading from
+/// the target pauses long before ([`crate::backlog::PAUSE_AT`]); the room
+/// above that is for one reply of the largest size Redis has.
 const MAX_CLIENT_BACKLOG: usize = 512 * 1024 * 1024;
 
 struct Shared {
@@ -171,7 +174,7 @@ struct Shared {
     /// sends a long pipeline before reading must not stop us reading it.
     to_client: mpsc::UnboundedSender<Vec<u8>>,
     /// Bytes handed to `to_client` and not yet written.
-    client_backlog: AtomicUsize,
+    client_backlog: Backlog,
     /// Held while queueing a request and handing it to the target writer, so
     /// the queue and the wire never disagree about order.
     order: Mutex<()>,
@@ -194,8 +197,7 @@ impl Shared {
     }
 
     fn send_to_client(&self, bytes: Vec<u8>) -> anyhow::Result<()> {
-        let backlog = self.client_backlog.fetch_add(bytes.len(), Ordering::SeqCst) + bytes.len();
-        if backlog > MAX_CLIENT_BACKLOG {
+        if self.client_backlog.queued(bytes.len()) > MAX_CLIENT_BACKLOG {
             bail!("the client isn't reading its replies");
         }
         self.to_client
@@ -240,8 +242,13 @@ impl Shared {
 
     /// Wait until every `SELECT` sent has been answered.
     async fn selects_settled(&self) -> anyhow::Result<()> {
-        let started = tokio::time::Instant::now();
+        let mut started = tokio::time::Instant::now();
         while self.selects_pending.load(Ordering::SeqCst) > 0 {
+            // The answer may be behind replies the client hasn't read yet:
+            // that is not the server failing to answer.
+            if self.client_backlog.is_paused() {
+                started = tokio::time::Instant::now();
+            }
             if started.elapsed() > SELECT_WAIT {
                 bail!("the Redis server did not answer SELECT");
             }
@@ -316,7 +323,7 @@ where
             queue: VecDeque::new(),
         }),
         to_client,
-        client_backlog: AtomicUsize::new(0),
+        client_backlog: Backlog::default(),
         order: Mutex::new(()),
         to_target,
         subscribed: AtomicBool::new(false),
@@ -352,9 +359,7 @@ where
             }
             client_write.write_all(&bytes).await?;
             client_write.flush().await?;
-            shared
-                .client_backlog
-                .fetch_sub(bytes.len(), Ordering::SeqCst);
+            shared.client_backlog.wrote(bytes.len());
         }
         anyhow::Ok(())
     };
@@ -394,7 +399,7 @@ where
         let owed_replies_arrive = async {
             loop {
                 let queued = !target_is_gone && !shared.out().queue.is_empty();
-                if !queued && shared.client_backlog.load(Ordering::SeqCst) == 0 {
+                if !queued && shared.client_backlog.bytes() == 0 {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -729,6 +734,10 @@ where
         buf.drain(..start);
         if buf.len() > MAX_FRAME {
             bail!("the Redis server's reply was too large");
+        }
+        tokio::select! {
+            () = shared.client_backlog.room() => {}
+            () = shared.to_client.closed() => bail!("the client connection closed"),
         }
         let n = reader.read(&mut chunk).await?;
         if n == 0 {

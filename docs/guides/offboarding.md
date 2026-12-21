@@ -19,6 +19,7 @@ Deactivate the person, or remove them from the group that grants a role. Within 
 | In the IdP | What Limen does | Audit event |
 |---|---|---|
 | The person is deactivated, or their IdP session is revoked | Ends that login, **locks the person** (as `system:idp-check`), so console and web sessions and logins without a refresh token end too, and checks their other logins at once. The lock lifts itself, audited as `user.unlock`, when the IdP vouches for them at their next sign-in. An admin's lock is never lifted that way. | `idp.offboard` with `deactivated: true` and the IdP's reason, then `user.lock` |
+| The IdP refuses an older login of someone who has signed in again since | Ends the older login only. The newer one is checked on its own schedule, within one interval, and decides whether to lock. Some IdPs (Dex) keep one refresh token per person and client, so signing in on a second machine uses up the first one's. | `idp.offboard` with `deactivated: false` and the IdP's reason |
 | A group that gave them a role is removed | Ends that login only. The person is **not** locked; they can sign in again with the access they still have. | `idp.offboard` with `deactivated: false` and the roles lost |
 | The IdP cannot be reached | Keeps sessions and raises `idp.check_failed` once per person per outage (see the failure rule below). | `idp.check_failed` |
 

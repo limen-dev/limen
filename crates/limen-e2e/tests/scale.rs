@@ -13,7 +13,8 @@ use limen_e2e::{Deployment, RunningWorker, eventually, ssh_client};
 use limen_proto::v1::admin_client::AdminClient;
 use limen_proto::v1::worker_tunnel_client::WorkerTunnelClient;
 use limen_proto::v1::{
-    ApplyPolicyRequest, CreateJoinTokenRequest, PingRequest, PolicySource, TunnelFrame,
+    ApplyPolicyRequest, CreateJoinTokenRequest, LockUserRequest, PingRequest, PolicySource,
+    TunnelFrame,
 };
 use limen_proxy::tunnels::Load;
 use limen_testkit::ssh_target::SshTarget;
@@ -133,7 +134,7 @@ spec:
 /// tunnelled and up to date.
 struct Capped {
     d: Deployment,
-    _target: SshTarget,
+    target: SshTarget,
     workers: Vec<RunningWorker>,
     /// The developer's identity, logged in once (logins are rate limited).
     user: limen_tunnel::tls::Identity,
@@ -256,7 +257,7 @@ async fn capped_deployment_full(
         host_ca: d.public_ca("ssh-host-ca.pub"),
         ca_pem: std::fs::read_to_string(d.ca_file()).expect("ca"),
         d,
-        _target: target,
+        target,
         workers,
     })
 }
@@ -608,6 +609,104 @@ async fn a_refusal_through_a_peer_is_retried_and_the_holder_frees_the_slot() {
         "a peered session went to the full worker first and was retried"
     );
     filler.abort();
+}
+
+/// The registry peers read is a little stale. A peer that no longer has the
+/// tunnel it lists doesn't fail the session: it goes another way. And a proxy
+/// that is stopping leaves the registry at once, not when its lease ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_without_the_tunnel_is_passed_over_and_a_stopping_one_leaves_the_registry() {
+    let Some(c) = Box::pin(capped_deployment_named(
+        &[50, 50],
+        &[],
+        &["--drain-timeout-secs=20"],
+        None,
+    ))
+    .await
+    else {
+        eprintln!("SKIPPED: set LIMEN_TEST_DATABASE_URL to run end-to-end tests");
+        return;
+    };
+    let (proxy_b, addr_b) = c.d.start_extra_proxy("proxy-b").await;
+    eventually(
+        Duration::from_secs(20),
+        "a session through proxy B, peered to A",
+        || async {
+            proxy_b.proxy.policy_version().is_some() && c.ssh(addr_b, "web-1").await.is_ok()
+        },
+    )
+    .await;
+
+    // A loses one of its two workers. B still has both listed (it reads the
+    // registry every 5 s), and picks between them at random.
+    let gone = c.workers[0].worker.id();
+    c.d.proxy().tunnels.remove_worker(&gone);
+    for i in 0..10 {
+        c.ssh(addr_b, "web-1")
+            .await
+            .unwrap_or_else(|e| panic!("session {i} right after the tunnel went: {e}"));
+    }
+
+    // A session keeps A draining, with a tunnel up. B stops seeing it anyway.
+    let held = c.ssh(c.d.proxy_addr, "web-1").await.expect("session on A");
+    let proxy_a = c.d.proxy.as_ref().expect("proxy");
+    proxy_a.begin_stop();
+    eventually(
+        Duration::from_secs(10),
+        "the stopping proxy is out of the registry",
+        || async {
+            matches!(c.ssh(addr_b, "web-1").await, Err(e) if e.contains("no worker is connected"))
+        },
+    )
+    .await;
+    assert!(!proxy_a.has_stopped(), "it was still draining");
+    drop(held);
+}
+
+/// A user who stops reading and then vanishes leaves nothing behind: the
+/// worker used to wait for them for ever, with the target's connection and
+/// the command on it still open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stalled_user_who_vanishes_frees_the_target() {
+    let Some(c) = Box::pin(capped_deployment(&[5])).await else {
+        eprintln!("SKIPPED: set LIMEN_TEST_DATABASE_URL to run end-to-end tests");
+        return;
+    };
+    // A client of its own, that can be cut off without a goodbye.
+    let client = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let (addr, user) = (c.d.proxy_addr.to_string(), c.user.clone());
+    let (host_ca, ca_pem) = (c.host_ca.clone(), c.ca_pem.clone());
+    let (tx, started) = tokio::sync::oneshot::channel();
+    client.spawn(async move {
+        let conn = ssh_client::connect(&addr, &ca_pem, user, &host_ca, "web-1", "ubuntu")
+            .await
+            .expect("session");
+        let channel = conn.channel_open_session().await.expect("channel");
+        channel.exec(true, "flood").await.expect("exec");
+        let _ = tx.send(());
+        // Never reads a byte of it.
+        std::future::pending::<()>().await;
+        drop((conn, channel));
+    });
+    started.await.expect("started");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let open = || {
+        c.target
+            .connections
+            .load(std::sync::atomic::Ordering::SeqCst)
+    };
+    assert_eq!(open(), 1);
+    client.shutdown_background();
+    eventually(
+        Duration::from_secs(10),
+        "the worker closes the target's connection",
+        || async { open() == 0 },
+    )
+    .await;
 }
 
 // ---- Worker drain on scale-in -----------------------------------------------
@@ -999,6 +1098,99 @@ async fn a_proxy_ships_the_audit_of_sessions_that_end_as_it_shuts_down() {
     // Written after the signal, and still arrived.
     let end = event_of(&c, "session.end", &session_id).await;
     assert_eq!(end["session_id"], session_id.as_str());
+}
+
+/// A proxy's drain period is for the sessions it carries. Its worker tunnels
+/// used to close the moment it was told to stop, ending every session at once;
+/// now an open session keeps working through the drain, and the proxy exits as
+/// soon as its last client is gone rather than waiting out the drain on its
+/// tunnels.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_keeps_working_while_its_proxy_drains() {
+    let Some(c) = Box::pin(capped_deployment_named(
+        &[2],
+        &[],
+        &["--drain-timeout-secs=20"],
+        None,
+    ))
+    .await
+    else {
+        eprintln!("SKIPPED: set LIMEN_TEST_DATABASE_URL to run end-to-end tests");
+        return;
+    };
+    let conn = c.ssh(c.d.proxy_addr, "web-1").await.expect("session");
+    let (out, _) = ssh_client::exec(&conn, "whoami").await.expect("exec");
+    assert_eq!(out, "target: login=ubuntu command=whoami\n");
+
+    let proxy = c.d.proxy.as_ref().expect("proxy");
+    proxy.begin_stop();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (out, _) = ssh_client::exec(&conn, "whoami")
+        .await
+        .expect("the session still works while its proxy drains");
+    assert_eq!(out, "target: login=ubuntu command=whoami\n");
+    assert!(!proxy.has_stopped(), "the proxy waits for its client");
+    // Its port is closed, so a client of a shared name moves on to the next
+    // proxy instead of waiting in this one's backlog until the drain ends.
+    let refused = tokio::net::TcpStream::connect(c.d.proxy_addr)
+        .await
+        .expect_err("a draining proxy's port is closed");
+    assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+    // Only the tunnel with the session on it is still up: the worker is free
+    // to reconnect the other one through another proxy.
+    assert_eq!(c.workers[0].worker.tunnels_up(), 1);
+
+    drop(conn);
+    eventually(
+        Duration::from_secs(10),
+        "the proxy exits once its last client is gone",
+        || async { proxy.has_stopped() },
+    )
+    .await;
+}
+
+/// A session left open on a draining proxy is still under the policy: a lock
+/// made after the proxy was told to stop ends it, well before the drain does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lock_ends_a_session_on_a_draining_proxy() {
+    let Some(mut c) = Box::pin(capped_deployment_named(
+        &[2],
+        &[],
+        &["--drain-timeout-secs=60"],
+        None,
+    ))
+    .await
+    else {
+        eprintln!("SKIPPED: set LIMEN_TEST_DATABASE_URL to run end-to-end tests");
+        return;
+    };
+    let conn = c.ssh(c.d.proxy_addr, "web-1").await.expect("session");
+    ssh_client::exec(&conn, "whoami").await.expect("exec");
+    // The admin works through a proxy that stays.
+    let admin_user = c.d.login(ADMIN, &["admins"]).await.expect("admin");
+    let (_other, other_addr) = c.d.start_extra_proxy("proxy-b").await;
+    c.d.proxy_addr = other_addr;
+    let mut admin = AdminClient::new(c.d.proxy_channel(Some(admin_user)));
+
+    let proxy = c.d.proxy.as_ref().expect("proxy");
+    proxy.begin_stop();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    ssh_client::exec(&conn, "whoami")
+        .await
+        .expect("the session outlives the signal");
+    admin
+        .lock_user(LockUserRequest {
+            username: DEVELOPER.into(),
+            reason: "laptop stolen".into(),
+        })
+        .await
+        .expect("lock");
+    eventually(
+        Duration::from_secs(10),
+        "the lock ends the session",
+        || async { conn.is_closed() },
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
