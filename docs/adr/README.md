@@ -65,5 +65,6 @@ Each ADR's status line gives its approval date.
 | [0058](0058-connect-a-cloud-account.md) | Connecting a whole cloud account: one command writes the read-only access and the discovery document, `regions: [all]`, accepting everything new at once, showing why a scan failed | Accepted |
 | [0059](0059-guided-resource-setup.md) | Guided resource setup in the console: a catalogue and step-by-step forms over the same write path, copy for Git, a connection test limited to saved resources | Accepted |
 | [0060](0060-history-retention.md) | How long the database keeps history: four periods as flags, nothing in use deleted, the audit bucket's own rule untouched, features that read history refuse a window longer than what is kept | Accepted |
+| [0061](0061-mass-refusal-brake-and-server-unlock.md) | A brake on mass IdP refusals (nobody else is locked once five people are refused at once), and `limen-control-plane unlock-user` to lift a lock from the server, audited | Accepted |
 
 ADR-0013 and ADR-0014 are marked Accepted because the owner decided them directly during Phase 0 clarification. ADR-0018 to ADR-0022 and ADR-0025 to ADR-0032 were requested by the owner on 2026-10-14 and initially marked `Proposed`; ADR-0022 was accepted when the owner approved its Phase 12 implementation defaults.

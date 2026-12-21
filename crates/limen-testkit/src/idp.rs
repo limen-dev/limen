@@ -137,6 +137,9 @@ struct Browser {
     refresh: std::collections::HashMap<String, RefreshSession>,
     /// The token endpoint answers 503, as an IdP that is down.
     down: bool,
+    /// Every refresh answers `invalid_grant`, as a broken client does. The
+    /// tokens stay good for when it is over.
+    refusing: bool,
     /// Refreshed ID tokens carry the wrong audience, so none verifies.
     bad_refreshed_tokens: bool,
 }
@@ -282,6 +285,14 @@ impl MockIdp {
             },
         );
         token
+    }
+
+    /// Refuse every refresh (or stop refusing).
+    ///
+    /// # Panics
+    /// If the internal lock is poisoned. Tests only.
+    pub fn set_refusing(&self, refusing: bool) {
+        self.browser.lock().expect("lock").refusing = refusing;
     }
 
     /// Deactivate `email`: every refresh token of theirs now answers `invalid_grant`.
@@ -486,6 +497,9 @@ fn refresh_grant(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "{\"error\":\"temporarily_unavailable\"}",
             ));
+        }
+        if browser.refusing {
+            return Err((StatusCode::BAD_REQUEST, "{\"error\":\"invalid_grant\"}"));
         }
         browser
             .refresh

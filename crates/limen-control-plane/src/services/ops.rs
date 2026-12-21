@@ -222,6 +222,16 @@ pub async fn unlock_user(
     actor: Actor<'_>,
     username: &str,
 ) -> Result<bool, Status> {
+    unlock_user_because(state, actor, username, None).await
+}
+
+/// [`unlock_user`], with a reason in the audit event.
+pub async fn unlock_user_because(
+    state: &AppState,
+    actor: Actor<'_>,
+    username: &str,
+    reason: Option<&str>,
+) -> Result<bool, Status> {
     let username = username.trim();
     // Unlocking restores privilege, so it must not stand unless the audit event
     // is written: the audit write happens inside the transaction, and a failure
@@ -240,7 +250,10 @@ pub async fn unlock_user(
             EventKind::UserUnlock,
             actor,
             None,
-            json!({ "target_user": username }),
+            match reason {
+                Some(reason) => json!({ "target_user": username, "reason": reason }),
+                None => json!({ "target_user": username }),
+            },
         )
         .await?;
     }

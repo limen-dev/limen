@@ -233,6 +233,14 @@ pub struct Config {
     #[arg(long, env = "LIMEN_IDP_CHECK_GRACE", value_parser = parse_duration, default_value = "1h")]
     pub idp_check_grace: Duration,
 
+    /// The mass-refusal brake (ADR-0061). When the IdP has just refused this
+    /// many people, out of the last four times as many checked, nobody else
+    /// is locked or logged out for it: an alert is raised and they are asked
+    /// about again, because a broken IdP client looks the same as everyone
+    /// leaving. At least 2; `0` turns the brake off.
+    #[arg(long, env = "LIMEN_IDP_MASS_REFUSAL", value_parser = parse_brake, default_value = "5")]
+    pub idp_mass_refusal: u32,
+
     /// Upper bound on user credential lifetime, whatever roles say.
     #[arg(long, env = "LIMEN_MAX_CERT_TTL", value_parser = parse_duration, default_value = "12h")]
     pub max_cert_ttl: Duration,
@@ -576,6 +584,14 @@ pub enum WideningApproval {
     All,
 }
 
+fn parse_brake(s: &str) -> Result<u32, String> {
+    match s.parse::<u32>() {
+        Ok(0) => Ok(0),
+        Ok(n @ 2..=1000) => Ok(n),
+        _ => Err("must be 2 to 1000 people, or 0 for no brake".to_owned()),
+    }
+}
+
 /// The rule when the IdP cannot be reached (ADR-0047).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum IdpCheckFailure {
@@ -613,7 +629,7 @@ pub struct StaticJoinToken {
 }
 
 #[allow(clippy::unnecessary_wraps)] // clap value parsers must return Result
-fn parse_secret(s: &str) -> Result<Secret<String>, String> {
+pub(crate) fn parse_secret(s: &str) -> Result<Secret<String>, String> {
     Ok(Secret::new(s.to_owned()))
 }
 
@@ -1071,6 +1087,16 @@ mod tests {
         let on = parse_with(&[]).expect("defaults");
         assert_eq!(on.idp_check_interval, Duration::from_mins(5));
         assert!(parse_with(&["--idp-check-interval=0x"]).is_err());
+    }
+
+    #[test]
+    fn the_mass_refusal_brake_is_on_by_default_and_never_one_person() {
+        assert_eq!(parse_with(&[]).expect("defaults").idp_mass_refusal, 5);
+        let off = parse_with(&["--idp-mass-refusal=0"]).expect("0 is off");
+        assert_eq!(off.idp_mass_refusal, 0);
+        for bad in ["1", "1001", "x"] {
+            assert!(parse_with(&[&format!("--idp-mass-refusal={bad}")]).is_err());
+        }
     }
 
     #[test]

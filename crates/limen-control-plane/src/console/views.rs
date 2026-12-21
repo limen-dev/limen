@@ -775,6 +775,10 @@ pub fn idp_check_text(
             "warn",
         ),
         "offboarded" => (format!("ended by the IdP {}", time_text(checked)), "bad"),
+        "refused" => (
+            "refused along with many others: not locked, asked again".into(),
+            "warn",
+        ),
         _ => ("not checked: no refresh token".into(), ""),
     }
 }
@@ -1147,7 +1151,7 @@ pub struct UsersPage {
 pub struct UserFilter {
     pub group: String,
     pub role: String,
-    /// `ok`, `unchecked`, `check_failed`, `offboarded` or `locked`.
+    /// `ok`, `unchecked`, `check_failed`, `refused`, `offboarded` or `locked`.
     pub status: String,
     /// `enabled`, `disabled`, `disabled_idp` or `disabled_admin`. A disabled
     /// person is a locked one; the lock's author says who disabled them.
@@ -2071,6 +2075,7 @@ mod user_filter_tests {
         );
         assert_eq!(idp_check_text("check_failed", None, false).1, "warn");
         assert_eq!(idp_check_text("offboarded", None, false).1, "bad");
+        assert_eq!(idp_check_text("refused", None, false).1, "warn");
         assert_eq!(idp_check_text("ok", None, false).1, "ok");
         assert_eq!(idp_check_text("ok", None, true).0, "not applicable");
     }
