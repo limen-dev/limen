@@ -101,6 +101,7 @@ if (process.env.PREP === '1') {
 const pages = {
   overview: { path: '/console/', as: member },
   connect: { path: '/console/resources/orders-staging?who=limen_read' },
+  add: { path: '/console/setup' },
   sessions: { path: '/console/sessions' },
   clouds: { path: '/console/clouds' },
   replay: {

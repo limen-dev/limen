@@ -36,7 +36,7 @@ npm run preview              # serve dist/ (SITE_BASE=/limen/ npm run build to t
 
 ## Retaking the console screenshots
 
-The homepage shows 9 pages of the real console, in both themes. The Cloud accounts picture comes from a stack whose workers scan stand-ins of AWS, Google Cloud and Azure (Moto, and `fake-clouds` from `limen-testkit`): say so in its caption. Retake them when the console changes enough to notice, and say what a picture shows in its caption (`consolePages`), not what you hope it shows.
+The homepage shows 10 pages of the real console, in both themes. The Cloud accounts picture comes from a stack whose workers scan stand-ins of AWS, Google Cloud and Azure (Moto, and `fake-clouds` from `limen-testkit`): say so in its caption. Retake them when the console changes enough to notice, and say what a picture shows in its caption (`consolePages`), not what you hope it shows.
 
 `scripts/seed-console-shots.sh` does steps 1 and 2 on a stack of its own (project `limen-shots`, ports 53xxx), then says how to run step 3; `scripts/seed-console-shots.sh down` removes it. By hand:
 
