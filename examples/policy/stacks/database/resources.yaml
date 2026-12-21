@@ -1,8 +1,10 @@
+# The limen.io labels say where a resource is, for the console to show. These run
+# in local containers and say AWS so the lists look real; drop or correct them in a copy.
 kind: resource
 version: v1
 metadata:
   name: orders-staging
-  labels: { env: staging, team: payments }
+  labels: { env: staging, team: payments, limen.io/source: rds, limen.io/region: eu-west-1 }
 spec:
   # The dev PostgreSQL target (deploy/compose, profile "db"). Secret mode: the
   # worker reads each role's password from <password_dir>/<role>, and verifies
@@ -26,7 +28,7 @@ kind: resource
 version: v1
 metadata:
   name: orders-mysql-staging
-  labels: { env: staging, team: payments }
+  labels: { env: staging, team: payments, limen.io/source: rds, limen.io/region: eu-west-1 }
 spec:
   # The dev MySQL target, the same way.
   mysql:

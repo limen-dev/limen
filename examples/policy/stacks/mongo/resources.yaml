@@ -1,8 +1,10 @@
+# The limen.io labels say where a resource is, for the console to show. These run
+# in local containers and say AWS so the lists look real; drop or correct them in a copy.
 kind: resource
 version: v1
 metadata:
   name: catalog-staging
-  labels: { env: staging, team: catalog }
+  labels: { env: staging, team: catalog, limen.io/source: ec2, limen.io/region: eu-west-1 }
 spec:
   # Dev: SCRAM-SHA-256 with a password the worker holds (one file per role in
   # credentials_dir) and TLS verified against the compose CA. For X.509, set
@@ -18,7 +20,7 @@ kind: resource
 version: v1
 metadata:
   name: catalog-x509
-  labels: { env: staging, team: catalog }
+  labels: { env: staging, team: catalog, limen.io/source: ec2, limen.io/region: eu-west-1 }
 spec:
   # The same server, logged in with a client certificate: `<role>.pem`
   # (certificate and key) in credentials_dir. The role name only selects the file.
