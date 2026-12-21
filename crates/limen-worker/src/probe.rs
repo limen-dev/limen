@@ -189,10 +189,16 @@ async fn plan(worker: &Worker, spec: &ResourceSpec) -> Result<(String, Identity)
         return Ok((t.endpoint.clone(), identity));
     }
     if let Some(t) = &spec.kubernetes {
-        let up = worker.kube.clone().ok_or(Outcome::WorkerNotSetUp)?;
+        let up = worker.kube.clone().ok_or_else(|| {
+            not_set_up("this worker serves no Kubernetes cluster: set LIMEN_KUBE_CLUSTER".into())
+        })?;
         // A kube worker serves one cluster and refuses grants for another.
         if up.cluster() != t.cluster_name {
-            return Err(Outcome::WorkerNotSetUp);
+            return Err(not_set_up(format!(
+                "this worker serves the cluster {}, not {}: check LIMEN_KUBE_CLUSTER",
+                up.cluster(),
+                t.cluster_name
+            )));
         }
         return Ok((up.address().to_owned(), Identity::Kube(up)));
     }
@@ -201,7 +207,9 @@ async fn plan(worker: &Worker, spec: &ResourceSpec) -> Result<(String, Identity)
             return if worker.allow_insecure_web_targets() {
                 Ok((t.address.clone(), Identity::Unproven))
             } else {
-                Err(Outcome::WorkerNotSetUp)
+                Err(not_set_up(
+                    "the resource turns TLS off and this worker doesn't allow that".into(),
+                ))
             };
         }
         let config = crate::session::web_tls(t)
@@ -217,19 +225,36 @@ async fn plan(worker: &Worker, spec: &ResourceSpec) -> Result<(String, Identity)
         return Ok((t.address.clone(), Identity::Unproven));
     }
     // The rest take their CA bundle from the worker's own settings.
-    let (endpoint, tls, config) = if let Some(t) = &spec.redis {
-        (&t.endpoint, t.tls, worker.redis.tls.clone())
+    let (endpoint, tls, config, setting) = if let Some(t) = &spec.redis {
+        (
+            &t.endpoint,
+            t.tls,
+            worker.redis.tls.clone(),
+            "LIMEN_REDIS_CA_FILE",
+        )
     } else if let Some(t) = spec.opensearch.as_ref().or(spec.elasticsearch.as_ref()) {
-        (&t.endpoint, t.tls, worker.search.probe_tls())
+        (
+            &t.endpoint,
+            t.tls,
+            worker.search.probe_tls(),
+            "LIMEN_SEARCH_CA_FILE",
+        )
     } else if let Some(t) = spec.rabbitmq.as_ref().or(spec.kafka.as_ref()) {
-        (&t.endpoint, t.tls, worker.broker.probe_tls())
+        (
+            &t.endpoint,
+            t.tls,
+            worker.broker.probe_tls(),
+            "LIMEN_BROKER_CA_FILE",
+        )
     } else {
         return Err(Outcome::NotServed);
     };
     let identity = match (tls, config) {
         (false, _) => Identity::Unproven,
         (true, Some(config)) => Identity::Tls(config, host(endpoint)),
-        (true, None) => return Err(Outcome::WorkerNotSetUp),
+        (true, None) => {
+            return Err(not_set_up(format!("no CA bundle: set {setting}")));
+        }
     };
     Ok((endpoint.clone(), identity))
 }
@@ -281,15 +306,15 @@ async fn handshake(work: impl Future<Output = std::io::Result<()>>) -> Result<Ou
 /// Why a TLS handshake failed, as far as the person can act on it.
 fn tls_outcome(e: &std::io::Error) -> Outcome {
     use rustls::CertificateError as C;
-    let Some(rustls::Error::InvalidCertificate(why)) = e
+    let why = match e
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<rustls::Error>())
-    else {
-        return if e.kind() == std::io::ErrorKind::TimedOut {
-            Outcome::TimedOut
-        } else {
-            Outcome::TlsFailed
-        };
+    {
+        Some(rustls::Error::InvalidCertificate(why)) => why,
+        // The answer isn't TLS at all: a plain HTTP server, for one.
+        Some(rustls::Error::InvalidMessage(_)) => return Outcome::TlsNotOffered,
+        _ if e.kind() == std::io::ErrorKind::TimedOut => return Outcome::TimedOut,
+        _ => return Outcome::TlsFailed,
     };
     match why {
         C::NotValidForName | C::NotValidForNameContext { .. } => Outcome::CertificateWrongName,
@@ -438,6 +463,24 @@ mod tests {
         assert_eq!(
             shake(server_config(&good, "localhost", true), &good).await,
             Outcome::CertificateExpired
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_that_answers_in_plain_text_offers_no_tls() {
+        let (near, mut far) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            let mut hello = [0u8; 64];
+            far.read_exact(&mut hello).await.expect("a ClientHello");
+            far.write_all(b"HTTP/1.1 400 Bad Request\r\nconnection: close\r\n\r\n")
+                .await
+                .expect("reply");
+        });
+        let name = rustls_pki_types::ServerName::try_from("localhost").expect("name");
+        let connector = tokio_rustls::TlsConnector::from(trusting(&ca()));
+        assert_eq!(
+            handshake(async { connector.connect(name, near).await.map(drop) }).await,
+            Err(Outcome::TlsNotOffered)
         );
     }
 
