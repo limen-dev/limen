@@ -118,6 +118,15 @@ pub struct Config {
     #[arg(long, env = "LIMEN_AUDIT_SPOOL_MAX_BYTES", default_value_t = 512 * 1024 * 1024)]
     pub audit_spool_max_bytes: u64,
 
+    /// The most one session's recording may take on disk, in bytes. A session
+    /// that reaches it is ended, and its recording is kept. Output counts at
+    /// its size in the recording: a little over 1 byte for text, up to 6 for
+    /// binary data (an `scp` download is recorded too). At most 2 GiB, what
+    /// the control plane accepts.
+    #[arg(long, env = "LIMEN_MAX_RECORDING_BYTES", default_value_t = 1024 * 1024 * 1024,
+          value_parser = clap::value_parser!(u64).range(1024 * 1024..=2047 * 1024 * 1024))]
+    pub max_recording_bytes: u64,
+
     #[arg(long, env = "LIMEN_AUDIT_FAILURE_MODE", default_value = "fail_closed")]
     pub audit_failure_mode: limen_audit::FailureMode,
 
@@ -985,6 +994,7 @@ pub async fn run(
         flush.clone(),
         deadline,
     ));
+    recordings::recover(&worker.recordings_dir());
     let uploads = tokio::spawn(recordings::upload_loop(worker.clone(), flush.clone()));
     {
         let w = worker.clone();

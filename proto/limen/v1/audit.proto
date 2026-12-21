@@ -26,6 +26,9 @@ message RecordingChunk {
   string session_id = 1;
   bytes data = 2;
   string sha256 = 3;
+  // The worker stopped before the session ended, so the recording holds only
+  // what was written until then. Sent with the last chunk.
+  bool incomplete = 4;
 }
 
 message UploadRecordingResponse {

@@ -758,6 +758,7 @@ async fn ingest_accepts_own_events_and_rejects_forgery_and_bad_recordings() {
         session_id: uuid::Uuid::now_v7().to_string(),
         data: b"{}".to_vec(),
         sha256: "00".into(),
+        incomplete: false,
     };
     let err = ingest
         .upload_recording(tokio_stream::iter(vec![chunk]))

@@ -105,6 +105,7 @@ Values without a default fail the install with a message naming them: the OIDC i
 | workers | object | `{}` | Worker groups, by key. One Deployment per entry. REQUIRED unless you run no worker. |
 | workerDefaults.replicas | int | `3` | Replicas per group. |
 | workerDefaults.maxSessions | int | `200` | Sessions a worker accepts at once (LIMEN_MAX_SESSIONS). |
+| workerDefaults.maxRecordingBytes | string | `"1073741824"` | The most one session's recording may take on disk, in bytes (LIMEN_MAX_RECORDING_BYTES). The session ends there. |
 | workerDefaults.drainTimeoutSecs | int | `300` | How long a worker lets open sessions finish on SIGTERM (LIMEN_DRAIN_TIMEOUT_SECS). |
 | workerDefaults.terminationGracePeriodSeconds | int | `330` | Must exceed drainTimeoutSecs plus about 20 s to upload recordings. The chart refuses a value at or below drainTimeoutSecs; the 20 s margin is up to you. |
 | workerDefaults.namePrefix | string | `""` | Prefix of each worker's name. REQUIRED. |

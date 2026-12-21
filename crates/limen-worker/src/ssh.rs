@@ -12,6 +12,7 @@
 // russh's handler traits are async; some of our implementations don't await.
 #![allow(clippy::unused_async_trait_impl)]
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,7 +23,7 @@ use russh::{Channel, ChannelId, ChannelMsg, MethodKind, MethodSet, client};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::recording::Recorder;
+use crate::recording::{Recorder, is_full};
 
 /// Everything a session needs, decided before the SSH handshake starts.
 #[derive(Debug, Clone)]
@@ -42,6 +43,8 @@ pub struct SshSessionConfig {
     pub host_key: PrivateKey,
     pub host_cert: Certificate,
     pub recording_path: std::path::PathBuf,
+    /// The most the recording may hold, in bytes.
+    pub recording_limit: u64,
     /// Where watchers see this session's output (ADR-0030).
     pub tap: Option<crate::live::Tap>,
     /// Tell the user they may be observed (a role says so).
@@ -59,12 +62,78 @@ pub struct SessionOutcome {
     /// The worker ended the session because it reached its deadline (the
     /// grant's `max_session_ttl`).
     pub ended_by_deadline: bool,
+    /// The worker ended the session because its recording was full.
+    pub ended_by_recording_limit: bool,
 }
 
 /// How long an ended session gets to close before it is dropped.
 pub(crate) const END_WITHIN: Duration = Duration::from_secs(3);
 
-type SharedRecorder = Arc<Mutex<Option<Recorder>>>;
+/// The session's recording, shared by its channels. `start` and `write` answer
+/// whether the session is still being recorded; if not, it ends
+/// ([`unrecorded`]): nothing runs, and no output is passed on, off the tape.
+#[derive(Clone, Default)]
+struct Tape {
+    recorder: Arc<Mutex<Option<Recorder>>>,
+    /// The recording reached its size limit.
+    full: Arc<AtomicBool>,
+}
+
+impl Tape {
+    fn is_full(&self) -> bool {
+        self.full.load(Ordering::SeqCst)
+    }
+
+    /// Start the recording, unless another channel has.
+    fn start(&self, config: &SshSessionConfig, cols: u32, rows: u32) -> bool {
+        let mut guard = self
+            .recorder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_none() {
+            let title = format!("{}@{} ({})", config.login, config.resource, config.username);
+            match Recorder::create(
+                &config.recording_path,
+                cols.max(1),
+                rows.max(1),
+                &title,
+                config.recording_limit,
+            ) {
+                Ok(r) => *guard = Some(r),
+                Err(e) => {
+                    tracing::error!(session = %config.session_id, error = %e, "couldn't create the session recording; ending the session");
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn write(
+        &self,
+        config: &SshSessionConfig,
+        f: impl FnOnce(&mut Recorder) -> std::io::Result<()>,
+    ) -> bool {
+        let mut guard = self
+            .recorder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match guard.as_mut().map(f) {
+            Some(Ok(())) => true,
+            None => false, // nothing was started, or the session is over
+            Some(Err(e)) if is_full(&e) => {
+                tracing::warn!(session = %config.session_id, "the recording reached its size limit; ending the session");
+                self.full.store(true, Ordering::SeqCst);
+                false
+            }
+            Some(Err(e)) => {
+                tracing::error!(session = %config.session_id, error = %e, "recording write failed; ending the session");
+                false
+            }
+        }
+    }
+}
+
 /// The session's channels, one [`bridge`] each.
 type Bridges = Arc<Mutex<tokio::task::JoinSet<()>>>;
 
@@ -94,13 +163,13 @@ where
         keepalive_interval: Some(Duration::from_secs(30)),
         ..Default::default()
     });
-    let recorder: SharedRecorder = Arc::new(Mutex::new(None));
+    let tape = Tape::default();
     let bridges = Bridges::default();
     let handler = UserSide {
         config: config.clone(),
         audit,
         target: None,
-        recorder: Arc::clone(&recorder),
+        tape: tape.clone(),
         bridges: Arc::clone(&bridges),
     };
     let running = russh::server::run_stream(server_config, stream, handler).await?;
@@ -148,7 +217,8 @@ where
             .unwrap_or_else(std::sync::PoisonError::into_inner),
     );
     open.shutdown().await;
-    let taken = recorder
+    let taken = tape
+        .recorder
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take();
@@ -168,6 +238,7 @@ where
             output_bytes: bytes,
             ended_by_drain,
             ended_by_deadline,
+            ended_by_recording_limit: tape.is_full(),
         };
     }
     Ok(outcome)
@@ -178,7 +249,7 @@ struct UserSide {
     config: SshSessionConfig,
     audit: Emitter,
     target: Option<Arc<client::Handle<TargetSide>>>,
-    recorder: SharedRecorder,
+    tape: Tape,
     bridges: Bridges,
 }
 
@@ -275,7 +346,7 @@ impl russh::server::Handler for UserSide {
             session.handle(),
             self.config.clone(),
             self.audit.clone(),
-            Arc::clone(&self.recorder),
+            self.tape.clone(),
         ));
         Ok(())
     }
@@ -384,13 +455,14 @@ impl client::Handler for TargetSide {
 
 /// End the whole SSH session, every channel in it: it can't be recorded, and
 /// audit fails closed.
-async fn unrecorded(replies: &russh::server::Handle, target: &Channel<client::Msg>) {
+async fn unrecorded(replies: &russh::server::Handle, target: &Channel<client::Msg>, full: bool) {
+    let why = if full {
+        "this Limen session reached the size limit of its recording; connect again to go on"
+    } else {
+        "this Limen session can't be recorded, so it was ended; ask an administrator to check the worker's disk"
+    };
     let _ = replies
-        .disconnect(
-            russh::Disconnect::ByApplication,
-            "this Limen session can't be recorded, so it was ended; ask an administrator to check the worker's disk".into(),
-            "en".into(),
-        )
+        .disconnect(russh::Disconnect::ByApplication, why.into(), "en".into())
         .await;
     let _ = target.close().await;
 }
@@ -404,39 +476,8 @@ async fn bridge(
     replies: russh::server::Handle,
     config: SshSessionConfig,
     audit: Emitter,
-    recorder: SharedRecorder,
+    tape: Tape,
 ) {
-    // Both answer whether the session is still being recorded. If not, it ends
-    // (`unrecorded`): nothing runs, and no output is passed on, off the tape.
-    let record = |f: &mut dyn FnMut(&mut Recorder) -> std::io::Result<()>| {
-        let mut guard = recorder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match guard.as_mut().map(f) {
-            Some(Ok(())) => true,
-            None => false, // nothing was started, or the session is over
-            Some(Err(e)) => {
-                tracing::error!(session = %config.session_id, error = %e, "recording write failed; ending the session");
-                false
-            }
-        }
-    };
-    let ensure_recorder = |cols: u32, rows: u32| {
-        let mut guard = recorder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.is_none() {
-            let title = format!("{}@{} ({})", config.login, config.resource, config.username);
-            match Recorder::create(&config.recording_path, cols.max(1), rows.max(1), &title) {
-                Ok(r) => *guard = Some(r),
-                Err(e) => {
-                    tracing::error!(session = %config.session_id, error = %e, "couldn't create the session recording; ending the session");
-                    return false;
-                }
-            }
-        }
-        true
-    };
     let ctx = Context {
         user: Some(config.username.clone()),
         session_id: Uuid::parse_str(&config.session_id).ok(),
@@ -446,13 +487,13 @@ async fn bridge(
         tokio::select! {
             msg = user.wait() => {
                 let taped = match &msg {
-                    Some(ChannelMsg::RequestPty { col_width, row_height, .. }) => ensure_recorder(*col_width, *row_height),
-                    Some(ChannelMsg::RequestShell { .. } | ChannelMsg::Exec { .. } | ChannelMsg::RequestSubsystem { .. }) => ensure_recorder(80, 24),
-                    Some(ChannelMsg::WindowChange { col_width, row_height, .. }) => record(&mut |r| r.resize(*col_width, *row_height)),
+                    Some(ChannelMsg::RequestPty { col_width, row_height, .. }) => tape.start(&config, *col_width, *row_height),
+                    Some(ChannelMsg::RequestShell { .. } | ChannelMsg::Exec { .. } | ChannelMsg::RequestSubsystem { .. }) => tape.start(&config, 80, 24),
+                    Some(ChannelMsg::WindowChange { col_width, row_height, .. }) => tape.write(&config, |r| r.resize(*col_width, *row_height)),
                     _ => true,
                 };
                 if !taped {
-                    unrecorded(&replies, &target).await;
+                    unrecorded(&replies, &target, tape.is_full()).await;
                     break;
                 }
                 let result = match msg {
@@ -514,12 +555,12 @@ async fn bridge(
             msg = target.wait() => {
                 // On tape before it reaches the user.
                 let taped = match &msg {
-                    Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => record(&mut |r| r.output(data)),
-                    Some(ChannelMsg::ExitStatus { exit_status }) => record(&mut |r| r.exit(*exit_status)),
+                    Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => tape.write(&config, |r| r.output(data)),
+                    Some(ChannelMsg::ExitStatus { exit_status }) => tape.write(&config, |r| r.exit(*exit_status)),
                     _ => true,
                 };
                 if !taped {
-                    unrecorded(&replies, &target).await;
+                    unrecorded(&replies, &target, tape.is_full()).await;
                     break;
                 }
                 let result = match msg {
