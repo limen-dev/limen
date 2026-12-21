@@ -2008,6 +2008,7 @@ fn user_chips(query: &str, f: &views::UserFilter) -> Vec<views::FilterChip> {
         "check_failed" => "IdP not reachable",
         "groups_missing" => "IdP sent no groups",
         "offboarded" => "Ended by the IdP",
+        "refused" => "Refused, not locked",
         "locked" => "Disabled",
         other => other,
     };

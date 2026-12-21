@@ -788,3 +788,102 @@ async fn only_a_disabled_person_can_be_deleted_by_hand() {
             .all(|e| e.data["reason"] == "left the company")
     );
 }
+
+// ---- the mass-refusal brake (ADR-0061) ----------------------------------------
+
+async fn count(h: &Harness, sql: &'static str) -> i64 {
+    sqlx::query_scalar(sql)
+        .fetch_one(&h.state.db)
+        .await
+        .expect("count")
+}
+
+const LOCKED: &str = "SELECT count(*) FROM user_locks WHERE released_at IS NULL";
+const HELD: &str = "SELECT count(*) FROM users WHERE idp_status = 'refused'";
+
+/// Sign `n` people in, each with a refresh token.
+async fn sign_in(h: &Harness, n: usize) -> Vec<String> {
+    let mut people = Vec::new();
+    for i in 0..n {
+        let name = format!("person{i}@example.com");
+        let refresh = h.idp.issue_refresh_token(&name, &["admins"]);
+        h.login_with_refresh(&name, &["admins"], &refresh)
+            .await
+            .expect("login");
+        people.push(name);
+    }
+    people
+}
+
+#[tokio::test]
+async fn an_idp_that_refuses_everyone_does_not_lock_everyone() {
+    let flags = [key_flag(), "--idp-check-interval=2s".to_owned()];
+    let Some(h) = Harness::start_with(&flags).await else {
+        return;
+    };
+    h.idp.set_refusing(true);
+    let people = sign_in(&h, 10).await;
+    eventually("everyone was asked about", || async {
+        count(&h, HELD).await + count(&h, LOCKED).await == 10
+    })
+    .await;
+    // Several more rounds change nothing: the brake doesn't wear off.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(count(&h, LOCKED).await, 4, "the fifth refusal is the brake");
+    assert_eq!(count(&h, HELD).await, 6);
+    assert_eq!(count(&h, "SELECT count(*) FROM idp_logins").await, 6);
+    let alerts: Vec<_> = events(&h, EventKind::IdpCheckFailed)
+        .await
+        .into_iter()
+        .filter(|e| e.data["kind"] == "mass_refusal")
+        .collect();
+    assert_eq!(alerts.len(), 1, "one alert, not one per person");
+    assert_eq!(alerts[0].data["refused"], 5);
+
+    // The IdP is fixed: those held are fine, and those locked sign in again.
+    h.idp.set_refusing(false);
+    eventually("the held are checked again", || async {
+        count(&h, HELD).await == 0
+    })
+    .await;
+    for name in &people {
+        if limen_control_plane::db::is_locked(&h.state.db, name)
+            .await
+            .expect("lock")
+        {
+            let refresh = h.idp.issue_refresh_token(name, &["admins"]);
+            h.login_with_refresh(name, &["admins"], &refresh)
+                .await
+                .expect("signing in lifts the lock");
+        }
+    }
+    assert_eq!(count(&h, LOCKED).await, 0);
+
+    // And one person leaving is caught as before.
+    h.idp.deactivate(&people[7]);
+    eventually("the one who left is locked", || async {
+        limen_control_plane::db::is_locked(&h.state.db, &people[7])
+            .await
+            .expect("lock")
+    })
+    .await;
+    assert_eq!(count(&h, LOCKED).await, 1);
+}
+
+#[tokio::test]
+async fn the_brake_can_be_turned_off() {
+    let flags = [
+        key_flag(),
+        "--idp-check-interval=1s".to_owned(),
+        "--idp-mass-refusal=0".to_owned(),
+    ];
+    let Some(h) = Harness::start_with(&flags).await else {
+        return;
+    };
+    h.idp.set_refusing(true);
+    sign_in(&h, 7).await;
+    eventually("everyone is locked", || async {
+        count(&h, LOCKED).await == 7
+    })
+    .await;
+}
