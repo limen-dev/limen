@@ -13,7 +13,8 @@ use limen_e2e::{Deployment, RunningWorker, eventually, ssh_client};
 use limen_proto::v1::admin_client::AdminClient;
 use limen_proto::v1::worker_tunnel_client::WorkerTunnelClient;
 use limen_proto::v1::{
-    ApplyPolicyRequest, CreateJoinTokenRequest, PingRequest, PolicySource, TunnelFrame,
+    ApplyPolicyRequest, CreateJoinTokenRequest, LockUserRequest, PingRequest, PolicySource,
+    TunnelFrame,
 };
 use limen_proxy::tunnels::Load;
 use limen_testkit::ssh_target::SshTarget;
@@ -999,6 +1000,93 @@ async fn a_proxy_ships_the_audit_of_sessions_that_end_as_it_shuts_down() {
     // Written after the signal, and still arrived.
     let end = event_of(&c, "session.end", &session_id).await;
     assert_eq!(end["session_id"], session_id.as_str());
+}
+
+/// A proxy's drain period is for the sessions it carries. Its worker tunnels
+/// used to close the moment it was told to stop, ending every session at once;
+/// now an open session keeps working through the drain, and the proxy exits as
+/// soon as its last client is gone rather than waiting out the drain on its
+/// tunnels.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_keeps_working_while_its_proxy_drains() {
+    let Some(c) = Box::pin(capped_deployment_named(
+        &[2],
+        &[],
+        &["--drain-timeout-secs=20"],
+        None,
+    ))
+    .await
+    else {
+        eprintln!("SKIPPED: set LIMEN_TEST_DATABASE_URL to run end-to-end tests");
+        return;
+    };
+    let conn = c.ssh(c.d.proxy_addr, "web-1").await.expect("session");
+    let (out, _) = ssh_client::exec(&conn, "whoami").await.expect("exec");
+    assert_eq!(out, "target: login=ubuntu command=whoami\n");
+
+    let proxy = c.d.proxy.as_ref().expect("proxy");
+    proxy.begin_stop();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (out, _) = ssh_client::exec(&conn, "whoami")
+        .await
+        .expect("the session still works while its proxy drains");
+    assert_eq!(out, "target: login=ubuntu command=whoami\n");
+    assert!(!proxy.has_stopped(), "the proxy waits for its client");
+    // Only the tunnel with the session on it is still up: the worker is free
+    // to reconnect the other one through another proxy.
+    assert_eq!(c.workers[0].worker.tunnels_up(), 1);
+
+    drop(conn);
+    eventually(
+        Duration::from_secs(10),
+        "the proxy exits once its last client is gone",
+        || async { proxy.has_stopped() },
+    )
+    .await;
+}
+
+/// A session left open on a draining proxy is still under the policy: a lock
+/// made after the proxy was told to stop ends it, well before the drain does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lock_ends_a_session_on_a_draining_proxy() {
+    let Some(mut c) = Box::pin(capped_deployment_named(
+        &[2],
+        &[],
+        &["--drain-timeout-secs=60"],
+        None,
+    ))
+    .await
+    else {
+        eprintln!("SKIPPED: set LIMEN_TEST_DATABASE_URL to run end-to-end tests");
+        return;
+    };
+    let conn = c.ssh(c.d.proxy_addr, "web-1").await.expect("session");
+    ssh_client::exec(&conn, "whoami").await.expect("exec");
+    // The admin works through a proxy that stays.
+    let admin_user = c.d.login(ADMIN, &["admins"]).await.expect("admin");
+    let (_other, other_addr) = c.d.start_extra_proxy("proxy-b").await;
+    c.d.proxy_addr = other_addr;
+    let mut admin = AdminClient::new(c.d.proxy_channel(Some(admin_user)));
+
+    let proxy = c.d.proxy.as_ref().expect("proxy");
+    proxy.begin_stop();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    ssh_client::exec(&conn, "whoami")
+        .await
+        .expect("the session outlives the signal");
+    admin
+        .lock_user(LockUserRequest {
+            username: DEVELOPER.into(),
+            reason: "laptop stolen".into(),
+        })
+        .await
+        .expect("lock");
+    eventually(
+        Duration::from_secs(10),
+        "the lock ends the session",
+        || async { conn.is_closed() },
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
