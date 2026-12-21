@@ -40,6 +40,13 @@ const RESOURCES: &str = concat!(
     include_str!("../../../examples/policy/stacks/messaging/resources.yaml"),
     "\n---\n",
     include_str!("../../../examples/policy/stacks/search/resources.yaml"),
+    // A bastion and production resources, which a developer must not see.
+    "\n---\n",
+    include_str!("../../../examples/policy/placeholders/ssh.yaml"),
+    "\n---\n",
+    include_str!("../../../examples/policy/placeholders/mongo.yaml"),
+    "\n---\n",
+    include_str!("../../../examples/policy/placeholders/search.yaml"),
 );
 
 fn sources() -> Vec<PolicySource> {
@@ -246,7 +253,7 @@ async fn admin_apply_policy_then_users_see_only_their_resources() {
         .expect("dry run")
         .into_inner();
     assert!(!dry.applied);
-    assert_eq!(dry.diff.as_ref().expect("diff").added.len(), 24);
+    assert_eq!(dry.diff.as_ref().expect("diff").added.len(), 23);
     assert_eq!(dry.version, 0);
 
     let applied = admin

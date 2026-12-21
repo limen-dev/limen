@@ -160,7 +160,7 @@ With several roles granting the same engine role, the session may do whatever an
 
 ### Cloud variants and raw TCP
 
-Aurora, DocumentDB, Atlas, Amazon MQ and MSK aren't separate kinds: they're the same kind with the fields above. Stack examples live under [`examples/policy/stacks/`](../examples/policy/stacks/); the cloud variants remain unverified against the real services (see Status). `tcp: {}` and `web: {}` are access itself: neither lets a client choose an upstream identity or destination.
+Aurora, DocumentDB, Atlas, Amazon MQ and MSK aren't separate kinds: they're the same kind with the fields above. Stack examples live under [`examples/policy/stacks/`](../examples/policy/stacks/), and ones with made-up cloud addresses, which the dev stack does not load, under [`examples/policy/placeholders/`](../examples/policy/placeholders/); the cloud variants remain unverified against the real services (see Status). `tcp: {}` and `web: {}` are access itself: neither lets a client choose an upstream identity or destination.
 
 ## Requestable roles and break-glass
 

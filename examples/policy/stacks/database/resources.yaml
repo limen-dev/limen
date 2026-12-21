@@ -43,12 +43,3 @@ spec:
       - role: limen_write
         grants: [{ database: orders, access: write }]
   worker_selector: { pool: dev }
----
-kind: resource
-version: v1
-metadata:
-  name: orders-prod
-  labels: { env: prod, team: payments }
-spec:
-  postgres: { endpoint: "orders.cluster-example.eu-west-1.rds.amazonaws.com:5432", region: eu-west-1 }
-  worker_selector: { pool: prod }

@@ -1,0 +1,15 @@
+# Placeholders: nothing answers at these addresses (see README.md in this folder).
+kind: resource
+version: v1
+metadata:
+  name: logs-opensearch
+  labels: { env: prod, team: platform }
+spec:
+  # Amazon OpenSearch Service: requests are signed with SigV4 using the
+  # worker's AWS credentials. Unverified against the real service (ADR-0036).
+  opensearch:
+    endpoint: "search-logs-example.eu-west-1.es.amazonaws.com:443"
+    region: eu-west-1
+    aws: true
+    audit: { redact_ids: true }
+  worker_selector: { pool: prod }

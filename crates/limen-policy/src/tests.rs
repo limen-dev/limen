@@ -7,15 +7,13 @@ const WEB_PHASE12: &str = include_str!("../../../examples/policy/stacks/web/phas
 const PLANNED: &str = concat!(
     include_str!("../../../examples/policy/shared/planned-access.yaml"),
     "\n---\n",
-    include_str!("../../../examples/policy/stacks/database/planned.yaml"),
-    "\n---\n",
     include_str!("../../../examples/policy/stacks/kube/planned.yaml"),
     "\n---\n",
-    include_str!("../../../examples/policy/stacks/messaging/planned.yaml"),
+    include_str!("../../../examples/policy/placeholders/messaging.yaml"),
     "\n---\n",
-    include_str!("../../../examples/policy/stacks/web/planned.yaml"),
+    include_str!("../../../examples/policy/placeholders/web.yaml"),
     "\n---\n",
-    include_str!("../../../examples/policy/stacks/tcp/planned.yaml"),
+    include_str!("../../../examples/policy/placeholders/tcp.yaml"),
 );
 const RESOURCES: &str = concat!(
     include_str!("../../../examples/policy/stacks/ssh/resources.yaml"),
@@ -29,6 +27,14 @@ const RESOURCES: &str = concat!(
     include_str!("../../../examples/policy/stacks/messaging/resources.yaml"),
     "\n---\n",
     include_str!("../../../examples/policy/stacks/search/resources.yaml"),
+    "\n---\n",
+    include_str!("../../../examples/policy/placeholders/ssh.yaml"),
+    "\n---\n",
+    include_str!("../../../examples/policy/placeholders/database.yaml"),
+    "\n---\n",
+    include_str!("../../../examples/policy/placeholders/mongo.yaml"),
+    "\n---\n",
+    include_str!("../../../examples/policy/placeholders/search.yaml"),
 );
 
 fn example() -> Policy {
@@ -183,6 +189,7 @@ fn accessible_lists_resources_and_principals() {
     assert_eq!(
         summary,
         [
+            ("billing-mysql-staging", vec!["limen_read"]),
             ("cache-staging", vec!["read"]),
             ("cache-valkey", vec!["read"]),
             ("catalog-staging", vec!["read"]),
@@ -204,6 +211,7 @@ fn accessible_lists_resources_and_principals() {
         names,
         [
             "bastion-staging",
+            "billing-mysql-staging",
             "cache-staging",
             "cache-valkey",
             "catalog-atlas",
@@ -219,6 +227,7 @@ fn accessible_lists_resources_and_principals() {
             "reviews-docdb",
             "search-opensearch",
             "search-staging",
+            "warehouse-prod",
             "web-staging-1"
         ]
     );
@@ -273,7 +282,7 @@ fn digest_and_diff() {
     let c =
         Policy::parse_yaml([("roles.yaml", ROLES), ("mappings.yaml", MAPPINGS)]).expect("valid");
     let diff = a.diff(&c);
-    assert_eq!(diff.removed.len(), 17);
+    assert_eq!(diff.removed.len(), 19);
     assert!(diff.added.is_empty() && diff.changed.is_empty());
     assert_ne!(a.digest(), c.digest());
 }
