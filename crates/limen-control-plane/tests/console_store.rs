@@ -340,9 +340,18 @@ async fn database_sessions_list_their_statements() {
         store::db_statements(&db, old, 10).await.expect("old").len(),
         1
     );
-    limen_control_plane::db::cleanup(&db)
-        .await
-        .expect("cleanup");
+    let day = std::time::Duration::from_hours(24);
+    limen_control_plane::retention::run(
+        &db,
+        &limen_control_plane::retention::Periods {
+            activity: day * 30,
+            sessions: day * 400,
+            evidence: day * 400,
+            policy_changes: day * 90,
+        },
+    )
+    .await
+    .expect("retention");
     assert!(
         store::db_statements(&db, old, 10)
             .await

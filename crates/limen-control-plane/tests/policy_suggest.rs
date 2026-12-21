@@ -67,7 +67,11 @@ struct Rig {
 }
 
 async fn rig() -> Option<Rig> {
-    let h = Harness::start().await?;
+    rig_with(&[]).await
+}
+
+async fn rig_with(flags: &[String]) -> Option<Rig> {
+    let h = Harness::start_with(flags).await?;
     h.set_policy(&[("p.yaml", POLICY)]);
     let (_, proxy) = h.enroll_proxy().await;
     let ch = h.channel(Some(proxy));
@@ -242,6 +246,19 @@ async fn short_history_and_bad_windows_are_refused() {
         let err = r.suggest(&r.admin, bad).await.expect_err("bad window");
         assert_eq!(err.code(), Code::InvalidArgument, "{bad}: {err}");
     }
+}
+
+/// Sessions past `--session-retention` are deleted, so a longer window would
+/// call access unused that only has no history left (ADR-0060).
+#[tokio::test]
+async fn a_window_longer_than_sessions_are_kept_is_refused() {
+    let Some(r) = rig_with(&["--session-retention=100d".to_owned()]).await else {
+        return;
+    };
+    r.suggest(&r.admin, 100).await.expect("all of it is kept");
+    let err = r.suggest(&r.admin, 101).await.expect_err("not all kept");
+    assert_eq!(err.code(), Code::FailedPrecondition, "{err}");
+    assert!(err.message().contains("--session-retention"), "{err}");
 }
 
 #[tokio::test]

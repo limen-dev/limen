@@ -476,6 +476,30 @@ pub struct Config {
     #[arg(long, env = "LIMEN_BREAK_GLASS_WEBHOOK_URL", value_parser = parse_secret)]
     pub break_glass_webhook_url: Option<Secret<String>>,
 
+    /// How long the database keeps what was done: recent events, SQL
+    /// statements, Kubernetes and web requests (ADR-0060). At least `1d`, at
+    /// most `--session-retention`; `0s` keeps them for ever. The audit sinks
+    /// have their own retention.
+    #[arg(long, env = "LIMEN_ACTIVITY_RETENTION", value_parser = parse_duration_or_zero, default_value = "30d")]
+    pub activity_retention: Duration,
+
+    /// How long the database keeps ended sessions, for the console, reports
+    /// and access reviews (ADR-0060). At least `90d`; `0s` keeps them for ever.
+    /// Recordings are in the audit bucket and are not touched.
+    #[arg(long, env = "LIMEN_SESSION_RETENTION", value_parser = parse_duration_or_zero, default_value = "400d")]
+    pub session_retention: Duration,
+
+    /// How long the database keeps finished access requests, grants, reviews,
+    /// overrides, lifted locks and self-test runs (ADR-0060). `0s` keeps them
+    /// for ever. An evidence pack can cover 400 days.
+    #[arg(long, env = "LIMEN_EVIDENCE_RETENTION", value_parser = parse_duration_or_zero, default_value = "400d")]
+    pub evidence_retention: Duration,
+
+    /// How long the database keeps decided policy changes (ADR-0060). `0s`
+    /// keeps them for ever.
+    #[arg(long, env = "LIMEN_POLICY_CHANGE_RETENTION", value_parser = parse_duration_or_zero, default_value = "90d")]
+    pub policy_change_retention: Duration,
+
     /// How long the console and `limen audit search` keep events and
     /// recording text searchable (ADR-0026). Older history stays in the sinks.
     #[arg(long, env = "LIMEN_SEARCH_RETENTION", value_parser = parse_duration, default_value = "30d")]
