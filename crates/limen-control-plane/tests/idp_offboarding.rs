@@ -129,6 +129,65 @@ async fn a_deactivated_person_loses_their_login() {
     assert_eq!(kept, 0, "the sealed token is dropped with the login");
 }
 
+async fn locked(h: &Harness) -> bool {
+    limen_control_plane::db::is_locked(&h.state.db, ADMIN)
+        .await
+        .expect("lock check")
+}
+
+#[tokio::test]
+async fn a_refused_older_login_ends_without_locking_someone_who_signed_in_again() {
+    // Long enough that both logins are in place before the first check.
+    let flags = [key_flag(), "--idp-check-interval=5s".to_owned()];
+    let Some(h) = Harness::start_with(&flags).await else {
+        return;
+    };
+    let (_, proxy) = h.enroll_proxy().await;
+    // The older login's token is one the IdP no longer accepts.
+    let (_, old) = h
+        .login_with_refresh(ADMIN, &["admins"], "used-up-by-the-next-sign-in")
+        .await
+        .expect("login");
+    let refresh = h.idp.issue_refresh_token(ADMIN, &["admins"]);
+    let (_, new) = h
+        .login_with_refresh(ADMIN, &["admins"], &refresh)
+        .await
+        .expect("second login");
+
+    eventually("the older login to be ended", || async {
+        !alive(&h, &proxy, &old).await
+    })
+    .await;
+    // Past the newer login's own check.
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert!(alive(&h, &proxy, &new).await, "the newer login stays");
+    assert!(!locked(&h).await);
+    let ended = events(&h, EventKind::IdpOffboard).await;
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].data["deactivated"], false);
+    assert_eq!(status(&h).await, "ok");
+}
+
+#[tokio::test]
+async fn a_deactivated_person_with_two_logins_loses_both_and_is_locked() {
+    let Some(h) = start(&[]).await else { return };
+    let (_, proxy) = h.enroll_proxy().await;
+    let mut certs = Vec::new();
+    for _ in 0..2 {
+        let refresh = h.idp.issue_refresh_token(ADMIN, &["admins"]);
+        let (_, cert) = h
+            .login_with_refresh(ADMIN, &["admins"], &refresh)
+            .await
+            .expect("login");
+        certs.push(cert);
+    }
+    h.idp.deactivate(ADMIN);
+    eventually("the lock", || locked(&h)).await;
+    for cert in &certs {
+        assert!(!alive(&h, &proxy, cert).await);
+    }
+}
+
 #[tokio::test]
 async fn losing_a_group_ends_the_login_but_does_not_lock() {
     let Some(h) = start(&[]).await else { return };
