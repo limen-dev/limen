@@ -121,6 +121,12 @@ impl Settings {
         self.credentials.get(resource)?.get(user)
     }
 
+    /// The TLS settings for a connection test: the same trust, no client
+    /// certificate (a test doesn't log in).
+    pub(crate) fn probe_tls(&self) -> Option<Arc<rustls::ClientConfig>> {
+        client_config(self.roots.clone()?, None).ok().map(Arc::new)
+    }
+
     /// Open the connection to `endpoint` (`host:port`), with TLS if asked.
     pub async fn dial(
         &self,

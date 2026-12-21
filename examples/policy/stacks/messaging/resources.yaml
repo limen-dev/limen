@@ -1,8 +1,10 @@
+# The limen.io labels say where a resource is, for the console to show. These run
+# in local containers and say AWS so the lists look real; drop or correct them in a copy.
 kind: resource
 version: v1
 metadata:
   name: events-rabbit-staging
-  labels: { env: staging, team: platform }
+  labels: { env: staging, team: platform, limen.io/source: ec2, limen.io/region: eu-west-1 }
 spec:
   # Dev: plain AMQP and a broker user the worker holds. Amazon MQ would be
   # `tls: true` (the default) on port 5671 with `aws: true`.
@@ -13,7 +15,7 @@ kind: resource
 version: v1
 metadata:
   name: events-kafka-staging
-  labels: { env: staging, team: platform }
+  labels: { env: staging, team: platform, limen.io/source: ec2, limen.io/region: eu-west-1 }
 spec:
   # Dev: a three-broker cluster, SASL/PLAIN over plain TCP. MSK would be
   # `tls: true` (the default) with `aws: true` and `sasl: aws-msk-iam`.
@@ -24,7 +26,7 @@ kind: resource
 version: v1
 metadata:
   name: events-kafka-scram
-  labels: { env: staging, team: platform }
+  labels: { env: staging, team: platform, limen.io/source: ec2, limen.io/region: eu-west-1 }
 spec:
   kafka: { endpoint: "kafka-1:9092", tls: false, sasl: scram-sha-512 }
   worker_selector: { pool: dev }

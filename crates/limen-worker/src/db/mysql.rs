@@ -698,6 +698,31 @@ async fn connect_upstream_checked(cfg: &DbSessionConfig, hello: &ClientHello) ->
     }
 }
 
+/// The packet that asks for TLS before the login.
+fn ssl_request(flags: u32, charset: u8) -> Vec<u8> {
+    let mut req = Vec::with_capacity(32);
+    req.extend_from_slice(&flags.to_le_bytes());
+    req.extend_from_slice(&0x0100_0000u32.to_le_bytes());
+    req.push(charset);
+    req.extend_from_slice(&[0u8; 23]);
+    req
+}
+
+/// Read the greeting and ask for TLS, for a connection that won't log in.
+/// Whether the server offers it; after `true` it expects the handshake.
+pub(super) async fn ask_tls(tcp: &mut tokio::net::TcpStream) -> std::io::Result<bool> {
+    let greeting = read_packet(tcp).await?;
+    let hello =
+        parse_server_hello(&greeting.payload).map_err(|e| std::io::Error::other(e.to_string()))?;
+    if hello.caps & SSL == 0 {
+        return Ok(false);
+    }
+    let payload = ssl_request(PROTOCOL_41 | SECURE_CONNECTION | SSL, 45);
+    let seq = greeting.seq.wrapping_add(1);
+    write_packet(tcp, &Packet { seq, payload }).await?;
+    Ok(true)
+}
+
 pub(super) async fn connect_upstream(
     target: &Target,
     login: &Login<'_>,
@@ -732,12 +757,8 @@ pub(super) async fn connect_upstream(
         ));
     }
     flags |= SSL;
-    let mut req = Vec::with_capacity(32);
-    req.extend_from_slice(&flags.to_le_bytes());
-    req.extend_from_slice(&0x0100_0000u32.to_le_bytes());
-    req.push(charset);
-    req.extend_from_slice(&[0u8; 23]);
-    write_packet(&mut tcp, &Packet { seq, payload: req }).await?;
+    let payload = ssl_request(flags, charset);
+    write_packet(&mut tcp, &Packet { seq, payload }).await?;
     seq = seq.wrapping_add(1);
     let io = target.start_tls(tcp).await?;
     finish_login(login, io, hello, flags, charset, seq, true).await

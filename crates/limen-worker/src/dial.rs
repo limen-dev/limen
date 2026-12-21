@@ -33,6 +33,18 @@ pub async fn connect(address: &str, guard: Option<&Delegated>) -> io::Result<Tcp
     Err(last.unwrap_or_else(|| refused(format!("{address} has no address this resource may use"))))
 }
 
+/// The addresses a connection test may try for `address`: what it resolves
+/// to, less what `guard` forbids (`PermissionDenied` when that is all).
+pub(crate) async fn addresses(
+    address: &str,
+    guard: Option<&Delegated>,
+) -> io::Result<Vec<SocketAddr>> {
+    match guard {
+        Some(guard) => allowed(address, guard).await,
+        None => Ok(tokio::net::lookup_host(address).await?.collect()),
+    }
+}
+
 /// The addresses `address` resolves to that `guard` allows, in resolver order.
 async fn allowed(address: &str, guard: &Delegated) -> io::Result<Vec<SocketAddr>> {
     let (host, port) =

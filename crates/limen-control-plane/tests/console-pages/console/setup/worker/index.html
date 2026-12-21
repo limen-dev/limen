@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="darkreader-lock">
+<title>Add PostgreSQL: Worker · Limen</title>
+<link rel="icon" href="/console/static/logo-mark.svg?v=1c21237cc31a" type="image/svg+xml">
+<link rel="preload" href="/console/static/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/console/static/console.css?v=1c21237cc31a">
+<script src="/console/static/console.js?v=1c21237cc31a"></script>
+
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="sidebar-head">
+      <a class="brand" href="/console/">
+        <img class="logo-light" src="/console/static/logo-mark.svg?v=1c21237cc31a" alt="" width="26" height="26">
+        <img class="logo-dark" src="/console/static/logo-mark-dark.svg?v=1c21237cc31a" alt="" width="26" height="26">
+        <span>Limen</span>
+      </a>
+      <button type="button" class="sidebar-toggle" aria-controls="nav" aria-expanded="true" aria-label="Collapse the sidebar"><svg class="i ic-close"><use href="/console/static/icons.svg?v=1c21237cc31a#panel-left-close"/></svg><svg class="i ic-open"><use href="/console/static/icons.svg?v=1c21237cc31a#panel-left-open"/></svg></button>
+    </div>
+    <nav class="nav" id="nav" aria-label="Main">
+      <a href="/console/"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#layout-dashboard"/></svg><span>Overview</span></a>
+      <a href="/console/resources" aria-current="page"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#database"/></svg><span>Resources</span></a>
+      <a href="/console/sessions"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#terminal"/></svg><span>Sessions</span></a>
+      <a href="/console/access"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#key-round"/></svg><span>Access</span></a>
+      
+      <div class="nav-group" data-group="approvals">
+        <button type="button" class="nav-label nav-toggle" aria-expanded="true" aria-controls="nav-approvals"><span>Approvals</span><svg class="i chev"><use href="/console/static/icons.svg?v=1c21237cc31a#chevron-right"/></svg></button>
+        <div class="nav-items" id="nav-approvals">
+          <a href="/console/changes"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#file-diff"/></svg><span>Policy changes</span></a>
+          <a href="/console/reviews"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#shield-check"/></svg><span>Reviews</span></a>
+        </div>
+      </div>
+      
+      
+      <div class="nav-group" data-group="record">
+        <button type="button" class="nav-label nav-toggle" aria-expanded="true" aria-controls="nav-record"><span>Record</span><svg class="i chev"><use href="/console/static/icons.svg?v=1c21237cc31a#chevron-right"/></svg></button>
+        <div class="nav-items" id="nav-record">
+          <a href="/console/audit"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#activity"/></svg><span>Audit trail</span></a>
+          <a href="/console/controls"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#shield-check"/></svg><span>Controls</span></a>
+          <a href="/console/dashboards"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#chart-column"/></svg><span>Dashboards</span></a>
+        </div>
+      </div>
+      
+      
+      <div class="nav-group" data-group="administration">
+        <button type="button" class="nav-label nav-toggle" aria-expanded="true" aria-controls="nav-administration"><span>Administration</span><svg class="i chev"><use href="/console/static/icons.svg?v=1c21237cc31a#chevron-right"/></svg></button>
+        <div class="nav-items" id="nav-administration">
+          <a href="/console/users"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#users"/></svg><span>Users</span></a>
+          <a href="/console/bots"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#bot"/></svg><span>Bots</span></a>
+          <a href="/console/workers"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#server"/></svg><span>Workers</span></a>
+          <a href="/console/clouds"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#cloud"/></svg><span>Cloud accounts</span></a>
+          <a href="/console/policy"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#scroll-text"/></svg><span>Policy</span></a>
+          <a href="/console/simulator"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#play"/></svg><span>Access simulator</span></a>
+          <a href="/console/integrations"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#plug"/></svg><span>Integrations</span></a>
+        </div>
+      </div>
+      
+    </nav>
+    <div class="sidebar-foot">
+      <button type="button" class="secondary palette-open" data-palette-open aria-keyshortcuts="Control+K Meta+K" title="Jump to a page or a resource"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#search"/></svg><span>Jump to</span><kbd aria-hidden="true">Ctrl K</kbd></button>
+      <div class="theme" role="group" aria-label="Theme">
+        <button type="button" class="secondary" data-theme-set="system" aria-pressed="false" title="Match the system"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#monitor"/></svg></button>
+        <button type="button" class="secondary" data-theme-set="light" aria-pressed="false" title="Light"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#sun"/></svg></button>
+        <button type="button" class="secondary" data-theme-set="dark" aria-pressed="false" title="Dark"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#moon"/></svg></button>
+      </div>
+      <form method="post" action="/console/logout" class="me">
+        <span class="avatar av-2" aria-hidden="true">R</span>
+        <span class="me-text"><span class="me-name" title="root">root</span><br><span class="me-role">Administrator</span></span>
+        <input type="hidden" name="csrf" value="fixture">
+        <button type="submit" class="link" title="Sign out" aria-label="Sign out"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#log-out"/></svg></button>
+      </form>
+    </div>
+  </aside>
+  <div class="main">
+    <main>
+
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/console/resources">Resources</a><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#chevron-right"/></svg><a href="/console/setup">Add resource</a><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#chevron-right"/></svg><span aria-current="page">PostgreSQL</span></nav>
+<div class="page-head"><div class="title-row">
+  <span class="kind lg k-postgres"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#k-postgres"/></svg></span>
+  <div><h1>Add PostgreSQL</h1><p class="sub">Nothing is saved until the last step.</p></div>
+</div></div>
+<ol class="setup-steps" aria-label="Steps"><li class="done"><span>1</span>Target</li><li aria-current="step"><span>2</span>Worker</li><li><span>3</span>Prepare the target</li><li><span>4</span>Access</li><li><span>5</span>Review</li></ol>
+
+
+<div class="card">
+<form method="post" action="/console/setup/postgres" class="stack wide setup-form">
+  <input type="hidden" name="csrf" value="fixture">
+  <input type="hidden" name="endpoint" value="db.internal:5432">
+  <input type="hidden" name="identities" value="limen_read = limen-read@acme-prod.iam.gserviceaccount.com">
+  <input type="hidden" name="labels" value="env=guided">
+  <input type="hidden" name="name" value="guided-postgres-gcp">
+  <input type="hidden" name="on" value="gcp">
+  <input type="hidden" name="password_dir" value="/etc/limen/db">
+  <input type="hidden" name="tls_ca_file" value="/etc/limen/ca.pem">
+  
+  <h2>Worker</h2>
+
+  
+  <p class="hint">A worker connects to the target from inside its network. Only workers whose labels include all of these may serve it.</p>
+  <label><span>Worker labels <span class="hint">one <code>key=value</code> per line. Empty means any worker.</span></span>
+    <textarea name="selector" rows="3" class="mono" spellcheck="false" placeholder="pool=dev"></textarea>
+    </label>
+  <div class="row"><button type="submit" name="go" value="worker" class="secondary">Check</button></div>
+  <p><span class="pill warn">no match</span> No connected worker has these labels, so nothing could serve it yet.</p>
+  <div class="table-wrap"><table class="setup-workers">
+    <thead><tr><th>Worker</th><th>Labels</th><th>Status</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
+    <tbody><tr><td class="mono">worker-f6edd7ff482c</td>
+      <td><div class="chips"><span class="chip">pool=dev</span></div></td>
+      <td><span class="pill">offline</span> <span class="pill ok">matches</span></td>
+      <td class="actions"><button type="submit" name="go" value="use:worker-f6edd7ff482c" class="secondary" formnovalidate>Use its labels</button></td></tr></tbody>
+  </table></div>
+  <p class="hint">No worker near the target? <a href="/console/workers" target="_blank" rel="noopener">Create a join token</a> with these labels (opens a new tab), start the worker, then come back.</p>
+
+  
+
+  <div class="row">
+    <button type="submit" name="go" value="prepare">Continue<svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#arrow-right"/></svg></button>
+    
+    <button type="submit" name="go" value="target" class="secondary" formnovalidate><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#arrow-left"/></svg>Back</button>
+  </div>
+</form>
+</div>
+
+    </main>
+    
+    <form method="post" action="/console/favourites" class="save-view" data-save-view hidden>
+      <input type="hidden" name="csrf" value="fixture"><input type="hidden" name="kind" value="view"><input type="hidden" name="action" value="add"><input type="hidden" name="target" value=""><input type="hidden" name="back" value="">
+      <label><span class="muted">Save this view as</span> <input type="text" name="label" maxlength="60" placeholder="A name"></label>
+      <button type="submit" class="secondary">Save view</button>
+    </form>
+    
+    <div class="foot">Limen 0.1.0-rc.2 · policy v6</div>
+  </div>
+</div>
+</body>
+</html>

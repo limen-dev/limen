@@ -377,6 +377,9 @@ async fn caches_and_brokers_are_found_on_google_cloud() {
         }
     }
     assert_eq!(proposed(&d, &scan, 2).spec["redis"]["iam_auth"], false);
+    // Memorystore for Valkey, and the older Memorystore for Redis.
+    assert_eq!(proposed(&d, &scan, 0).spec["redis"]["engine"], "valkey");
+    assert!(proposed(&d, &scan, 2).spec["redis"]["engine"].is_null());
 }
 
 #[tokio::test]

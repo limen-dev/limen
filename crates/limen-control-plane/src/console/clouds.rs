@@ -241,7 +241,7 @@ pub struct GroupTab {
 
 impl DiscoveredView {
     fn new(i: &DiscoveredInfo) -> Self {
-        let (icon, kclass) = super::views::kind_icon(&i.kind);
+        let (icon, kclass) = super::views::kind_icon(&i.product);
         let mut labels: Vec<String> = i
             .labels
             .iter()
@@ -254,7 +254,7 @@ impl DiscoveredView {
             place: format!("{} · {}", i.region, i.account),
             key: i.key.clone(),
             name: i.name.clone(),
-            kind: i.kind.clone(),
+            kind: i.product.clone(),
             icon,
             kclass,
             tone: match (i.state.as_str(), i.change_pending) {

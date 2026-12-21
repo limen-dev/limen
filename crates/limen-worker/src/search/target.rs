@@ -93,6 +93,20 @@ struct RawEntry {
 }
 
 impl Settings {
+    /// The TLS settings for a connection test: the same trust, no client
+    /// certificate (a test doesn't log in).
+    pub(crate) fn probe_tls(&self) -> Option<Arc<rustls::ClientConfig>> {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let builder = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .ok()?;
+        Some(Arc::new(
+            builder
+                .with_root_certificates(self.roots.clone()?)
+                .with_no_client_auth(),
+        ))
+    }
+
     /// Read the CA bundle and the credentials file named in the worker's config.
     pub fn load(ca_file: Option<&Path>, credentials_file: Option<&Path>) -> anyhow::Result<Self> {
         let roots = match ca_file {

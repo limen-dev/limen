@@ -202,6 +202,10 @@
           "description": "`host:port`.",
           "type": "string"
         },
+        "engine": {
+          "$ref": "#/$defs/MysqlEngine",
+          "description": "`mysql` targets: which server it is, for people to read. Limen treats\nboth alike. Left out of the snapshot when it is MySQL, since components\nfrom before this setting reject it."
+        },
         "iam_auth": {
           "default": true,
           "type": "boolean"
@@ -457,6 +461,14 @@
       ],
       "type": "object"
     },
+    "MysqlEngine": {
+      "description": "The server behind a `mysql` resource.",
+      "enum": [
+        "mysql",
+        "mariadb"
+      ],
+      "type": "string"
+    },
     "Provider": {
       "enum": [
         "aws",
@@ -481,6 +493,14 @@
       },
       "type": "object"
     },
+    "RedisEngine": {
+      "description": "The server behind a `redis` resource.",
+      "enum": [
+        "redis",
+        "valkey"
+      ],
+      "type": "string"
+    },
     "RedisTarget": {
       "additionalProperties": false,
       "properties": {
@@ -501,6 +521,10 @@
         },
         "endpoint": {
           "type": "string"
+        },
+        "engine": {
+          "$ref": "#/$defs/RedisEngine",
+          "description": "Which server it is, for people to read: Limen treats both alike. Left\nout of the snapshot when it is Redis, since components from before this\nsetting reject it. Upgrade them all before using it."
         },
         "iam_auth": {
           "default": true,

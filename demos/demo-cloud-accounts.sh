@@ -90,11 +90,14 @@ for d in "$AWS" "$GCP" "$AZURE"; do printf '  %-46s %s\n' "$d" "$(found "$d")"; 
 pass "AWS, Google Cloud and Azure: machines, clusters, databases, caches and brokers, from each account's own worker"
 
 step "Nothing found is reachable until an admin accepts it"
-gke="$(key "$GCP" gke apps)"
-[ "$(state_of "$gke")" = pending ] || fail "the GKE cluster should wait for review"
-limen admin discovery accept "$gke" --note "demo: GKE cluster" >/dev/null || fail "accept the GKE cluster"
-[ "$(state_of "$gke")" = accepted ] || fail "the GKE cluster was not accepted"
-pass "the GKE cluster waited, and is a resource once accepted"
+for k in "$(key "$AWS" eks platform)" "$(key "$GCP" gke apps)" "$(key "$AZURE" aks platform)"; do
+  [ "$(state_of "$k")" = accepted ] || fail "setup.sh should have accepted $k"
+done
+billing="$(key "$AWS" rds billing)"
+[ "$(state_of "$billing")" = pending ] || fail "the billing database should wait for review"
+limen admin discovery accept "$billing" --note "demo: billing" >/dev/null || fail "accept the billing database"
+[ "$(state_of "$billing")" = accepted ] || fail "the billing database was not accepted"
+pass "setup.sh accepted two of each cloud; the billing database waited, and is a resource once accepted"
 
 step "A machine whose SSH host key is unknown can't be accepted; one can be rejected"
 jobs="$(key "$GCP" gce jobs)"

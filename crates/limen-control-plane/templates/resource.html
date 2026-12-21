@@ -1,20 +1,22 @@
 {% extends "base.html" %}
 {% block title %}{{ name }}{% endblock %}
-{% block refresh %} data-refresh="10"{% endblock %}
+{% block refresh %} data-refresh="{% if let Some(t) = test %}{% if t.running %}2{% else %}10{% endif %}{% else %}10{% endif %}"{% endblock %}
 {% block content %}
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/console/resources">Resources</a><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#chevron-right"/></svg><span aria-current="page">{{ name }}</span></nav>
 <div class="page-head">
   <div class="title-row">
     <span class="kind lg {{ kclass }}"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#{{ icon }}"/></svg></span>
-    <div><h1>{{ name }}</h1><p class="sub">{{ kind }}{% if let Some(o) = origin %} · {{ o }}{% endif %}{% if !description.is_empty() %} · {{ description }}{% endif %}</p></div>
+    <div><h1>{{ name }}</h1><p class="sub">{{ product }}{% if let Some(o) = origin %} · {{ o }}{% endif %}{% if !description.is_empty() %} · {{ description }}{% endif %}</p></div>
   </div>
   <div class="row">
     <form method="post" action="/console/favourites" class="fav-form"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="kind" value="resource"><input type="hidden" name="target" value="{{ name }}"><input type="hidden" name="action" value="{% if starred %}remove{% else %}add{% endif %}"><input type="hidden" name="back" value="{{ here }}"><button type="submit" class="secondary icon-text{% if starred %} favourite{% endif %}" aria-pressed="{% if starred %}true{% else %}false{% endif %}"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#star"/></svg>Favourite</button></form>
     {% if can_request %}<a class="button" href="/console/access?resource={{ name }}"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#key-round"/></svg>Request access</a>{% endif %}
+    {% if editable %}<a class="button secondary" href="/console/setup/{{ kind }}?edit={{ path }}"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#file-diff"/></svg>Edit</a>{% endif %}
     <a class="button secondary" href="/console/resources"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#arrow-left"/></svg>All resources</a>
   </div>
 </div>
 
+{% if let Some(n) = notice %}<div class="notice"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#check"/></svg>{{ n }}</div>{% endif %}
 <div class="card status-strip">
   {% if let Some(h) = health %}<div><span class="muted">Status</span><span class="pill {{ h.pill() }}" title="{{ h.hint() }}">{{ h.label() }}</span></div>{% endif %}
   <div><span class="muted">Last used</span>{% if let Some(t) = last_used %}<time datetime="{{ t.iso }}" title="{{ t.text }}">{{ t.text }}</time>{% else %}<span class="muted">never</span>{% endif %}</div>
@@ -22,6 +24,21 @@
   {% if chrome.reads_record %}<div><span class="muted">Open now</span>{% if live.is_empty() %}<span>nobody</span>{% else %}<span class="pill live">{{ live.len() }} live</span>{% endif %}</div>{% endif %}
   <div class="strip-links"><a href="{{ sessions_href }}">{% if chrome.reads_record %}All sessions{% else %}Your sessions{% endif %}</a>{% if let Some(a) = audit_href %}<a href="{{ a }}">Audit trail</a>{% endif %}{% if let Some(h) = history_href %}<a href="{{ h }}">Change history</a>{% endif %}</div>
 </div>
+
+{% if chrome.is_admin %}
+<section class="card card-pad conn-test" id="test" aria-labelledby="test-h">
+  <div class="row">
+    <h2 id="test-h">Connection test</h2>
+    <form method="post" action="/console/resources/{{ path }}/test"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button type="submit" class="secondary"{% if let Some(t) = test %}{% if t.running %} disabled{% endif %}{% endif %}><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#plug"/></svg>Test connection</button></form>
+  </div>
+  {% if let Some(t) = test %}
+  <p role="status"><span class="pill {{ t.pill }}">{{ t.label }}</span> {{ t.detail }}</p>
+  <p class="hint">Asked by {{ t.by }} <time datetime="{{ t.at.iso }}" title="{{ t.at.text }}">{{ t.at.text }}</time>{% if let Some(w) = t.worker %}, run by worker <span class="mono">{{ w }}</span>{% endif %}. It tests the policy in force then.</p>
+  {% else %}
+  <p class="hint">A worker tries to reach the target and checks its host key or certificate. It doesn't log in.</p>
+  {% endif %}
+</section>
+{% endif %}
 
 <h2>Connect</h2>
 <div class="card connect-card">
