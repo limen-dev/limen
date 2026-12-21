@@ -8,6 +8,7 @@
 #
 #   demos/demo-phase5.sh          # resets the scale stack first (down -v)
 #   demos/demo-phase5.sh --keep   # reuse the running scale stack and leave it up
+#   demos/demo-phase5.sh --up     # only start the scale stack (scripts/load-test.py)
 #
 # One ephemeral replica is SIGTERMed while S3 is down, so its drain can't
 # finish and it hands the rest of its spool to a peer; the other drains
@@ -21,7 +22,11 @@
 # and hands off. See ADR-0020.
 set -euo pipefail
 keep=false
-[ "${1:-}" = "--keep" ] && keep=true
+up_only=false
+case "${1:-}" in
+  --keep) keep=true ;;
+  --up) keep=true up_only=true ;;
+esac
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 here="$root/deploy/compose"
@@ -119,6 +124,7 @@ for p in "${proxy_health[@]}"; do
   note "proxy :$p has tunnels from: $(curl -sf "http://localhost:$p/tunnels" | grep -o '"worker_name":"[^"]*"' | sort -u | cut -d'"' -f4 | tr '\n' ' ')"
 done
 pass "stack up, policy applied, 3 replicas registered"
+if $up_only; then exit 0; fi
 
 step "A long SSH session that prints a line every second ($ticks s)"
 "$here/scripts/dev-login.sh" "$DEVELOPER" >/dev/null

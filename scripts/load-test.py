@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Soak test for the scale stack: mixed sessions for a long time, with slow
-clients, large output and replicas being killed.
+"""Load test: many kinds of SSH session for a long time, on three control planes,
+proxies and workers, while they are stopped and killed one at a time.
 
-Needs the stack from `demos/demo-phase5.sh --keep` and a release `limen`
-(LIMEN_BIN). Only the standard library is used.
+    mise run load-test                    # 45 minutes
+    mise run load-test -- --minutes 10    # shorter
 
-    scripts/soak.py --minutes 60 --steady 40 --stalled 10 --bulk 4 --short 6
+It builds this checkout and starts the scale stack first (demos/demo-phase5.sh
+--up), and leaves the stack up. Only the standard library is used.
 
 Traffic:
   steady   one line a second for five minutes, then a new session
@@ -31,7 +32,7 @@ METRICS = [23081, 23082, 23083, 23444, 23454, 23464]
 BULK = 20 * 1024 * 1024
 
 a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-a.add_argument("--minutes", type=float, default=60)
+a.add_argument("--minutes", type=float, default=45)
 a.add_argument("--steady", type=int, default=40)
 a.add_argument("--stalled", type=int, default=10)
 a.add_argument("--bulk", type=int, default=4)
@@ -39,8 +40,11 @@ a.add_argument("--short", type=int, default=6)
 a.add_argument("--chaos", type=int, default=45, help="seconds between disruptions, 0 for none")
 a.add_argument("--max-disk-gb", type=float, default=15, help="stop after using this much of the host's disk")
 a.add_argument("--min-free-gb", type=float, default=30, help="stop with less than this free")
-a.add_argument("--out", default="soak.jsonl", help="samples and failures, one JSON object a line")
+a.add_argument("--out", default=f"{STATE}/load-test.jsonl", help="samples and failures, one JSON object a line")
 args = a.parse_args()
+
+if sp.run([f"{ROOT}/demos/demo-phase5.sh", "--up"]).returncode != 0:
+    sys.exit("the scale stack did not start")
 
 T0 = time.time()
 END = T0 + args.minutes * 60
@@ -68,7 +72,7 @@ def pick():
 
 
 def env(proxy):
-    return dict(os.environ, LIMEN_HOME=f"{STATE}/soak-{proxy}", LIMEN_SERVER=f"localhost:{PROXIES[proxy]}",
+    return dict(os.environ, LIMEN_HOME=f"{STATE}/load-{proxy}", LIMEN_SERVER=f"localhost:{PROXIES[proxy]}",
                 LIMEN_DEV_CA=f"{STATE}/internal-ca.pem", LIMEN_DEX_URL="http://localhost:25556")
 
 
@@ -114,10 +118,10 @@ def finish(kind, proxy, since, ok, why):
 def short():
     while not stop.is_set():
         proxy, since = pick(), time.time()
-        p = open_ssh(proxy, "echo soak-ok")
+        p = open_ssh(proxy, "echo load-ok")
         try:
             o, e = p.communicate(timeout=40)
-            ok, why = p.returncode == 0 and b"soak-ok" in o, e.decode(errors="replace")
+            ok, why = p.returncode == 0 and b"load-ok" in o, e.decode(errors="replace")
         except sp.TimeoutExpired:
             p.kill(); p.communicate()
             ok, why = False, "timed out after 40 s"
@@ -239,7 +243,8 @@ def relogin():
 
 
 if not login():
-    sys.exit("could not sign in: is the scale stack up?")
+    sys.exit("could not sign in to the scale stack")
+print(f"running for {args.minutes:g} minutes; details go to {args.out}", flush=True)
 threads = [threading.Thread(target=t, daemon=True) for t, n in
            ((steady, args.steady), (stalled, args.stalled), (bulk, args.bulk), (short, args.short),
             (sample, 1), (disk_guard, 1), (relogin, 1), (chaos, 1 if args.chaos else 0)) for _ in range(n)]
@@ -248,6 +253,8 @@ for t in threads:
 try:
     while time.time() < END and not stop.is_set():
         time.sleep(1)
+except KeyboardInterrupt:
+    print("stopping")
 finally:
     stop.set()
     for c in list(children):
@@ -268,6 +275,7 @@ if ms:
     print(f"new session: p50 {ms[len(ms)//2]:.2f}s p99 {ms[int(len(ms)*.99)]:.2f}s max {ms[-1]:.2f}s")
 print("disruptions:", len(chaos_log), "| failed short or bulk outside one:", len(unexplained))
 print("audit backlog:", f"drained in {drained} s" if drained is not None else f"NOT drained, {left:.0f} left")
+print("The scale stack is still up. To remove it and its data: docker compose -p limen-scale down -v")
 if aborted:
     print("stopped early, disk limit:", aborted[0])
     sys.exit(3)

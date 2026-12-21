@@ -37,7 +37,7 @@ LIMEN_TEST_AWS_ENDPOINT=http://localhost:15000 LIMEN_TEST_AWS_OPEN_ENDPOINT=http
   cargo test -p limen-worker --lib discovery::emulator
 ```
 
-The local dev stack needs a Docker-compatible runtime. OrbStack is recommended on macOS. `mise` tasks cover the common jobs (`mise tasks` lists them): `mise run stack` deploys the local dev stack (`deploy/compose/setup.sh`; put its flags after `--`; `stack-status` and `stack-down` show and remove it), `mise run website` runs the documentation site in dev mode (`website-stop` stops it, `website-build` runs its checks), `mise run install-cli` puts the CLI on your PATH (`scripts/install-cli.sh`, installs `limen` to `~/.local/bin`; re-run it after pulling to upgrade), `mise run check` and `mise run test` run the format, clippy and test commands below, and `mise run gen` and `gen-check` regenerate and check the generated files.
+The local dev stack needs a Docker-compatible runtime. OrbStack is recommended on macOS. `mise` tasks cover the common jobs (`mise tasks` lists them): `mise run stack` deploys the local dev stack (`deploy/compose/setup.sh`; put its flags after `--`; `stack-status` and `stack-down` show and remove it), `mise run website` runs the documentation site in dev mode (`website-stop` stops it, `website-build` runs its checks), `mise run install-cli` puts the CLI on your PATH (`scripts/install-cli.sh`, installs `limen` to `~/.local/bin`; re-run it after pulling to upgrade), `mise run check` and `mise run test` run the format, clippy and test commands below, `mise run load-test` loads a scaled-out stack while its parts are stopped and killed (45 minutes; run it after changing proxies, workers or sessions), and `mise run gen` and `gen-check` regenerate and check the generated files.
 
 
 ## Commits
