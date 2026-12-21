@@ -44,6 +44,8 @@ pub(crate) const PUMP_WAIT: std::time::Duration = std::time::Duration::from_secs
 pub(crate) const WORKER_DRAIN: &str = "worker_drain";
 /// The `session.end` reason for a session that reached its `max_session_ttl`.
 const MAX_TTL: &str = "max_session_ttl reached";
+/// The session's recording reached `--max-recording-bytes`.
+const RECORDING_LIMIT: &str = "recording size limit reached";
 
 /// `guard` holds the session's slot under the worker's cap: dropped on any
 /// early return, otherwise moved into the session task.
@@ -277,6 +279,9 @@ pub(crate) async fn open(
             // The proxy's session.end carries this reason (`data.reason`).
             Ok(Ok(outcome)) if outcome.ended_by_drain => (WORKER_DRAIN.to_owned(), outcome),
             Ok(Ok(outcome)) if outcome.ended_by_deadline => (MAX_TTL.to_owned(), outcome),
+            Ok(Ok(outcome)) if outcome.ended_by_recording_limit => {
+                (RECORDING_LIMIT.to_owned(), outcome)
+            }
             Ok(Ok(outcome)) => ("ended".to_owned(), outcome),
             Ok(Err(e)) => (format!("error: {e}"), crate::ssh::SessionOutcome::default()),
             Err(_) => (
@@ -1139,6 +1144,7 @@ async fn admit_ssh(
     Ok(SshSessionConfig {
         tap: Some(worker.live.tap(&grant.session_id)),
         notify_observed,
+        recording_limit: worker.config.max_recording_bytes,
         recording_path: worker
             .recordings_dir()
             .join(format!("{}.cast", grant.session_id)),

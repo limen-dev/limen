@@ -189,6 +189,7 @@ impl AuditIngest for IngestService {
             .map_err(|e| internal("recording staging", e))?;
         let (mut session_id, mut claimed, mut hasher, mut bytes) =
             (String::new(), String::new(), Sha256::new(), 0u64);
+        let mut incomplete = false;
         let result: Result<(), Status> = async {
             while let Some(chunk) = stream.next().await {
                 let chunk = chunk?;
@@ -205,6 +206,7 @@ impl AuditIngest for IngestService {
                 file.write_all(&chunk.data)
                     .await
                     .map_err(|e| internal("recording staging", e))?;
+                incomplete |= chunk.incomplete;
                 if !chunk.sha256.is_empty() {
                     claimed = chunk.sha256;
                 }
@@ -264,6 +266,9 @@ impl AuditIngest for IngestService {
         let mut data = json!({ "recording_uri": uri, "sha256": digest, "bytes": bytes, "worker_id": worker.id });
         if let Some(name) = limen_core::names::from_labels(&worker.labels) {
             data["worker_name"] = json!(name);
+        }
+        if incomplete {
+            data["incomplete"] = json!(true);
         }
         self.0
             .audit

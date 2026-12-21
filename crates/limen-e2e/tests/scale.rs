@@ -709,6 +709,109 @@ async fn a_stalled_user_who_vanishes_frees_the_target() {
     .await;
 }
 
+// ---- Recordings that end early ----------------------------------------------
+
+/// One session can't fill the worker's disk: at the limit it ends, says why,
+/// and its recording is kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_ends_when_its_recording_is_full_and_the_recording_is_kept() {
+    let limit = "--max-recording-bytes=1048576";
+    let Some(c) = Box::pin(capped_deployment_with(&[5], &[limit])).await else {
+        eprintln!("SKIPPED: set LIMEN_TEST_DATABASE_URL to run end-to-end tests");
+        return;
+    };
+    let conn = c.ssh(c.d.proxy_addr, "web-1").await.expect("session");
+    let mut channel = conn.channel_open_session().await.expect("channel");
+    channel.exec(true, "flood").await.expect("exec");
+    let mut got = 0;
+    let ended = tokio::time::timeout(Duration::from_secs(20), async {
+        while let Some(m) = channel.wait().await {
+            if let russh::ChannelMsg::Data { data } = m {
+                got += data.len();
+            }
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "the session ends");
+    assert!(
+        (500_000..=1_048_576).contains(&got),
+        "{got} bytes reached the user"
+    );
+    let worker = c.workers[0].worker.id();
+    eventually(
+        Duration::from_secs(20),
+        "session.end says why, and the recording is stored",
+        || async {
+            c.ends_on(&worker).iter().any(|e| {
+                e["data"]["reason"] == "recording size limit reached" && c.recording_stored(e)
+            })
+        },
+    )
+    .await;
+}
+
+/// A worker that is killed leaves the recordings of its open sessions
+/// unfinished. The next start uploads what they hold, marked as incomplete.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restarted_worker_uploads_the_recordings_a_crash_cut_off() {
+    let Some(c) = Box::pin(capped_deployment(&[5])).await else {
+        eprintln!("SKIPPED: set LIMEN_TEST_DATABASE_URL to run end-to-end tests");
+        return;
+    };
+    let admin_user = c.d.login(ADMIN, &["admins"]).await.expect("admin");
+    let token = AdminClient::new(c.d.proxy_channel(Some(admin_user)))
+        .create_join_token(CreateJoinTokenRequest {
+            kind: "worker".into(),
+            ttl_seconds: 600,
+            labels: HashMap::from([("pool".to_owned(), "dev".to_owned())]),
+            dns_names: vec![],
+            name: String::new(),
+        })
+        .await
+        .expect("token")
+        .into_inner()
+        .token;
+    // What a killed worker leaves in its data directory.
+    let session = uuid::Uuid::now_v7().to_string();
+    let recordings = c.d.dir.path().join("crashed/recordings");
+    std::fs::create_dir_all(&recordings).expect("dir");
+    std::fs::write(
+        recordings.join(format!("{session}.cast.part")),
+        "{\"version\":3,\"term\":{\"cols\":80,\"rows\":24}}\n[0.1,\"o\",\"before the crash\"]\n[0.2,\"o\",\"to",
+    )
+    .expect("part");
+    let _worker = c.d.start_worker(&token, "crashed").await;
+    eventually(
+        Duration::from_secs(20),
+        "the recording is uploaded, as incomplete",
+        || async {
+            c.audit().iter().any(|e| {
+                e["kind"] == "session.recording"
+                    && e["session_id"] == session.as_str()
+                    && e["data"]["incomplete"] == true
+            })
+        },
+    )
+    .await;
+    let event = c
+        .audit()
+        .into_iter()
+        .find(|e| e["session_id"] == session.as_str())
+        .expect("event");
+    let path = event["data"]["recording_uri"]
+        .as_str()
+        .and_then(|u| u.strip_prefix("file://"))
+        .expect("file uri");
+    let cast = std::fs::read_to_string(path).expect("recording");
+    assert!(cast.contains("before the crash") && !cast.contains("\"to"));
+    eventually(
+        Duration::from_secs(5),
+        "nothing is left on the worker",
+        || async { std::fs::read_dir(&recordings).expect("dir").count() == 0 },
+    )
+    .await;
+}
+
 // ---- Worker drain on scale-in -----------------------------------------------
 
 /// Workers that drain for longer than any of these tests runs.

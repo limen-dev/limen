@@ -77,6 +77,11 @@ run = [
 description = "Run the workspace tests. Integration tests need the stack's postgres, kms and s3 services (see CONTRIBUTING.md)"
 run = "cargo test --workspace --all-features --locked"
 
+[tasks.load-test]
+description = "Start the scale stack and load it with SSH sessions while replicas are stopped and killed; 45 minutes, or e.g. -- --minutes 10"
+raw = true
+run = "python3 scripts/load-test.py"
+
 [tasks.gen]
 description = "Regenerate the generated files: CLI reference, Grafana dashboards and alerts, dev users. CI fails when they are stale"
 run = [

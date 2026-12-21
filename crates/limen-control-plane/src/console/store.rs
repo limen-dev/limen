@@ -1109,12 +1109,21 @@ pub async fn project_events(db: &Db, events: &[limen_audit::Event]) -> Result<()
             }
             EventKind::SessionRecording => {
                 sqlx::query(
-                    "INSERT INTO sessions (session_id, username, recording_uri) VALUES ($1, $2, $3)
-                     ON CONFLICT (session_id) DO UPDATE SET recording_uri = COALESCE(sessions.recording_uri, EXCLUDED.recording_uri)",
+                    "INSERT INTO sessions (session_id, username, recording_uri, recording_sha256) VALUES ($1, $2, $3, $4)
+                     ON CONFLICT (session_id) DO UPDATE SET
+                       recording_uri = COALESCE(sessions.recording_uri, EXCLUDED.recording_uri),
+                       recording_sha256 = COALESCE(sessions.recording_sha256, EXCLUDED.recording_sha256)",
                 )
                 .bind(session_id)
                 .bind(&e.user)
                 .bind(text(&e.data, "recording_uri"))
+                // A session cut off with its worker has no hash in its
+                // `session.end`: the one of what was recovered is all there is.
+                .bind(
+                    (e.data["incomplete"] == true)
+                        .then(|| text(&e.data, "sha256"))
+                        .flatten(),
+                )
                 .execute(&mut *tx)
                 .await?;
             }

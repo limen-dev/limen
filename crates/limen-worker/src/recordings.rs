@@ -11,10 +11,38 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::watch;
 
 use crate::Worker;
-use crate::recording::sha256_file;
+use crate::recording::{INCOMPLETE, salvage, sha256_file};
 
 const CHUNK: usize = 256 * 1024;
 const SCAN_EVERY: Duration = Duration::from_secs(5);
+
+/// Keep the recordings of sessions that were open when this worker last
+/// stopped without finishing them (killed, or out of memory): they are
+/// uploaded as incomplete. Called before the worker takes any session.
+pub(crate) fn recover(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut kept = 0u32;
+    for path in entries.filter_map(Result::ok).map(|e| e.path()) {
+        if !path.to_string_lossy().ends_with(".cast.part") {
+            continue;
+        }
+        match salvage(&path) {
+            Ok(true) => kept += 1,
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(recording = %path.display(), error = %e, "couldn't recover an unfinished recording");
+            }
+        }
+    }
+    if kept > 0 {
+        tracing::warn!(
+            recordings = kept,
+            "recovered recordings of sessions that were cut off when this worker last stopped"
+        );
+    }
+}
 
 /// Upload finished recordings every few seconds. When `shutdown` flips, one
 /// last pass (sessions are over by then), then return.
@@ -95,15 +123,18 @@ fn refused(e: &anyhow::Error) -> bool {
 }
 
 async fn upload(worker: &Worker, path: &Path) -> anyhow::Result<String> {
-    let session_id = path
+    let name = path
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or_default()
-        .to_owned();
+        .unwrap_or_default();
+    let (session_id, incomplete) = match name.strip_suffix(INCOMPLETE) {
+        Some(id) => (id.to_owned(), true),
+        None => (name.to_owned(), false),
+    };
     let sha = sha256_file(path)?;
     let file = tokio::fs::File::open(path).await?;
     let response = AuditIngestClient::new(worker.control_plane()?)
-        .upload_recording(chunks(file, session_id, sha))
+        .upload_recording(chunks(file, session_id, sha, incomplete))
         .await?;
     Ok(response.into_inner().uri)
 }
@@ -116,6 +147,7 @@ fn chunks(
     file: tokio::fs::File,
     session_id: String,
     sha: String,
+    incomplete: bool,
 ) -> impl futures::Stream<Item = RecordingChunk> + Send + 'static {
     futures::stream::unfold(Some(file), move |file| {
         let (session_id, sha) = (session_id.clone(), sha.clone());
@@ -128,6 +160,7 @@ fn chunks(
                         session_id,
                         data: Vec::new(),
                         sha256: sha,
+                        incomplete,
                     },
                     None,
                 )),
@@ -138,6 +171,7 @@ fn chunks(
                             session_id,
                             data: buf,
                             sha256: String::new(),
+                            incomplete: false,
                         },
                         Some(file),
                     ))
@@ -184,7 +218,9 @@ mod tests {
         let path = dir.path().join("s.cast");
         std::fs::write(&path, content).expect("write");
         let file = tokio::fs::File::open(&path).await.expect("open");
-        chunks(file, "s".into(), "abc".into()).collect().await
+        chunks(file, "s".into(), "abc".into(), false)
+            .collect()
+            .await
     }
 
     #[tokio::test]

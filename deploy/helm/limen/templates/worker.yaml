@@ -80,6 +80,7 @@ spec:
             - { name: LIMEN_PROXY_NAME, value: {{ $c.proxyName | default $dns | quote }} }
             - { name: LIMEN_CA_FILE, value: /etc/limen/internal-ca.pem }
             - { name: LIMEN_MAX_SESSIONS, value: {{ $c.maxSessions | quote }} }
+            - { name: LIMEN_MAX_RECORDING_BYTES, value: {{ $c.maxRecordingBytes | quote }} }
             - { name: LIMEN_DRAIN_TIMEOUT_SECS, value: {{ $c.drainTimeoutSecs | quote }} }
             - name: LIMEN_JOIN_TOKEN
               valueFrom: { secretKeyRef: { name: {{ $c.joinSecret | default $.Values.existingSecrets.workerJoin | quote }}, key: token } }
