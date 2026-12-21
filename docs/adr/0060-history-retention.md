@@ -1,6 +1,6 @@
 # ADR-0060: How long the database keeps history
 
-- Status: Proposed. The owner asked on 2026-12-21 for periodic cleanup with periods an admin can configure; the shape below is not yet accepted.
+- Status: Accepted (the owner asked for configurable periods and chose flags on 2026-12-21)
 
 ## Context
 A cleanup job already deleted events, SQL statements, Kubernetes and web requests after 30 days and decided policy changes after 90, but the periods were fixed in the code. Ended sessions, access requests, grants, reviews, overrides and lifted locks were never deleted, so those tables only grew.
