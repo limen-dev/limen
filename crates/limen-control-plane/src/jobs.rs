@@ -54,6 +54,14 @@ pub async fn cleanup(state: AppState, mut shutdown: watch::Receiver<bool>) {
             Ok(_) => {}
             Err(e) => tracing::warn!(error = %e, "trimming the search index failed"),
         }
+        let periods = crate::retention::Periods::of(&state.config);
+        match crate::retention::run(&state.db, &periods).await {
+            Ok(Some(n)) if n > 0 => {
+                tracing::info!(deleted = n, "deleted history past its retention");
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "deleting old history failed"),
+        }
         match crate::db::cleanup(&state.db).await {
             Ok(Some(n)) if n > 0 => tracing::info!(deleted = n, "cleaned up expired rows"),
             Ok(_) => {}

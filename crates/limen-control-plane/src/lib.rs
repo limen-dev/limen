@@ -25,6 +25,7 @@ pub mod policy_suggest;
 pub mod recovery;
 pub mod replay;
 pub mod replicas;
+pub mod retention;
 pub mod reviews;
 pub mod scim;
 pub mod search;
@@ -51,6 +52,9 @@ use state::{AppState, Limits, PolicyStore};
 /// load the policy, and open the audit sink.
 pub async fn build_state(config: Config) -> anyhow::Result<AppState> {
     config.check_cert_ttls().map_err(anyhow::Error::msg)?;
+    retention::Periods::of(&config)
+        .check()
+        .map_err(anyhow::Error::msg)?;
     config.idp_token_key().map_err(anyhow::Error::msg)?;
     config.check_stores().map_err(anyhow::Error::msg)?;
     config.check_ocsf().map_err(anyhow::Error::msg)?;

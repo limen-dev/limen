@@ -64,7 +64,11 @@ struct Fixture {
 }
 
 async fn start() -> Option<Fixture> {
-    let h = Harness::start_with(&[]).await?;
+    start_with(&[]).await
+}
+
+async fn start_with(flags: &[String]) -> Option<Fixture> {
+    let h = Harness::start_with(flags).await?;
     let (_, admin) = h.login(ADMIN, &["admins"]).await.expect("admin");
     let (_, proxy) = h.enroll_proxy().await;
     Some(Fixture { h, admin, proxy })
@@ -391,4 +395,19 @@ async fn a_replay_that_cannot_be_audited_does_not_run() {
             .iter()
             .all(|k| *k != EventKind::PolicyReplay)
     );
+}
+
+#[tokio::test]
+async fn a_window_longer_than_activity_is_kept_is_refused() {
+    let Some(f) = start_with(&["--activity-retention=7d".to_owned()]).await else {
+        return;
+    };
+    f.call(&f.admin, tightened(), true, 7)
+        .await
+        .expect("all of it is kept");
+    let err = f
+        .call(&f.admin, tightened(), true, 8)
+        .await
+        .expect_err("not all kept");
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition, "{err}");
 }

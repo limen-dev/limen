@@ -30,8 +30,6 @@ pub const SCHEDULER: &str = "selftest:scheduler";
 const MANUAL_GAP_SECS: f64 = 60.0;
 /// A run still `running` after this long belonged to a replica that died.
 const ABANDON_AFTER_MINS: i32 = 15;
-/// Runs are kept as long as the longest evidence-pack period.
-const RETENTION_DAYS: i32 = 400;
 /// The most a run waits after startup before the first scheduled run.
 const STARTUP_GRACE: Duration = Duration::from_secs(300);
 
@@ -443,19 +441,6 @@ pub async fn publish_metrics(state: &AppState) {
     }
 }
 
-/// Delete runs older than the longest evidence period.
-pub async fn prune(state: &AppState) {
-    if let Err(e) = sqlx::query(
-        "DELETE FROM selftest_runs WHERE started_at < now() - make_interval(days => $1) AND status <> 'running'",
-    )
-    .bind(RETENTION_DAYS)
-    .execute(&state.db)
-    .await
-    {
-        tracing::warn!(error = %e, "pruning old self-test runs failed");
-    }
-}
-
 /// Mark the runs this control plane started before it last stopped as
 /// abandoned: nothing will finish them. Called once at startup, before the API
 /// serves and the job starts, so it can never touch a run begun in this
@@ -507,9 +492,6 @@ pub async fn job(state: AppState, mut shutdown: watch::Receiver<bool>) {
         n = n.wrapping_add(1);
         if n.is_multiple_of(4) {
             publish_metrics(&state).await;
-        }
-        if n.is_multiple_of(240) {
-            prune(&state).await;
         }
     }
 }

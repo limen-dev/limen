@@ -17,6 +17,7 @@ pub mod locks {
     pub const CLEANUP_JOB: i64 = 0x4c49_4d45_4e00_0002;
     pub const REVIEW_SCHEDULE: i64 = 0x4c49_4d45_4e00_0003;
     pub const POLICY_WRITE: i64 = 0x4c49_4d45_4e00_0004;
+    pub const RETENTION_JOB: i64 = 0x4c49_4d45_4e00_0005;
 }
 
 /// Connections a replica's pool may hold unless told otherwise.
@@ -667,7 +668,8 @@ pub async fn release_nonce(db: &Db, nonce_hash: &[u8]) -> Result<(), sqlx::Error
 
 // ---- Housekeeping ----------------------------------------------------------
 
-/// Delete expired rows. Runs on one replica at a time (advisory lock).
+/// Delete expired working state. History has its own periods
+/// ([`crate::retention`]). Runs on one replica at a time (advisory lock).
 /// Returns `None` if another replica holds the lock.
 pub async fn cleanup(db: &Db) -> Result<Option<u64>, sqlx::Error> {
     let mut tx = db.begin().await?;
@@ -684,33 +686,11 @@ pub async fn cleanup(db: &Db) -> Result<Option<u64>, sqlx::Error> {
             .execute(&mut *tx)
             .await?
             .rows_affected();
-    // Decided changes stay readable for 90 days; their events stay in the
-    // audit trail.
-    deleted += sqlx::query(
-        "DELETE FROM policy_changes WHERE decided_at < now() - interval '90 days' \
-         AND state NOT IN ('pending', 'applying')",
-    )
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
     deleted += sqlx::query("DELETE FROM login_nonces WHERE expires_at < now()")
         .execute(&mut *tx)
         .await?
         .rows_affected();
     deleted += sqlx::query("DELETE FROM join_tokens WHERE expires_at < now() - interval '7 days'")
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-    deleted += sqlx::query("DELETE FROM audit_events WHERE at < now() - interval '30 days'")
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-    // The statement text of database sessions goes with the audit events it came from.
-    deleted += sqlx::query("DELETE FROM db_statements WHERE at < now() - interval '30 days'")
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-    deleted += sqlx::query("DELETE FROM kube_requests WHERE at < now() - interval '30 days'")
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -743,10 +723,6 @@ pub async fn cleanup(db: &Db) -> Result<Option<u64>, sqlx::Error> {
         .await?
         .rows_affected();
     deleted += sqlx::query("DELETE FROM web_app_handoffs WHERE expires_at < now()")
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-    deleted += sqlx::query("DELETE FROM web_requests WHERE at < now() - interval '30 days'")
         .execute(&mut *tx)
         .await?
         .rows_affected();

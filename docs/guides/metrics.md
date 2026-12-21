@@ -23,6 +23,7 @@ Every component (control plane, proxy, worker) serves Prometheus/OpenMetrics tex
 | `limen_audit_shipped_total`, `limen_audit_ship_errors_total` | counter | `consumer` | all |
 | `limen_audit_ocsf_events_total`, `limen_audit_ocsf_skipped_total` | counter | | control plane |
 | `limen_console_projection_skipped_total` | counter | | control plane |
+| `limen_retention_deleted_total` | counter | `table` | control plane |
 | `limen_ca_sign_seconds` | summary (quantiles) | `kind` (`x509`, `ssh`) | control plane |
 | `limen_ca_sign_errors_total` | counter | `kind` | control plane |
 | `limen_api_request_seconds` | histogram | `service` | control plane |
