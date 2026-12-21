@@ -953,19 +953,17 @@ async fn a_client_in_a_loop_is_paced_instead_of_flooding_the_trail() {
         assert!(ok(&h.client.run(ping()).await));
     }
     let burst = started.elapsed();
-    let after = std::time::Instant::now();
     for _ in 0..40 {
         assert!(ok(&h.client.run(ping()).await));
     }
-    // 40 more at 20 a second take about two seconds; none is refused or lost.
+    // 40 past the burst at 20 a second: about two seconds from the start,
+    // since the time the burst takes earns credit. None is refused or lost.
+    let total = started.elapsed();
+    assert!(total >= Duration::from_millis(1_800), "{total:?}");
+    // Paced from the first command, the burst alone would take five seconds.
     assert!(
-        after.elapsed() >= Duration::from_millis(1_800),
-        "{:?}",
-        after.elapsed()
-    );
-    assert!(
-        burst < after.elapsed() * 3,
-        "the burst was not paced: {burst:?}"
+        burst < Duration::from_secs(3),
+        "the burst was paced: {burst:?}"
     );
     assert_every_command_has_one_end(&h).await;
     assert_eq!(events(&h, "mongo.command").len(), 140);

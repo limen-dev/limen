@@ -279,11 +279,13 @@ async fn a_token_dex_refuses_ends_the_login_and_locks_until_the_next_sign_in() {
         "{:?}",
         ended[0].data
     );
-    assert!(
+    // The lock follows the end of the login.
+    eventually("the lock", || async {
         limen_control_plane::db::is_locked(&h.state.db, PERSON)
             .await
             .expect("lock")
-    );
+    })
+    .await;
 
     // Signing in at Dex again is the IdP vouching for them: the lock lifts.
     limen_login(&h, &dex, None).await;
