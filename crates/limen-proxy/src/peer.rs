@@ -125,7 +125,7 @@ impl WorkerTunnel for Forwarder {
                 NoWorker::Full => {
                     Status::resource_exhausted(format!("no capacity: {worker_id} is full"))
                 }
-                NoWorker::None => Status::unavailable(format!("no tunnel to {worker_id} here")),
+                NoWorker::None => limen_tunnel::refusal::no_tunnel(&worker_id),
             })?;
         // The worker verifies the grant inside the stream; this proxy only relays.
         let inbound = request.into_inner().map_while(Result::ok);
@@ -184,6 +184,15 @@ impl PeerState {
             .map(|(_, channel)| channel.clone())
     }
 
+    /// Read the registry again for the next session: a peer didn't hold a
+    /// tunnel it lists.
+    pub(crate) fn forget_tunnels(&self) {
+        *self
+            .tunnels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
     /// Drop every cached channel, so the next session to a peer dials with the
     /// current certificate. Sessions already open keep their own clone.
     pub(crate) fn forget_channels(&self) {
@@ -206,15 +215,22 @@ pub(crate) struct Remote {
 
 /// Find a worker whose labels satisfy `accept` and that is not in
 /// `exclude`, held by another proxy, chosen by [`p2c`] on the load the
-/// holding proxies last reported.
+/// holding proxies last reported. `gone` holds the (proxy, worker) pairs
+/// that turned out not to have a tunnel.
 pub(crate) async fn find(
     proxy: &Proxy,
     accept: impl Fn(&std::collections::BTreeMap<String, String>) -> bool,
     exclude: &[String],
+    gone: &[(String, String)],
 ) -> Result<Result<Remote, NoWorker>, Status> {
     let tunnels = registry(proxy).await?;
     let candidates: Vec<&PeerTunnel> = tunnels
         .iter()
+        .filter(|t| {
+            !gone
+                .iter()
+                .any(|(proxy, worker)| *proxy == t.proxy_id && *worker == t.worker_id)
+        })
         .filter(|t| eligible(t, &accept, exclude, |id| is_revoked(proxy, id)))
         .collect();
     if candidates.is_empty() {

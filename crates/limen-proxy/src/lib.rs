@@ -744,14 +744,17 @@ async fn policy_refresh(proxy: Proxy) {
     }
 }
 
-/// Tell the control plane which tunnels this proxy holds (ADR-0004).
+/// Tell the control plane which tunnels this proxy holds (ADR-0004). When the
+/// proxy starts to shut down it reports none, so its peers stop sending
+/// sessions here at once and not when the registry lease ends.
 async fn report_tunnels(proxy: Proxy, mut shutdown: watch::Receiver<bool>) {
     let mut tick = tokio::time::interval(Duration::from_secs(proxy.config.report_interval_secs));
-    loop {
+    let mut leaving = false;
+    while !leaving {
         tokio::select! {
             _ = tick.tick() => {}
             () = proxy.tunnels.changed.notified() => {}
-            _ = shutdown.changed() => return,
+            _ = shutdown.changed() => leaving = true,
         }
         #[allow(clippy::cast_precision_loss)]
         metrics::gauge!("limen_proxy_tunnels").set(proxy.tunnels.summaries().len() as f64);
@@ -759,6 +762,7 @@ async fn report_tunnels(proxy: Proxy, mut shutdown: watch::Receiver<bool>) {
             .tunnels
             .summaries()
             .into_iter()
+            .filter(|_| !leaving)
             .map(|t| TunnelReport {
                 worker_id: t.worker_id,
                 tunnel_id: t.tunnel_id,

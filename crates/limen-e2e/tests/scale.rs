@@ -611,6 +611,58 @@ async fn a_refusal_through_a_peer_is_retried_and_the_holder_frees_the_slot() {
     filler.abort();
 }
 
+/// The registry peers read is a little stale. A peer that no longer has the
+/// tunnel it lists doesn't fail the session: it goes another way. And a proxy
+/// that is stopping leaves the registry at once, not when its lease ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_without_the_tunnel_is_passed_over_and_a_stopping_one_leaves_the_registry() {
+    let Some(c) = Box::pin(capped_deployment_named(
+        &[50, 50],
+        &[],
+        &["--drain-timeout-secs=20"],
+        None,
+    ))
+    .await
+    else {
+        eprintln!("SKIPPED: set LIMEN_TEST_DATABASE_URL to run end-to-end tests");
+        return;
+    };
+    let (proxy_b, addr_b) = c.d.start_extra_proxy("proxy-b").await;
+    eventually(
+        Duration::from_secs(20),
+        "a session through proxy B, peered to A",
+        || async {
+            proxy_b.proxy.policy_version().is_some() && c.ssh(addr_b, "web-1").await.is_ok()
+        },
+    )
+    .await;
+
+    // A loses one of its two workers. B still has both listed (it reads the
+    // registry every 5 s), and picks between them at random.
+    let gone = c.workers[0].worker.id();
+    c.d.proxy().tunnels.remove_worker(&gone);
+    for i in 0..10 {
+        c.ssh(addr_b, "web-1")
+            .await
+            .unwrap_or_else(|e| panic!("session {i} right after the tunnel went: {e}"));
+    }
+
+    // A session keeps A draining, with a tunnel up. B stops seeing it anyway.
+    let held = c.ssh(c.d.proxy_addr, "web-1").await.expect("session on A");
+    let proxy_a = c.d.proxy.as_ref().expect("proxy");
+    proxy_a.begin_stop();
+    eventually(
+        Duration::from_secs(10),
+        "the stopping proxy is out of the registry",
+        || async {
+            matches!(c.ssh(addr_b, "web-1").await, Err(e) if e.contains("no worker is connected"))
+        },
+    )
+    .await;
+    assert!(!proxy_a.has_stopped(), "it was still draining");
+    drop(held);
+}
+
 // ---- Worker drain on scale-in -----------------------------------------------
 
 /// Workers that drain for longer than any of these tests runs.
