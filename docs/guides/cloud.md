@@ -37,7 +37,7 @@ It calls nothing and writes two files: `main.tf`, the access for you to read and
 
 ## See where a resource is
 
-The console's resource lists show the service (RDS, GKE) with its logo and filter by provider. AWS services have their own logos; Google Cloud and Azure ones show the provider's, because Google and Microsoft offer their service icons for diagrams and documentation, not for a product's screens. `limen admin discovery status` has the same column. Limen knows it from discovery, else from the address (`*.rds.amazonaws.com`), else from settings such as `cloud: gcp`. Where nothing says, as for a hand-written cluster, the list shows "Other". To fill it in, add the label `limen.io/source` with a [discovery type](discovery.md#what-it-finds), such as `eks`. The name is for people only: it decides no access, unless your own roles select on that label.
+The console's resource lists show the service (RDS, GKE) with an icon for its type, the same for every cloud, and filter by provider; `limen admin discovery status` has the same column. Limen knows it from discovery, else from the address (`*.rds.amazonaws.com`), else from settings such as `cloud: gcp`. Where nothing says, as for a hand-written cluster, the list shows "Other". To fill it in, add the label `limen.io/source` with a [discovery type](discovery.md#what-it-finds), such as `eks`. The name is for people only: it decides no access, unless your own roles select on that label.
 
 ## How sign-in differs
 

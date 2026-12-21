@@ -589,7 +589,7 @@ pub struct Delegated {
 
 impl ResourceSpec {
     /// What people call it: its kind, or the product where the target says it
-    /// is another one. For names and logos; commands, roles and filters use
+    /// is another one. For names and icons; commands, roles and filters use
     /// the kind.
     #[must_use]
     pub fn product(&self) -> &'static str {
@@ -605,12 +605,6 @@ impl ResourceSpec {
             .is_some_and(|t| t.engine == MysqlEngine::Mariadb)
         {
             "mariadb"
-        } else if self
-            .mongodb
-            .as_ref()
-            .is_some_and(|t| t.flavor == MongoFlavor::Documentdb)
-        {
-            "documentdb"
         } else {
             self.kinds().first().map_or("other", |k| k.as_str())
         }

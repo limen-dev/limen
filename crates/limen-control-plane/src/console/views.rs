@@ -92,11 +92,10 @@ pub fn kind_icon(kind: &str) -> (&'static str, &'static str) {
         "postgres" | "postgresql" => ("k-postgres", "k-postgres"),
         "mysql" => ("k-mysql", "k-mysql"),
         "redis" => ("k-redis", "k-redis"),
-        "valkey" => ("k-valkey", "k-valkey"),
-        "mariadb" => ("k-mariadb", "k-mariadb"),
-        "documentdb" => ("k-documentdb", "k-documentdb"),
+        "valkey" => ("g-cache", "k-valkey"),
+        "mariadb" => ("g-db", "k-mariadb"),
         "kubernetes" | "kube" | "kubectl" => ("k-kubernetes", "k-kubernetes"),
-        "redshift" => ("k-redshift", "k-redshift"),
+        "redshift" => ("warehouse", "k-redshift"),
         "mongodb" => ("k-mongodb", "k-mongodb"),
         "opensearch" => ("k-opensearch", "k-opensearch"),
         "elasticsearch" => ("k-elasticsearch", "k-elasticsearch"),
@@ -2231,7 +2230,7 @@ mod resource_ui_tests {
 #[cfg(test)]
 mod logo_tests {
     use limen_core::resource::ResourceKind;
-    use limen_policy::discovery::{Provider, Source};
+    use limen_policy::discovery::Source;
     use limen_policy::origin::Origin;
 
     fn drawn(id: &str) -> bool {
@@ -2244,35 +2243,21 @@ mod logo_tests {
             let (icon, _) = super::kind_icon(kind.as_str());
             assert!(icon != "database" && drawn(icon), "{kind:?}: {icon}");
         }
-        for product in ["valkey", "mariadb", "documentdb"] {
-            let (icon, class) = super::kind_icon(product);
-            assert!(icon == format!("k-{product}") && class == icon && drawn(icon));
-        }
+        assert_eq!(super::kind_icon("valkey").0, "g-cache");
+        assert_eq!(super::kind_icon("mariadb").0, "g-db");
+        assert!(drawn("g-cache") && drawn("g-db"));
     }
 
+    /// One generic icon per type of service, the same for every cloud.
     #[test]
-    fn every_aws_service_has_its_own_logo_and_the_others_their_clouds() {
-        for (_, source) in Source::ALL.iter().map(|s| (s.as_str(), *s)) {
+    fn every_cloud_service_has_a_generic_icon() {
+        for source in Source::ALL {
             let origin = Origin::from(source);
-            let logo = origin.logo();
-            assert!(drawn(logo), "{origin}: {logo}");
-            assert_eq!(
-                logo.starts_with("s-"),
-                origin.provider == Provider::Aws,
-                "{origin}"
-            );
+            let icon = origin.icon();
+            assert!(icon.starts_with("g-") && drawn(icon), "{origin}: {icon}");
         }
-        // Those discovery doesn't look for, known from the address.
-        for service in [
-            "DocumentDB",
-            "MSK",
-            "Amazon MQ",
-            "OpenSearch Service",
-            "OpenSearch Serverless",
-        ] {
-            let provider = Provider::Aws;
-            let logo = Origin { provider, service }.logo();
-            assert!(logo.starts_with("s-") && drawn(logo), "{service}: {logo}");
-        }
+        let same = |a: Source, b: Source| Origin::from(a).icon() == Origin::from(b).icon();
+        assert!(same(Source::Rds, Source::CloudSql) && same(Source::Rds, Source::AzureDatabase));
+        assert!(same(Source::Eks, Source::Gke) && same(Source::Eks, Source::Aks));
     }
 }

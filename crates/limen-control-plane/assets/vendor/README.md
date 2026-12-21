@@ -27,10 +27,8 @@ Fonts and icons are served from the binary, so the console loads nothing from ot
 
 # Vendored: brand icons for resource kinds
 
-`simple-icons` 16.35.0 (CC0-1.0, `simple-icons.LICENSE`): the PostgreSQL, MySQL, Redis, Kubernetes, MongoDB, OpenSearch, Elasticsearch, RabbitMQ, and Apache Kafka marks, inlined in `../icons.svg` as `k-*` symbols, and (from 16.36.0) the Okta, Keycloak, Auth0, Google, Datadog, OpenTelemetry and OpenID marks as `b-*` symbols for the Integrations page. The AWS, Google Cloud and Azure marks are from 11.15.0, as `c-*` symbols; the AWS mark is split in two so its smile keeps its colour. The MariaDB mark is from 16.41.0; the Redshift and DocumentDB ones (`k-redshift`, `k-documentdb`) are from 13.21.0, since later versions dropped them.
+`simple-icons` 16.35.0 (CC0-1.0, `simple-icons.LICENSE`): the PostgreSQL, MySQL, Redis, Kubernetes, MongoDB, OpenSearch, Elasticsearch, RabbitMQ, and Apache Kafka marks, inlined in `../icons.svg` as `k-*` symbols, and (from 16.36.0) the Okta, Keycloak, Auth0, Google, Datadog, OpenTelemetry and OpenID marks as `b-*` symbols for the Integrations page. The AWS, Google Cloud and Azure marks are from 11.15.0, as `c-*` symbols; the AWS mark is split in two so its smile keeps its colour.
 
-AWS services (`s-*` symbols): `gilbarbara/logos` at commit 875d71c5 (CC0-1.0), EC2, RDS, Redshift, ElastiCache, EKS, DocumentDB, MSK, Amazon MQ and OpenSearch, with each tile's gradient replaced by its darker colour because a gradient doesn't draw from a hidden sprite. Google Cloud and Azure services show their provider's mark: neither collection has theirs, and their owners offer them for diagrams and documentation only.
-
-Valkey (`k-valkey`): `static/img/Valkey-logo.svg` from the project's website repository, `valkey-io/valkey-io.github.io` (BSD-3-Clause), one colour. A trademark of LF Projects, LLC.
+Cloud services have no brand icons: `g-*` symbols are one generic icon per type, the same for every cloud. Valkey and MariaDB resources use the cache and database ones.
 
 Product names and logos belong to their owners and are used only to say what a resource is.

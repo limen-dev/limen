@@ -492,7 +492,7 @@ fn engine(choices: &'static [(&'static str, &'static str)]) -> FieldDef {
         "engine",
         "Server",
         "",
-        "They work the same here. This is the name and logo people see.",
+        "They work the same here. This is the name and icon people see.",
     )
     .input(Input::Choice(choices))
 }

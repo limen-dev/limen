@@ -1048,10 +1048,9 @@ async fn the_resources_list_shows_where_each_cloud_resource_is() {
         "<span class=\"muted\">Other</span>",
         "<div class=\"cell-sub\">valkey",
         "<div class=\"cell-sub\">mariadb",
-        "#k-valkey\"",
-        "#k-mariadb\"",
-        "#s-rds\"",
-        "#s-eks\"",
+        "#g-cache\"",
+        "#g-db\"",
+        "#g-k8s\"",
     ] {
         assert!(page.body.contains(text), "{text}: {}", page.body);
     }
@@ -1078,7 +1077,7 @@ async fn the_resources_list_shows_where_each_cloud_resource_is() {
         .await
         .body;
     assert!(
-        own.contains("#k-valkey\"") && own.contains("<p class=\"sub\">valkey"),
+        own.contains("#g-cache\"") && own.contains("<p class=\"sub\">valkey"),
         "{own}"
     );
     let own = f.get("/console/resources/web-1", ADMIN).await.body;
