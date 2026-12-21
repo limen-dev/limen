@@ -2,13 +2,14 @@
 //! sshd with `TrustedUserCAKeys`, it accepts only user certificates signed by
 //! the given CA, valid now, listing the requested login as a principal.
 //!
-//! `exec` answers `target: login=<login> command=<command>` and exits 0.
-//! A shell echoes input back.
+//! `exec` answers `target: login=<login> command=<command>` and exits 0,
+//! except `flood`: 16 MiB of output, and the command stays. A shell echoes input back.
 
 // russh's handler traits are async; some of our implementations don't await.
 #![allow(clippy::unused_async_trait_impl)]
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use russh::keys::{Algorithm, Certificate, HashAlg, PrivateKey, PublicKey};
@@ -22,6 +23,8 @@ pub struct SshTarget {
     pub host_key: String,
     /// `(login, certificate key ID)` of every accepted authentication.
     pub logins: Arc<Mutex<Vec<(String, String)>>>,
+    /// Connections open now.
+    pub connections: Arc<AtomicUsize>,
 }
 
 impl SshTarget {
@@ -42,6 +45,8 @@ impl SshTarget {
         let addr = listener.local_addr().expect("addr");
         let logins = Arc::new(Mutex::new(Vec::new()));
         let accepted = Arc::clone(&logins);
+        let connections = Arc::new(AtomicUsize::new(0));
+        let open = Arc::clone(&connections);
         tokio::spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
                 let handler = Target {
@@ -50,10 +55,13 @@ impl SshTarget {
                     login: String::new(),
                 };
                 let config = Arc::clone(&config);
+                let open = Arc::clone(&open);
                 tokio::spawn(async move {
+                    open.fetch_add(1, Ordering::SeqCst);
                     if let Ok(session) = russh::server::run_stream(config, tcp, handler).await {
                         let _ = session.await;
                     }
+                    open.fetch_sub(1, Ordering::SeqCst);
                 });
             }
         });
@@ -61,6 +69,7 @@ impl SshTarget {
             addr,
             host_key,
             logins,
+            connections,
         }
     }
 }
@@ -137,6 +146,17 @@ impl russh::server::Handler for Target {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         session.channel_success(channel)?;
+        if data == b"flood" {
+            let handle = session.handle();
+            tokio::spawn(async move {
+                for _ in 0..256 {
+                    if handle.data(channel, vec![b'a'; 64 * 1024]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            return Ok(());
+        }
         let reply = format!(
             "target: login={} command={}\n",
             self.login,

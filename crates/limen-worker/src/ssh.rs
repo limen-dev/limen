@@ -65,6 +65,8 @@ pub struct SessionOutcome {
 pub(crate) const END_WITHIN: Duration = Duration::from_secs(3);
 
 type SharedRecorder = Arc<Mutex<Option<Recorder>>>;
+/// The session's channels, one [`bridge`] each.
+type Bridges = Arc<Mutex<tokio::task::JoinSet<()>>>;
 
 /// Run the SSH server side on `stream` until the user disconnects, `end`
 /// flips (the worker's drain timeout is up), or `deadline` passes (the
@@ -93,11 +95,13 @@ where
         ..Default::default()
     });
     let recorder: SharedRecorder = Arc::new(Mutex::new(None));
+    let bridges = Bridges::default();
     let handler = UserSide {
         config: config.clone(),
         audit,
         target: None,
         recorder: Arc::clone(&recorder),
+        bridges: Arc::clone(&bridges),
     };
     let running = russh::server::run_stream(server_config, stream, handler).await?;
     let handle = running.handle();
@@ -136,6 +140,14 @@ where
     if let Some(Err(e)) = result {
         tracing::debug!(session = %config.session_id, error = %e, "SSH session ended with error");
     }
+    // The user is gone. A bridge that was waiting for them to read would wait
+    // forever, holding the target's connection (and the command on it) open.
+    let mut open = std::mem::take(
+        &mut *bridges
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    open.shutdown().await;
     let taken = recorder
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -167,6 +179,7 @@ struct UserSide {
     audit: Emitter,
     target: Option<Arc<client::Handle<TargetSide>>>,
     recorder: SharedRecorder,
+    bridges: Bridges,
 }
 
 impl UserSide {
@@ -250,7 +263,13 @@ impl russh::server::Handler for UserSide {
             }
         };
         reply.accept().await;
-        tokio::spawn(bridge(
+        let mut bridges = self
+            .bridges
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Reap closed channels, so a long session's set doesn't grow.
+        while bridges.try_join_next().is_some() {}
+        bridges.spawn(bridge(
             channel,
             target_channel,
             session.handle(),
