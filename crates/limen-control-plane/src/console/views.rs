@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 use limen_policy::origin::Origin;
 use time::OffsetDateTime;
 
+use super::pages::spec_kind;
 use super::store::{SessionRow, UserRow};
 use super::{Auth, html};
 
@@ -91,6 +92,8 @@ pub fn kind_icon(kind: &str) -> (&'static str, &'static str) {
         "postgres" | "postgresql" => ("k-postgres", "k-postgres"),
         "mysql" => ("k-mysql", "k-mysql"),
         "redis" => ("k-redis", "k-redis"),
+        "valkey" => ("g-cache", "k-valkey"),
+        "mariadb" => ("g-db", "k-mariadb"),
         "kubernetes" | "kube" | "kubectl" => ("k-kubernetes", "k-kubernetes"),
         "redshift" => ("warehouse", "k-redshift"),
         "mongodb" => ("k-mongodb", "k-mongodb"),
@@ -102,6 +105,16 @@ pub fn kind_icon(kind: &str) -> (&'static str, &'static str) {
         "tcp" => ("network", "k-tcp"),
         _ => ("database", "k-other"),
     }
+}
+
+/// The labels to show in a list: Limen's own (`limen.io/*`) are on the resource's page.
+#[must_use]
+pub fn own_labels(labels: impl IntoIterator<Item = (String, String)>) -> Vec<String> {
+    labels
+        .into_iter()
+        .filter(|(k, _)| !k.starts_with("limen.io/"))
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect()
 }
 
 /// A group of audit event kinds, shown as a tab and as the icon beside each event.
@@ -479,6 +492,20 @@ pub struct SessionView {
     pub run_url: Option<String>,
 }
 
+impl SessionView {
+    /// A session with the icon of the resource it was on, as `policy` describes it now.
+    #[must_use]
+    pub fn new(s: &SessionRow, policy: &limen_policy::Policy) -> Self {
+        let mut view = Self::from(s);
+        if let Some(r) = s.resource.as_deref().and_then(|name| policy.resource(name))
+            && spec_kind(&r.spec) == view.kind
+        {
+            (view.icon, view.kclass) = kind_icon(r.spec.product());
+        }
+        view
+    }
+}
+
 impl From<&SessionRow> for SessionView {
     fn from(s: &SessionRow) -> Self {
         // A login ended by `limen logout` ends its kubectl session at once.
@@ -847,7 +874,8 @@ pub fn card_connect(kind: &str, name: &str, principals: &[String]) -> CardConnec
 pub struct FavouriteResource {
     pub name: String,
     pub path: String,
-    pub kind: String,
+    /// The kind as people read it.
+    pub product: &'static str,
     pub icon: &'static str,
     pub kclass: &'static str,
     /// `None` for an admin who can see the resource but has no principal on it.
@@ -859,7 +887,8 @@ pub struct FavouriteResource {
 pub struct RecentResource {
     pub name: String,
     pub path: String,
-    pub kind: String,
+    /// The kind as people read it.
+    pub product: &'static str,
     pub icon: &'static str,
     pub kclass: &'static str,
     pub connect: CardConnect,
@@ -871,6 +900,8 @@ pub struct ResourceView {
     pub path: String,
     pub connect: Connect,
     pub kind: String,
+    /// The kind as people read it.
+    pub product: &'static str,
     pub icon: &'static str,
     pub kclass: &'static str,
     pub labels: Vec<String>,
@@ -1633,8 +1664,13 @@ pub struct ResourceRow {
     pub name: String,
     /// The cloud and service it is in, where that is known.
     pub origin: Option<Origin>,
+    /// Where discovery found it, and the account with it for the tooltip.
+    pub region: String,
+    pub place: String,
     pub path: String,
     pub kind: String,
+    /// The kind as people read it: `valkey` for a `redis` resource that is one, and so on.
+    pub product: &'static str,
     pub icon: &'static str,
     pub kclass: &'static str,
     pub labels: Vec<String>,
@@ -1725,8 +1761,16 @@ pub struct DetailTab {
 
 #[derive(Template)]
 #[template(path = "resource.html")]
+#[allow(clippy::struct_excessive_bools)] // independent facts for one page
 pub struct ResourcePage {
     pub chrome: Chrome,
+    pub notice: Option<String>,
+    /// Admins: the latest connection test (ADR-0059).
+    pub test: Option<super::connection_test::TestView>,
+    /// The console owns it, so the guided form can edit it.
+    pub editable: bool,
+    /// The name as one URL segment.
+    pub path: String,
     pub origin: Option<Origin>,
     /// Discovered resources: the account and region they were found in.
     pub place: String,
@@ -1741,6 +1785,7 @@ pub struct ResourcePage {
     pub builder: Option<super::connect_builder::Builder>,
     pub name: String,
     pub kind: String,
+    pub product: &'static str,
     pub icon: &'static str,
     pub kclass: &'static str,
     pub labels: Vec<String>,
@@ -2183,5 +2228,40 @@ mod resource_ui_tests {
         let t = time::macros::datetime!(2026-11-13 12:30:05 +2);
         assert_eq!(iso_text(Some(t)), "2026-11-13T10:30:05Z");
         assert_eq!(iso_text(None), "");
+    }
+}
+
+#[cfg(test)]
+mod logo_tests {
+    use limen_core::resource::ResourceKind;
+    use limen_policy::discovery::Source;
+    use limen_policy::origin::Origin;
+
+    fn drawn(id: &str) -> bool {
+        include_str!("../../assets/icons.svg").contains(&format!("<symbol id=\"{id}\""))
+    }
+
+    #[test]
+    fn every_kind_and_product_has_an_icon() {
+        for kind in ResourceKind::ALL {
+            let (icon, _) = super::kind_icon(kind.as_str());
+            assert!(icon != "database" && drawn(icon), "{kind:?}: {icon}");
+        }
+        assert_eq!(super::kind_icon("valkey").0, "g-cache");
+        assert_eq!(super::kind_icon("mariadb").0, "g-db");
+        assert!(drawn("g-cache") && drawn("g-db"));
+    }
+
+    /// One generic icon per type of service, the same for every cloud.
+    #[test]
+    fn every_cloud_service_has_a_generic_icon() {
+        for source in Source::ALL {
+            let origin = Origin::from(source);
+            let icon = origin.icon();
+            assert!(icon.starts_with("g-") && drawn(icon), "{origin}: {icon}");
+        }
+        let same = |a: Source, b: Source| Origin::from(a).icon() == Origin::from(b).icon();
+        assert!(same(Source::Rds, Source::CloudSql) && same(Source::Rds, Source::AzureDatabase));
+        assert!(same(Source::Eks, Source::Gke) && same(Source::Eks, Source::Aks));
     }
 }

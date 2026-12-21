@@ -32,6 +32,36 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 pub use target::Target;
 
+/// Why a connection test got no TLS session from a database.
+pub(crate) enum StartTls {
+    NotOffered,
+    Io(std::io::Error),
+}
+
+impl From<std::io::Error> for StartTls {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// The database protocol's own TLS negotiation, then the handshake, and no
+/// login (a connection test, ADR-0059).
+pub(crate) async fn start_tls(
+    engine: Engine,
+    target: &Target,
+    mut tcp: tokio::net::TcpStream,
+) -> Result<(), StartTls> {
+    let offered = match engine {
+        Engine::Postgres | Engine::Redshift => pg::ask_tls(&mut tcp).await?,
+        Engine::Mysql => mysql::ask_tls(&mut tcp).await?,
+    };
+    if !offered {
+        return Err(StartTls::NotOffered);
+    }
+    target.start_tls(tcp).await?;
+    Ok(())
+}
+
 /// Which wire protocol and compatibility profile a resource uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Engine {

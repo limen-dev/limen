@@ -17,6 +17,7 @@ use limen_proto::v1::audit_handoff_server::AuditHandoffServer;
 use limen_proto::v1::audit_ingest_server::AuditIngestServer;
 use limen_proto::v1::audit_search_server::AuditSearchServer;
 use limen_proto::v1::auth_server::AuthServer;
+use limen_proto::v1::connection_tests_server::ConnectionTestsServer;
 use limen_proto::v1::controls_server::ControlsServer;
 use limen_proto::v1::discovery_server::DiscoveryServer;
 use limen_proto::v1::enrollment_server::EnrollmentServer;
@@ -40,6 +41,7 @@ use crate::services::access::AccessService;
 use crate::services::admin::AdminService;
 use crate::services::audit_search::AuditSearchService;
 use crate::services::auth::AuthService;
+use crate::services::connection_tests::ConnectionTestsService;
 use crate::services::controls::ControlsService;
 use crate::services::discovery::DiscoveryService;
 use crate::services::enrollment::EnrollmentService;
@@ -224,6 +226,10 @@ pub async fn serve_api(
     )
     .add_service(
         WatchServer::new(WatchService(state.clone())).max_decoding_message_size(MAX_MESSAGE_BYTES),
+    )
+    .add_service(
+        ConnectionTestsServer::new(ConnectionTestsService(state.clone()))
+            .max_decoding_message_size(MAX_MESSAGE_BYTES),
     )
     .add_service(
         ReviewsServer::new(ReviewsService(state.clone()))

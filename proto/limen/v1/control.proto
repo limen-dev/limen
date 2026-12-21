@@ -752,6 +752,9 @@ message DiscoveredInfo {
   // Stands for the name, kind, labels and target above. Send it back with an
   // accept, so that it covers what was shown and nothing that came after.
   string shown = 21;
+  // What people call it, for names and icons: the kind, or the product where
+  // that is another one, such as valkey for redis and mariadb for mysql.
+  string product = 22;
 }
 
 message ListDiscoveredRequest {
@@ -1003,4 +1006,66 @@ message WatchPublishRequest {
 message WatchPublishResponse {
   // False when nobody is watching any more: the worker stops sending.
   bool watched = 1;
+}
+
+// Connection tests (ADR-0059): whether a worker can reach a resource, and
+// whether it is the server policy names. For workers. A test names a resource
+// and never an address: the worker takes the target from its own signed policy.
+service ConnectionTests {
+  // Take the waiting tests of resources this worker may serve. Asked every
+  // few seconds.
+  rpc Claim(ClaimConnectionTestsRequest) returns (ClaimConnectionTestsResponse);
+  // The answer to a test this worker took.
+  rpc Report(ReportConnectionTestRequest) returns (ReportConnectionTestResponse);
+}
+
+message ClaimConnectionTestsRequest {}
+
+message ClaimConnectionTestsResponse {
+  repeated ConnectionTest tests = 1;
+}
+
+message ConnectionTest {
+  string id = 1;
+  string resource = 2;
+  // The policy version the test was asked for. The worker tests this version
+  // or a later one.
+  int64 policy_version = 3;
+}
+
+message ReportConnectionTestRequest {
+  string id = 1;
+  ConnectionTestOutcome outcome = 2;
+}
+
+message ReportConnectionTestResponse {}
+
+// What came of a test. A fixed set: nothing the target says is passed on.
+enum ConnectionTestOutcome {
+  CONNECTION_TEST_OUTCOME_UNSPECIFIED = 0;
+  // Reached, and it proved who it is (host key or certificate).
+  CONNECTION_TEST_OUTCOME_PASSED = 1;
+  // The port answers. Nothing proves which server it is (raw TCP, or no TLS).
+  CONNECTION_TEST_OUTCOME_REACHED_UNVERIFIED = 2;
+  // The worker couldn't get the policy version the test is for.
+  CONNECTION_TEST_OUTCOME_POLICY_NOT_READY = 3;
+  // The worker's policy doesn't let it serve the resource.
+  CONNECTION_TEST_OUTCOME_NOT_SERVED = 4;
+  // The worker lacks a file or a flag it needs for this target.
+  CONNECTION_TEST_OUTCOME_WORKER_NOT_SET_UP = 5;
+  CONNECTION_TEST_OUTCOME_NAME_NOT_FOUND = 6;
+  CONNECTION_TEST_OUTCOME_REFUSED = 7;
+  CONNECTION_TEST_OUTCOME_TIMED_OUT = 8;
+  CONNECTION_TEST_OUTCOME_UNREACHABLE = 9;
+  // A delegated resource points outside what its profile allows.
+  CONNECTION_TEST_OUTCOME_ADDRESS_NOT_ALLOWED = 10;
+  CONNECTION_TEST_OUTCOME_TLS_NOT_OFFERED = 11;
+  CONNECTION_TEST_OUTCOME_TLS_FAILED = 12;
+  CONNECTION_TEST_OUTCOME_CERTIFICATE_NOT_TRUSTED = 13;
+  CONNECTION_TEST_OUTCOME_CERTIFICATE_WRONG_NAME = 14;
+  CONNECTION_TEST_OUTCOME_CERTIFICATE_EXPIRED = 15;
+  // The resource pins no usable host key, so Limen refuses the host.
+  CONNECTION_TEST_OUTCOME_HOST_KEY_MISSING = 16;
+  CONNECTION_TEST_OUTCOME_HOST_KEY_MISMATCH = 17;
+  CONNECTION_TEST_OUTCOME_SSH_FAILED = 18;
 }

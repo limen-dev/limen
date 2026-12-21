@@ -71,7 +71,11 @@ pub fn notice(done: &str) -> Option<String> {
 /// has: tests with `--policy-tests=required`, and a second admin with
 /// `--widening-approval=all` or when a deny rule moves to shadow mode
 /// (ADR-0046), which always waits.
-async fn write(state: &AppState, auth: &Auth, changes: Vec<Change>) -> Result<Done, String> {
+pub(super) async fn write(
+    state: &AppState,
+    auth: &Auth,
+    changes: Vec<Change>,
+) -> Result<Done, String> {
     // The same per-person limit as the API's writes.
     if !state.limits.allow_policy_write(&auth.username, false) {
         return Err("Too many policy writes; wait a moment and try again.".into());
@@ -224,6 +228,77 @@ pub async fn save_document(
     }
 }
 
+/// What writing `changes` would do, with the save's own checks and nothing
+/// written.
+pub(super) async fn dry_run(
+    state: &AppState,
+    auth: &Auth,
+    changes: Vec<Change>,
+) -> Result<policy_store::Outcome, String> {
+    policy_store::write(
+        state,
+        policy_store::Request {
+            actor: auth.username.clone(),
+            changes,
+            dry_run: true,
+            require_tests: false,
+            keep_tests_passing: state.config.policy_tests == PolicyTests::Required,
+            source_ref: Some("console".into()),
+            expected_version: None,
+            guard: None,
+            hold: policy_changes::hold_for(None, state.config.widening_approval),
+            approval: None,
+        },
+    )
+    .await
+    .map_err(|e| store_message(&e))
+}
+
+/// A dry run, ready to show.
+pub(super) fn dry_run_view(
+    o: &policy_store::Outcome,
+    replay: Option<super::views::ReplayView>,
+) -> super::views::DryRun {
+    super::views::DryRun {
+        replay,
+        access: o
+            .access
+            .changes
+            .iter()
+            .map(|c| {
+                (
+                    c.change == limen_policy::tooling::ChangeKind::Gain,
+                    c.text(),
+                )
+            })
+            .collect(),
+        warnings: o.warnings.clone(),
+        tests: o
+            .tests
+            .results
+            .iter()
+            .map(|r| {
+                (
+                    r.passed,
+                    if r.passed {
+                        format!("{}: {}", r.test, r.name)
+                    } else {
+                        format!(
+                            "{}: {} (expected {}, got {} {})",
+                            r.test, r.name, r.expected, r.got, r.detail
+                        )
+                    },
+                )
+            })
+            .collect(),
+        no_changes: o.diff.is_empty(),
+        added: o.diff.added.clone(),
+        changed: o.diff.changed.clone(),
+        removed: o.diff.removed.clone(),
+        waits: o.held || !o.shadow_loosening.is_empty(),
+    }
+}
+
 /// "Preview impact": what saving this form would do, with the same checks as
 /// the save and nothing written. Who would gain or lose access, the policy
 /// tests, and whether the write would wait for another admin.
@@ -263,23 +338,7 @@ pub async fn preview_document(
         }),
     };
     let outcome = match change {
-        Ok(change) => policy_store::write(
-            &state,
-            policy_store::Request {
-                actor: auth.username.clone(),
-                changes: vec![change],
-                dry_run: true,
-                require_tests: false,
-                keep_tests_passing: state.config.policy_tests == PolicyTests::Required,
-                source_ref: Some("console".into()),
-                expected_version: None,
-                guard: None,
-                hold: policy_changes::hold_for(None, state.config.widening_approval),
-                approval: None,
-            },
-        )
-        .await
-        .map_err(|e| store_message(&e)),
+        Ok(change) => dry_run(&state, &auth, vec![change]).await,
         Err(e) => Err(e),
     };
     match outcome {
@@ -304,44 +363,7 @@ pub async fn preview_document(
                 ),
                 _ => None,
             };
-            let result = super::views::DryRun {
-                replay,
-                access: o
-                    .access
-                    .changes
-                    .iter()
-                    .map(|c| {
-                        (
-                            c.change == limen_policy::tooling::ChangeKind::Gain,
-                            c.text(),
-                        )
-                    })
-                    .collect(),
-                warnings: o.warnings.clone(),
-                tests: o
-                    .tests
-                    .results
-                    .iter()
-                    .map(|r| {
-                        (
-                            r.passed,
-                            if r.passed {
-                                format!("{}: {}", r.test, r.name)
-                            } else {
-                                format!(
-                                    "{}: {} (expected {}, got {} {})",
-                                    r.test, r.name, r.expected, r.got, r.detail
-                                )
-                            },
-                        )
-                    })
-                    .collect(),
-                no_changes: o.diff.is_empty(),
-                added: o.diff.added.clone(),
-                changed: o.diff.changed.clone(),
-                removed: o.diff.removed.clone(),
-                waits: o.held || !o.shadow_loosening.is_empty(),
-            };
+            let result = dry_run_view(&o, replay);
             let (kind, name) = if editing {
                 (form.kind, form.name)
             } else {

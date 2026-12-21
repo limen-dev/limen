@@ -339,6 +339,19 @@ impl russh::server::Handler for UserSide {
     }
 }
 
+/// Whether the key the server proved it holds is the pinned one.
+pub(crate) fn is_pinned(server: &PublicKeyOrCertificate, pinned: &PublicKey) -> bool {
+    let key = match server {
+        PublicKeyOrCertificate::PublicKey { key, .. } => key.key_data().clone(),
+        PublicKeyOrCertificate::Certificate(cert) => cert.public_key().clone(),
+    };
+    let ok = key == *pinned.key_data();
+    if !ok {
+        tracing::error!(fingerprint = %PublicKey::from(key).fingerprint(russh::keys::HashAlg::default()), "target host key doesn't match the pinned key; refusing");
+    }
+    ok
+}
+
 /// Client-side handler: talks to the target sshd.
 struct TargetSide {
     pinned: PublicKey,
@@ -351,15 +364,7 @@ impl client::Handler for TargetSide {
         &mut self,
         server: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        let key = match server {
-            PublicKeyOrCertificate::PublicKey { key, .. } => key.key_data().clone(),
-            PublicKeyOrCertificate::Certificate(cert) => cert.public_key().clone(),
-        };
-        let ok = key == *self.pinned.key_data();
-        if !ok {
-            tracing::error!(fingerprint = %PublicKey::from(key).fingerprint(russh::keys::HashAlg::default()), "target host key doesn't match the pinned key; refusing");
-        }
-        Ok(ok)
+        Ok(is_pinned(server, &self.pinned))
     }
 }
 

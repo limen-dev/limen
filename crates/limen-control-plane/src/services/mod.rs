@@ -3,6 +3,7 @@ pub mod admin;
 pub mod audit_search;
 pub mod auth;
 pub mod bot_login;
+pub mod connection_tests;
 pub mod controls;
 pub mod discovery;
 pub mod enrollment;

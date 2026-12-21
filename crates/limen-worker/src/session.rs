@@ -505,6 +505,41 @@ async fn admit_tcp(
     Ok((grant.session_id.clone(), stream))
 }
 
+/// TLS toward a web app: only the CA bundle the resource names is trusted.
+pub(crate) async fn web_tls(
+    target: &limen_policy::model::WebTarget,
+) -> Result<rustls::ClientConfig, Status> {
+    let path = target
+        .tls_ca_file
+        .as_deref()
+        .ok_or_else(|| Status::failed_precondition("web.tls_ca_file is required"))?;
+    let pem = tokio::fs::read(path)
+        .await
+        .map_err(|e| Status::failed_precondition(format!("reading web TLS CA bundle: {e}")))?;
+    let mut roots = rustls::RootCertStore::empty();
+    let mut count = 0;
+    for cert in rustls_pki_types::CertificateDer::pem_slice_iter(&pem) {
+        let cert = cert
+            .map_err(|e| Status::failed_precondition(format!("parsing web TLS CA bundle: {e}")))?;
+        roots.add(cert).map_err(|e| {
+            Status::failed_precondition(format!("adding web TLS CA certificate: {e}"))
+        })?;
+        count += 1;
+    }
+    if count == 0 {
+        return Err(Status::failed_precondition(
+            "web TLS CA bundle contains no certificates",
+        ));
+    }
+    Ok(
+        rustls::ClientConfig::builder_with_provider(limen_tunnel::tls::provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| Status::failed_precondition(format!("web TLS configuration: {e}")))?
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    )
+}
+
 async fn admit_web(worker: &Worker, checked: &Checked) -> Result<BoxedWebIo, Status> {
     let grant = &checked.verified.grant;
     check_policy(worker, checked, Principal::WebAccess)?;
@@ -535,33 +570,7 @@ async fn admit_web(worker: &Worker, checked: &Checked) -> Result<BoxedWebIo, Sta
         }
         return Ok(Box::new(tcp));
     }
-    let path = target
-        .tls_ca_file
-        .as_deref()
-        .ok_or_else(|| Status::failed_precondition("web.tls_ca_file is required"))?;
-    let pem = tokio::fs::read(path)
-        .await
-        .map_err(|e| Status::failed_precondition(format!("reading web TLS CA bundle: {e}")))?;
-    let mut roots = rustls::RootCertStore::empty();
-    let mut count = 0;
-    for cert in rustls_pki_types::CertificateDer::pem_slice_iter(&pem) {
-        let cert = cert
-            .map_err(|e| Status::failed_precondition(format!("parsing web TLS CA bundle: {e}")))?;
-        roots.add(cert).map_err(|e| {
-            Status::failed_precondition(format!("adding web TLS CA certificate: {e}"))
-        })?;
-        count += 1;
-    }
-    if count == 0 {
-        return Err(Status::failed_precondition(
-            "web TLS CA bundle contains no certificates",
-        ));
-    }
-    let config = rustls::ClientConfig::builder_with_provider(limen_tunnel::tls::provider())
-        .with_safe_default_protocol_versions()
-        .map_err(|e| Status::failed_precondition(format!("web TLS configuration: {e}")))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let config = web_tls(target).await?;
     let server_name = target
         .tls_server_name
         .as_deref()

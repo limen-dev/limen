@@ -7,15 +7,13 @@ const WEB_PHASE12: &str = include_str!("../../../examples/policy/stacks/web/phas
 const PLANNED: &str = concat!(
     include_str!("../../../examples/policy/shared/planned-access.yaml"),
     "\n---\n",
-    include_str!("../../../examples/policy/stacks/database/planned.yaml"),
-    "\n---\n",
     include_str!("../../../examples/policy/stacks/kube/planned.yaml"),
     "\n---\n",
-    include_str!("../../../examples/policy/stacks/messaging/planned.yaml"),
+    include_str!("../../../examples/policy/placeholders/messaging.yaml"),
     "\n---\n",
-    include_str!("../../../examples/policy/stacks/web/planned.yaml"),
+    include_str!("../../../examples/policy/placeholders/web.yaml"),
     "\n---\n",
-    include_str!("../../../examples/policy/stacks/tcp/planned.yaml"),
+    include_str!("../../../examples/policy/placeholders/tcp.yaml"),
 );
 const RESOURCES: &str = concat!(
     include_str!("../../../examples/policy/stacks/ssh/resources.yaml"),
@@ -29,6 +27,14 @@ const RESOURCES: &str = concat!(
     include_str!("../../../examples/policy/stacks/messaging/resources.yaml"),
     "\n---\n",
     include_str!("../../../examples/policy/stacks/search/resources.yaml"),
+    "\n---\n",
+    include_str!("../../../examples/policy/placeholders/ssh.yaml"),
+    "\n---\n",
+    include_str!("../../../examples/policy/placeholders/database.yaml"),
+    "\n---\n",
+    include_str!("../../../examples/policy/placeholders/mongo.yaml"),
+    "\n---\n",
+    include_str!("../../../examples/policy/placeholders/search.yaml"),
 );
 
 fn example() -> Policy {
@@ -183,6 +189,7 @@ fn accessible_lists_resources_and_principals() {
     assert_eq!(
         summary,
         [
+            ("billing-mysql-staging", vec!["limen_read"]),
             ("cache-staging", vec!["read"]),
             ("cache-valkey", vec!["read"]),
             ("catalog-staging", vec!["read"]),
@@ -204,6 +211,7 @@ fn accessible_lists_resources_and_principals() {
         names,
         [
             "bastion-staging",
+            "billing-mysql-staging",
             "cache-staging",
             "cache-valkey",
             "catalog-atlas",
@@ -219,6 +227,7 @@ fn accessible_lists_resources_and_principals() {
             "reviews-docdb",
             "search-opensearch",
             "search-staging",
+            "warehouse-prod",
             "web-staging-1"
         ]
     );
@@ -273,7 +282,7 @@ fn digest_and_diff() {
     let c =
         Policy::parse_yaml([("roles.yaml", ROLES), ("mappings.yaml", MAPPINGS)]).expect("valid");
     let diff = a.diff(&c);
-    assert_eq!(diff.removed.len(), 17);
+    assert_eq!(diff.removed.len(), 19);
     assert!(diff.added.is_empty() && diff.changed.is_empty());
     assert_ne!(a.digest(), c.digest());
 }
@@ -1729,4 +1738,69 @@ fn sql_literals_are_normalized_unless_the_resource_opts_out() {
         serde_json::to_value(&off).expect("serializes")["normalize_literals"],
         false
     );
+}
+
+/// The product is for names and logos. The usual one stays out of the snapshot, so components
+/// from before the setting still read it.
+#[test]
+fn a_resource_can_say_which_product_it_is() {
+    let doc = |spec: &str| {
+        Policy::parse_yaml_documents([(
+            "r.yaml",
+            format!(
+                "kind: resource\nversion: v1\nmetadata: {{ name: thing }}\nspec: {{ {spec} }}\n"
+            )
+            .as_str(),
+        )])
+    };
+    for (spec, product, written) in [
+        (
+            r#"redis: { endpoint: "c:6379", iam_auth: false }"#,
+            "redis",
+            false,
+        ),
+        (
+            r#"redis: { endpoint: "c:6379", iam_auth: false, engine: redis }"#,
+            "redis",
+            false,
+        ),
+        (
+            r#"redis: { endpoint: "c:6379", iam_auth: false, engine: valkey }"#,
+            "valkey",
+            true,
+        ),
+        (
+            r#"mysql: { endpoint: "d:3306", iam_auth: false }"#,
+            "mysql",
+            false,
+        ),
+        (
+            r#"mysql: { endpoint: "d:3306", iam_auth: false, engine: mariadb }"#,
+            "mariadb",
+            true,
+        ),
+        (r#"ssh: { address: "h:22" }"#, "ssh", false),
+    ] {
+        let docs = doc(spec).expect(spec);
+        let Document::Resource(r) = &docs[0] else {
+            panic!("not a resource")
+        };
+        assert_eq!(r.spec.product(), product, "{spec}");
+        let json = serde_json::to_string(&r.spec).expect("json");
+        assert_eq!(json.contains("engine"), written, "{json}");
+    }
+    assert!(doc(r#"redis: { endpoint: "c:6379", engine: memcached }"#).is_err());
+}
+
+#[test]
+fn only_mysql_targets_can_be_mariadb() {
+    let policy = |kind: &str| {
+        Policy::parse_yaml([(
+            "r.yaml",
+            format!("kind: resource\nversion: v1\nmetadata: {{ name: thing }}\nspec: {{ {kind}: {{ endpoint: \"d:1\", iam_auth: false, engine: mariadb }} }}\n").as_str(),
+        )])
+        .map(|_| ())
+    };
+    assert_eq!(policy("mysql"), Ok(()));
+    assert!(policy("postgres").is_err_and(|e| e.to_string().contains("only for mysql")));
 }

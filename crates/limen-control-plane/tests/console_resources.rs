@@ -724,16 +724,16 @@ async fn errors_on_a_resource_are_counted_for_admins_only_and_by_exact_name() {
     }
     let (_, body) = f.page("/console/resources", ADMIN).await;
     assert!(
-        row_of(&body, "web-1").contains("title=\"2 refused\""),
+        row_of(&body, "web-1").contains("title=\"In the last 24 hours: 2 refused\">2 errors<"),
         "web-10's refusals are not web-1's"
     );
-    assert!(row_of(&body, "db-1").contains("<span class=\"muted\">0</span>"));
+    assert!(!row_of(&body, "db-1").contains("cell-errors"));
     let (_, body) = f
         .page("/console/resources?attention=1&sort=attention", ADMIN)
         .await;
     assert!(body.contains("/resources/web-1\""));
     let (_, body) = f.page("/console/resources", DEV).await;
-    assert!(!body.contains("Errors 24 h") && !body.contains("refused"));
+    assert!(!body.contains("cell-errors") && !body.contains("refused"));
     let (_, body) = f.page("/console/resources/web-1", ADMIN).await;
     assert!(
         body.contains("2 refused") && body.contains("/console/audit?kind=auth.denied&amp;q=web-1")

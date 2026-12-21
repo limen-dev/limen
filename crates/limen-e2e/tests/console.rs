@@ -1745,3 +1745,151 @@ async fn the_console_edits_what_it_owns_and_decides_held_changes() {
     let page = admin.get(&location(&deleted)).await;
     assert!(page.body.contains("Applied") && !page.body.contains("value=\"console-people\""));
 }
+
+/// Add an SSH resource through the guided form, as a person would: each step's page is read, and
+/// its hidden answers go back with the next one.
+async fn add_ssh_resource(admin: &mut Browser, name: &str, address: &str, host_key: &str) {
+    let page = admin.get("/console/setup/ssh").await;
+    let csrf = Browser::csrf(&page);
+    let saved = admin
+        .post(
+            "/console/setup/ssh",
+            &[
+                ("csrf", &csrf),
+                ("name", name),
+                ("address", address),
+                ("host_key", host_key),
+                ("labels", "env=test"),
+                ("selector", "pool=dev"),
+                ("role_mode", "none"),
+                ("go", "save"),
+            ],
+        )
+        .await;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    let page = admin.get(&location(&saved)).await;
+    assert!(
+        page.body.contains("Applied: policy version"),
+        "{}",
+        page.body
+    );
+}
+
+/// Press *Test connection* and wait for the answer.
+async fn test_connection(admin: &mut Browser, name: &str) -> String {
+    let path = format!("/console/resources/{name}");
+    let csrf = Browser::csrf(&admin.get(&path).await);
+    let asked = admin
+        .post(&format!("{path}/test"), &[("csrf", &csrf)])
+        .await;
+    assert_eq!(asked.status, 303, "{}", asked.body);
+    let mut result = String::new();
+    wait_until("the connection test's answer", 45, async || {
+        let page = admin.get(&path).await;
+        let status = page
+            .body
+            .split("<p role=\"status\">")
+            .nth(1)
+            .and_then(|s| s.split("</span>").next())
+            .and_then(|s| s.rsplit('>').next())
+            .expect("a result");
+        status.clone_into(&mut result);
+        result != "testing"
+    })
+    .await;
+    result
+}
+
+/// A resource added in the browser works, and the connection test tells its ways to fail apart,
+/// with a real worker, a real tunnel and a real SSH server (ADR-0059).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resource_added_in_the_browser_is_tested_and_then_used() {
+    let Some(d) = Deployment::start_with_console().await else {
+        return;
+    };
+    let target = SshTarget::start(&d.public_ca("ssh-user-ca.pub")).await;
+    let address = target.addr.to_string();
+    let admin_cli = d.login(ADMIN, &["admins"]).await.expect("admin");
+    let mut api = AdminClient::new(d.proxy_channel(Some(admin_cli)));
+    api.apply_policy(ApplyPolicyRequest {
+        source: String::new(),
+        require_tests: false,
+        sources: policy(&address, &target.host_key, &d.idp.issuer),
+        dry_run: false,
+        source_ref: String::new(),
+        replay_days: 0,
+    })
+    .await
+    .expect("apply");
+    let mut admin = Browser::new(&d, true);
+    admin.login(&d, ADMIN, &["admins"]).await;
+
+    add_ssh_resource(&mut admin, "guided-1", &address, &target.host_key).await;
+    assert_eq!(test_connection(&mut admin, "guided-1").await, "no worker");
+
+    let token = api
+        .create_join_token(CreateJoinTokenRequest {
+            kind: "worker".into(),
+            ttl_seconds: 600,
+            labels: HashMap::from([("pool".to_owned(), "dev".to_owned())]),
+            dns_names: vec![],
+            name: String::new(),
+        })
+        .await
+        .expect("token")
+        .into_inner()
+        .token;
+    let worker = d.start_worker(&token, "worker").await;
+    eventually(Duration::from_secs(15), "worker tunnel", || async {
+        d.proxy().tunnels.summaries().len() == 2
+    })
+    .await;
+    assert_eq!(test_connection(&mut admin, "guided-1").await, "passed");
+
+    // The wrong key, and a port nobody listens on.
+    let other = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAkWE808+SBJ5tbkLTrbcpmj4Qg2UvqRG/CYJgBwP1S";
+    add_ssh_resource(&mut admin, "guided-key", &address, other).await;
+    assert_eq!(
+        test_connection(&mut admin, "guided-key").await,
+        "wrong host key"
+    );
+    let closed = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        l.local_addr().expect("addr").to_string()
+    };
+    add_ssh_resource(&mut admin, "guided-closed", &closed, &target.host_key).await;
+    assert_eq!(
+        test_connection(&mut admin, "guided-closed").await,
+        "refused"
+    );
+
+    // Audited, and no test opened a session.
+    let tests = read_jsonl(&d)
+        .iter()
+        .filter(|e| e["kind"] == "resource.test")
+        .count();
+    assert_eq!(tests, 4);
+    let sessions = admin.get("/console/sessions").await;
+    assert!(!sessions.body.contains("guided-1"), "a test is no session");
+
+    // And the resource serves a real session.
+    let version = d.proxy().policy_version();
+    eventually(Duration::from_secs(15), "policy at the worker", || async {
+        worker.worker.policy_version() == version
+    })
+    .await;
+    let developer = d.login(DEVELOPER, &["ops"]).await.expect("developer");
+    let ca_pem = std::fs::read_to_string(d.ca_file()).expect("ca");
+    let conn = ssh_client::connect(
+        &d.proxy_addr.to_string(),
+        &ca_pem,
+        developer,
+        &d.public_ca("ssh-host-ca.pub"),
+        "guided-1",
+        "ubuntu",
+    )
+    .await
+    .expect("ssh");
+    let (out, _) = ssh_client::exec(&conn, "whoami").await.expect("exec");
+    assert!(out.contains("login=ubuntu"));
+}

@@ -11,6 +11,7 @@ pub mod kafka;
 mod kube;
 pub mod live;
 pub mod mongo;
+mod probe;
 pub mod recording;
 mod recordings;
 pub mod redis;
@@ -993,6 +994,7 @@ pub async fn run(
             flush.clone(),
         ));
     }
+    tokio::spawn(probe::run(worker.clone(), flush.clone()));
     if worker.config.discovery {
         tokio::spawn(discovery::run(worker.clone(), flush.clone()));
     }
