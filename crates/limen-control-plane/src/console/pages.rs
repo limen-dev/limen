@@ -1186,7 +1186,14 @@ async fn setup_facts(
         .unwrap_or_default()
         .get(&("resource".to_owned(), name.to_owned()))
         .is_some_and(|h| h.owner == super::policy_edit::console_owner());
-    Ok((test.map(Into::into), editable))
+    let kind = state
+        .policy
+        .current()
+        .policy
+        .resource(name)
+        .and_then(|r| r.spec.kinds().first().copied());
+    let test = test.map(|row| super::connection_test::TestView::new(row, kind));
+    Ok((test, editable))
 }
 
 #[allow(clippy::too_many_lines)] // gathers the facts of one page, in order

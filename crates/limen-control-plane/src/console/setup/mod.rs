@@ -1,5 +1,5 @@
-//! Guided resource setup (ADR-0059): pick a type, then Target, Worker,
-//! Prepare, Access and Review. It builds the same documents the YAML editor
+//! Guided resource setup (ADR-0059): pick a type and where it runs, then
+//! Target, Worker, Prepare, Access and Review. It builds the same documents the YAML editor
 //! takes and saves them through the same write path, as the console's owner.
 //!
 //! Nothing is stored before *Save*: earlier answers travel in the form and
@@ -24,14 +24,16 @@ use super::pages::{access_roles, chrome, console, db_error, matching_workers, wh
 use super::policy_edit::{self, Done, console_owner};
 use super::views::{self, Chrome, DryRun, RoleAccess, WhoRow, error_page};
 use super::{Auth, html};
+use crate::connection_tests;
 use crate::policy_store::{self, Change, Input};
 use crate::state::AppState;
-use fields::{Answers, Problems};
+use fields::{Answers, Group, Input as Field, Login, Place, Problems};
 
 /// Longest single answer.
 const MAX_ANSWER: usize = 8 * 1024;
 /// Answers every type has, besides its own fields.
-const COMMON: [&str; 10] = [
+const COMMON: [&str; 12] = [
+    "on",
     "name",
     "description",
     "labels",
@@ -40,6 +42,7 @@ const COMMON: [&str; 10] = [
     "role_name",
     "role_as",
     "role_databases",
+    "role_groups",
     "edit",
     "etag",
 ];
@@ -98,7 +101,7 @@ impl Step {
     fn shows(self, name: &str) -> bool {
         match self {
             Self::Target => {
-                !name.starts_with("role_") && !["selector", "edit", "etag"].contains(&name)
+                !name.starts_with("role_") && !["on", "selector", "edit", "etag"].contains(&name)
             }
             Self::Worker => name == "selector",
             Self::Access => name.starts_with("role_"),
@@ -129,17 +132,35 @@ struct CataloguePage {
 /// What people call a type, and what it covers.
 const fn about(kind: ResourceKind) -> (&'static str, &'static str) {
     match kind {
-        ResourceKind::Ssh => ("SSH server", "A Linux or Unix host running OpenSSH."),
-        ResourceKind::Postgres => ("PostgreSQL", "Self-hosted, Amazon RDS or Aurora."),
-        ResourceKind::Mysql => ("MySQL", "MySQL or MariaDB, self-hosted, RDS or Aurora."),
+        ResourceKind::Ssh => (
+            "SSH server",
+            "A Linux or Unix host, anywhere, or a cloud VM.",
+        ),
+        ResourceKind::Postgres => (
+            "PostgreSQL",
+            "Self-hosted, RDS, Aurora, Cloud SQL, AlloyDB or Azure.",
+        ),
+        ResourceKind::Mysql => (
+            "MySQL",
+            "MySQL or MariaDB: self-hosted, RDS, Aurora, Cloud SQL or Azure.",
+        ),
         ResourceKind::Redshift => ("Amazon Redshift", "A cluster or a serverless workgroup."),
-        ResourceKind::Redis => ("Redis", "Redis or Valkey, self-hosted or ElastiCache."),
-        ResourceKind::Kubernetes => ("Kubernetes", "A cluster, through a worker inside it."),
+        ResourceKind::Redis => (
+            "Redis",
+            "Redis or Valkey: self-hosted, ElastiCache, Memorystore or Azure.",
+        ),
+        ResourceKind::Kubernetes => (
+            "Kubernetes",
+            "Any cluster, EKS, GKE or AKS, through a worker inside it.",
+        ),
         ResourceKind::Mongodb => ("MongoDB", "Self-hosted, Atlas or DocumentDB."),
         ResourceKind::Opensearch => ("OpenSearch", "Self-hosted, Amazon or Serverless."),
         ResourceKind::Elasticsearch => ("Elasticsearch", "Self-hosted or Elastic Cloud."),
         ResourceKind::Rabbitmq => ("RabbitMQ", "Self-hosted or Amazon MQ."),
-        ResourceKind::Kafka => ("Kafka", "Self-hosted or Amazon MSK."),
+        ResourceKind::Kafka => (
+            "Kafka",
+            "Self-hosted, Amazon MSK, Google Cloud or Event Hubs.",
+        ),
         ResourceKind::Web => ("Web app", "An internal site, opened in the browser."),
         ResourceKind::Tcp => ("TCP service", "Anything else that listens on a port."),
     }
@@ -174,6 +195,70 @@ pub async fn catalogue(State(state): State<AppState>, auth: Auth) -> Response {
     )
 }
 
+// ---- where it runs ---------------------------------------------------------
+
+pub struct PlaceTile {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub text: &'static str,
+    pub cloud: bool,
+    pub current: bool,
+}
+
+#[derive(Template)]
+#[template(path = "setup_place.html")]
+struct PlacePage {
+    chrome: Chrome,
+    kind: &'static str,
+    title: &'static str,
+    /// The resource being edited, or empty.
+    edit: String,
+    edit_path: String,
+    tiles: Vec<PlaceTile>,
+}
+
+fn choose_place(
+    state: &AppState,
+    auth: &Auth,
+    kind: ResourceKind,
+    edit: Option<(String, Place)>,
+) -> Response {
+    let now = edit.as_ref().map(|(_, place)| *place);
+    let edit = edit.map(|(name, _)| name).unwrap_or_default();
+    html(
+        PlacePage {
+            chrome: chrome(state, auth, "resources"),
+            kind: kind.as_str(),
+            title: about(kind).0,
+            edit_path: views::path_segment(&edit),
+            edit,
+            tiles: fields::places(kind)
+                .iter()
+                .map(|(place, text)| PlaceTile {
+                    id: place.id(),
+                    title: place.label(),
+                    text,
+                    cloud: *place != Place::Own,
+                    current: now == Some(*place),
+                })
+                .collect(),
+        }
+        .render(),
+    )
+}
+
+/// The labels with the one that names the service set for `place`.
+fn with_source(labels: &str, kind: ResourceKind, place: Place) -> String {
+    let key = format!("{}=", limen_policy::discovery::LABEL_SOURCE);
+    labels
+        .lines()
+        .filter(|l| !l.trim().starts_with(&key))
+        .map(str::to_owned)
+        .chain(fields::source_label(kind, place))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 // ---- the steps -------------------------------------------------------------
 
 pub struct FieldView {
@@ -183,11 +268,27 @@ pub struct FieldView {
     pub placeholder: &'static str,
     pub value: String,
     pub required: bool,
-    /// `text`, `list`, `check` or `select`.
+    /// `text`, `list`, `check`, `select` or `login`.
     pub input: &'static str,
-    /// `(value, label, selected)`
-    pub options: Vec<(&'static str, &'static str, bool)>,
+    pub options: Vec<OptionView>,
+    /// `identity` or `secret` when only that login needs it, else empty.
+    pub when: &'static str,
     pub error: Option<String>,
+}
+
+pub struct OptionView {
+    pub value: &'static str,
+    pub label: &'static str,
+    pub on: bool,
+    /// `identity` or `secret`, for a way to log in.
+    pub login: &'static str,
+}
+
+const fn login_id(login: Login) -> &'static str {
+    match login {
+        Login::Identity => "identity",
+        Login::Secret => "secret",
+    }
 }
 
 pub struct StepLink {
@@ -227,12 +328,22 @@ struct StepPage {
     /// The resource being edited, or empty.
     edit: String,
     edit_path: String,
+    /// Where it runs, and whether it could run anywhere else.
+    place: &'static str,
+    place_choice: bool,
     answers: Answers,
     /// Answers given on other steps.
     hidden: Vec<(String, String)>,
     /// Problems by field; the empty name is the whole form.
     problems: BTreeMap<String, String>,
     fields: Vec<FieldView>,
+    /// Fields for letting Limen create the database roles.
+    role_fields: Vec<FieldView>,
+    roles_open: bool,
+    /// The resource declares database roles this form can't show.
+    custom_roles: bool,
+    more_fields: Vec<FieldView>,
+    more_open: bool,
     workers: Vec<WorkerChoice>,
     matching: usize,
     blocks: Vec<prepare::Block>,
@@ -240,6 +351,10 @@ struct StepPage {
     who_can: Vec<WhoRow>,
     grant: Option<GrantView>,
     new_role: bool,
+    /// Who people can act as, as far as the earlier answers say.
+    principals: Vec<String>,
+    /// Groups the policy already names.
+    groups: Vec<String>,
     yaml: String,
     preview: Option<DryRun>,
 }
@@ -251,6 +366,14 @@ impl StepPage {
 
     fn problem(&self, name: &str) -> Option<&String> {
         self.problems.get(name)
+    }
+
+    /// Whether saving starts a connection test: only when it changes the
+    /// policy at once.
+    fn tests_after(&self) -> bool {
+        self.preview
+            .as_ref()
+            .is_some_and(|p| !p.waits && !p.no_changes)
     }
 }
 
@@ -315,10 +438,12 @@ fn parse_kind(kind: &str) -> Result<ResourceKind, Response> {
 #[derive(Deserialize)]
 pub struct StartQuery {
     edit: Option<String>,
+    /// Where it runs; `choose` asks.
+    on: Option<String>,
 }
 
-/// `GET /console/setup/{kind}`: the first step, empty or filled in from the
-/// resource named by `edit`.
+/// `GET /console/setup/{kind}`: where it runs, if that is a question, then the
+/// first step, empty or filled in from the resource named by `edit`.
 pub async fn start(
     State(state): State<AppState>,
     auth: Auth,
@@ -332,22 +457,54 @@ pub async fn start(
         Ok(k) => k,
         Err(r) => return r,
     };
+    let wants_choice = q.on.as_deref() == Some("choose");
+    let asked = q.on.filter(|_| !wants_choice);
+    let choose = asked.is_none();
+    let picked = match asked.map(|on| fields::place(kind, &on)) {
+        Some(None) => {
+            return error_page(
+                StatusCode::NOT_FOUND,
+                "Not found",
+                "Limen can't reach this type there.",
+            );
+        }
+        found => found.flatten(),
+    };
     let mut answers = Answers::new();
     let mut base = None;
+    let place;
     if let Some(name) = q.edit {
         let (doc, etag) = match editing(&state, kind, &name).await {
             Ok(found) => found,
             Err(r) => return r,
         };
-        answers = fields::answers(kind, &doc);
+        let now = fields::place_of(kind, &doc);
+        if wants_choice {
+            return choose_place(&state, &auth, kind, Some((name, now)));
+        }
+        place = picked.unwrap_or(now);
+        answers = fields::answers(kind, place, &doc);
+        if place != now {
+            let labels = with_source(&answers["labels"], kind, place);
+            answers.insert("labels".into(), labels);
+        }
         answers.insert("edit".into(), name);
         answers.insert("etag".into(), etag);
         base = Some(doc);
+    } else {
+        let places = fields::places(kind);
+        if choose && places.len() > 1 {
+            return choose_place(&state, &auth, kind, None);
+        }
+        place = picked.unwrap_or(places[0].0);
+        answers.insert("labels".into(), with_source("", kind, place));
     }
+    answers.insert("on".into(), place.id().into());
     let setup = Setup {
         state: &state,
         auth: &auth,
         kind,
+        place,
         answers,
         base,
     };
@@ -382,25 +539,32 @@ pub async fn step(
         Ok(k) => k,
         Err(r) => return r,
     };
-    let known =
-        |name: &str| COMMON.contains(&name) || fields::fields(kind).iter().any(|f| f.name == name);
-    let answers: Answers = form
-        .iter()
-        .filter(|(k, v)| known(k) && v.len() <= MAX_ANSWER)
-        // Browsers send CRLF from a textarea.
-        .map(|(k, v)| (k.clone(), v.replace("\r\n", "\n")))
-        .collect();
-    let base = match answers.get("edit").filter(|n| !n.is_empty()) {
+    let base = match Some(field("edit")).filter(|n| !n.is_empty()) {
         Some(name) => match editing(&state, kind, name).await {
             Ok((doc, _)) => Some(doc),
             Err(r) => return r,
         },
         None => None,
     };
+    let place = fields::place(kind, field("on")).unwrap_or_else(|| {
+        base.as_ref()
+            .map_or(fields::places(kind)[0].0, |doc| fields::place_of(kind, doc))
+    });
+    let asked = fields::fields(kind, place);
+    let answers: Answers = form
+        .iter()
+        .filter(|(k, v)| {
+            (COMMON.contains(&k.as_str()) || asked.iter().any(|f| f.name == k))
+                && v.len() <= MAX_ANSWER
+        })
+        // Browsers send CRLF from a textarea.
+        .map(|(k, v)| (k.clone(), v.replace("\r\n", "\n")))
+        .collect();
     let mut setup = Setup {
         state: &state,
         auth: &auth,
         kind,
+        place,
         answers,
         base,
     };
@@ -433,6 +597,7 @@ struct Setup<'a> {
     state: &'a AppState,
     auth: &'a Auth,
     kind: ResourceKind,
+    place: Place,
     answers: Answers,
     /// The document being edited.
     base: Option<Document>,
@@ -444,7 +609,7 @@ impl Setup<'_> {
     }
 
     fn resource(&self) -> Result<Document, Problems> {
-        fields::resource(self.kind, &self.answers, self.base.as_ref())
+        fields::resource(self.kind, self.place, &self.answers, self.base.as_ref())
     }
 
     fn exists(&self, kind: &str, name: &str) -> bool {
@@ -462,37 +627,50 @@ impl Setup<'_> {
         let name = self.answer("name");
         match step {
             Step::Target => {
-                if self.base.is_some() && name != self.answer("edit") {
-                    return vec![(
-                        "name".into(),
-                        "A resource can't be renamed: add a new one and delete this one.".into(),
-                    )];
-                }
-                if self.base.is_none() && self.exists("resource", name) {
-                    return vec![(
-                        "name".into(),
-                        "There is already a resource with this name.".into(),
-                    )];
-                }
                 // The selector belongs to the next step.
                 let mut answers = self.answers.clone();
                 answers.remove("selector");
-                fields::resource(self.kind, &answers, self.base.as_ref())
-                    .err()
-                    .unwrap_or_default()
+                let mut problems =
+                    fields::resource(self.kind, self.place, &answers, self.base.as_ref())
+                        .err()
+                        .unwrap_or_default();
+                let taken = if self.base.is_some() {
+                    (name != self.answer("edit")).then_some(
+                        "A resource can't be renamed: add a new one and delete this one.",
+                    )
+                } else {
+                    self.exists("resource", name)
+                        .then_some("There is already a resource with this name.")
+                };
+                problems.extend(taken.map(|why| ("name".to_owned(), why.to_owned())));
+                problems
             }
             Step::Worker => self.resource().err().unwrap_or_default(),
             Step::Access => {
-                let role = self.answer("role_name");
-                if self.answer("role_mode") == "new" && self.exists("role", role) {
-                    return vec![(
-                        "role_name".into(),
-                        "There is already a role with this name.".into(),
-                    )];
-                }
-                fields::role(self.kind, &self.answers)
+                let mut problems = fields::role(self.kind, &self.answers)
                     .err()
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                let role = self.answer("role_name");
+                if self.answer("role_mode") == "new" {
+                    let mut taken = |kind: &str, field: &str, why: &str| {
+                        if self.exists(kind, role) {
+                            problems.push((field.to_owned(), why.to_owned()));
+                        }
+                    };
+                    taken(
+                        "role",
+                        "role_name",
+                        "There is already a role with this name.",
+                    );
+                    if !self.answer("role_groups").is_empty() {
+                        taken(
+                            "role_mapping",
+                            "role_groups",
+                            "There is already a role mapping with the role's name. Name the role something else, or leave this empty.",
+                        );
+                    }
+                }
+                problems
             }
             Step::Prepare | Step::Review => Problems::new(),
         }
@@ -513,7 +691,8 @@ impl Setup<'_> {
         Ok(())
     }
 
-    /// The documents to write: the resource, and the new role if asked for.
+    /// The documents to write: the resource, and the new role and its groups
+    /// if asked for.
     fn documents(&self) -> Result<Vec<Document>, String> {
         let text = |p: Problems| {
             p.into_iter()
@@ -558,12 +737,22 @@ impl Setup<'_> {
             Ok(done @ Done::Held(_)) => {
                 Redirect::to(&format!("/console/policy?done={}", done.code())).into_response()
             }
-            Ok(done) => Redirect::to(&format!(
-                "/console/resources/{}?done={}",
-                views::path_segment(self.answer("name")),
-                done.code()
-            ))
-            .into_response(),
+            Ok(done) => {
+                let name = self.answer("name");
+                if matches!(done, Done::Applied(_))
+                    && let Err(e) =
+                        connection_tests::request(self.state, &self.auth.username, name).await
+                {
+                    // It is saved: its page has the button to try again.
+                    tracing::warn!(error = %e, "couldn't start the connection test after a save");
+                }
+                Redirect::to(&format!(
+                    "/console/resources/{}?done={}#test",
+                    views::path_segment(name),
+                    done.code()
+                ))
+                .into_response()
+            }
             Err(message) => {
                 self.page(Step::Review, vec![(String::new(), message)])
                     .await
@@ -587,73 +776,142 @@ impl Setup<'_> {
         Policy::from_documents(docs).ok()
     }
 
-    fn field_views(&self, problems: &BTreeMap<String, String>) -> Vec<FieldView> {
-        fields::fields(self.kind)
+    fn field_views(&self, group: Group, problems: &BTreeMap<String, String>) -> Vec<FieldView> {
+        let custom_roles = fields::custom_roles(self.kind, self.base.as_ref());
+        fields::fields(self.kind, self.place)
             .iter()
+            .filter(|f| f.group == group && !(custom_roles && f.name == fields::BOOTSTRAP))
             .map(|f| {
                 let value = self.answers.get(f.name).cloned().unwrap_or_default();
                 let (input, options) = match f.input {
-                    fields::Input::Text => ("text", &[][..]),
-                    fields::Input::List => ("list", &[][..]),
-                    fields::Input::Check => ("check", &[][..]),
-                    fields::Input::Choice(o) | fields::Input::Flag(o) => ("select", o),
+                    Field::Text | Field::Identity => ("text", Vec::new()),
+                    Field::List | Field::Identities => ("list", Vec::new()),
+                    Field::Check => ("check", Vec::new()),
+                    Field::Choice(o) => (
+                        "select",
+                        o.iter()
+                            .map(|&(v, label)| OptionView {
+                                value: v,
+                                label,
+                                on: v == value,
+                                login: "",
+                            })
+                            .collect(),
+                    ),
+                    Field::Login(o) => {
+                        let on = o.iter().position(|(v, _, _)| *v == value).unwrap_or(0);
+                        (
+                            "login",
+                            o.iter()
+                                .enumerate()
+                                .map(|(i, &(v, label, login))| OptionView {
+                                    value: v,
+                                    label,
+                                    on: i == on,
+                                    login: login_id(login),
+                                })
+                                .collect(),
+                        )
+                    }
                 };
                 FieldView {
                     name: f.name,
                     label: f.label,
                     hint: f.hint,
                     placeholder: f.placeholder,
-                    options: options
-                        .iter()
-                        .map(|(v, label)| (*v, *label, *v == value))
-                        .collect(),
+                    options,
                     value,
-                    required: f.required,
+                    // The browser would also insist while it is hidden.
+                    required: f.required && f.when.is_none(),
                     input,
+                    when: f.when.map_or("", login_id),
                     error: problems.get(f.name).cloned(),
                 }
             })
             .collect()
     }
 
+    /// The enrolled workers, and how many connected ones match the selector.
+    async fn worker_choices(
+        &self,
+        problems: &mut BTreeMap<String, String>,
+    ) -> Result<(Vec<WorkerChoice>, usize), Response> {
+        let (components, tunnels) = match crate::db::list_components(&self.state.db).await {
+            Ok(found) => found,
+            Err(e) => return Err(db_error("listing components", &e)),
+        };
+        let selector = fields::labels(self.answer("selector"));
+        if let Err(why) = &selector {
+            problems.insert("selector".into(), why.clone());
+        }
+        let matches = selector
+            .ok()
+            .and_then(|l| limen_core::labels::Labels::try_from(l).ok())
+            .map(|selector| matching_workers(&components, &tunnels, &selector))
+            .unwrap_or_default();
+        let matching = matches.iter().filter(|w| w.tunnels > 0).count();
+        let mut workers: Vec<WorkerChoice> = components
+            .iter()
+            .filter(|c| c.kind == "worker" && c.revoked_at.is_none())
+            .map(|c| WorkerChoice {
+                id: c.id.clone(),
+                name: c.name.clone(),
+                labels: label_lines(&c.labels),
+                connected: tunnels.iter().any(|t| t.worker_id == c.id),
+                matches: matches.iter().any(|m| m.id == c.id),
+            })
+            .collect();
+        workers.sort_by_key(|w| !w.connected);
+        Ok((workers, matching))
+    }
+
+    /// The documents as YAML, and what saving them would do.
+    async fn review(&self, problems: &mut BTreeMap<String, String>) -> (String, Option<DryRun>) {
+        let (mut yaml, mut preview) = (String::new(), None);
+        match self
+            .documents()
+            .and_then(|docs| docs.iter().map(fields::yaml).collect::<Result<Vec<_>, _>>())
+        {
+            Ok(parts) => yaml = parts.join("---\n"),
+            Err(e) => {
+                problems.insert(String::new(), e);
+            }
+        }
+        match self.changes() {
+            Ok(changes) => match policy_edit::dry_run(self.state, self.auth, changes).await {
+                Ok(outcome) => preview = Some(policy_edit::dry_run_view(&outcome, None)),
+                Err(e) => {
+                    problems.entry(String::new()).or_insert(e);
+                }
+            },
+            Err(e) => {
+                problems.entry(String::new()).or_insert(e);
+            }
+        }
+        (yaml, preview)
+    }
+
     async fn page(&self, step: Step, problems: Problems) -> Response {
         let mut problems: BTreeMap<String, String> = problems.into_iter().collect();
         let (title, _) = about(self.kind);
         let (icon, kclass) = views::kind_icon(self.kind.as_str());
-        let mut workers = Vec::new();
-        let mut matching = 0;
-        if step == Step::Worker {
-            let (components, tunnels) = match crate::db::list_components(&self.state.db).await {
+        let (workers, matching) = if step == Step::Worker {
+            match self.worker_choices(&mut problems).await {
                 Ok(found) => found,
-                Err(e) => return db_error("listing components", &e),
-            };
-            let matches = fields::labels(self.answer("selector"))
-                .ok()
-                .and_then(|l| limen_core::labels::Labels::try_from(l).ok())
-                .map(|selector| matching_workers(&components, &tunnels, &selector))
-                .unwrap_or_default();
-            matching = matches.iter().filter(|w| w.tunnels > 0).count();
-            workers = components
-                .iter()
-                .filter(|c| c.kind == "worker" && c.revoked_at.is_none())
-                .map(|c| WorkerChoice {
-                    id: c.id.clone(),
-                    name: c.name.clone(),
-                    labels: label_lines(&c.labels),
-                    connected: tunnels.iter().any(|t| t.worker_id == c.id),
-                    matches: matches.iter().any(|m| m.id == c.id),
-                })
-                .collect();
-            workers.sort_by_key(|w| !w.connected);
-        }
+                Err(r) => return r,
+            }
+        } else {
+            (Vec::new(), 0)
+        };
         let blocks = if step == Step::Prepare {
             match self.state.cas.ssh_user.public_key_openssh() {
-                Ok(ca) => prepare::steps(
-                    self.kind,
-                    &self.answers,
-                    &ca,
-                    fields::other_cloud(self.kind, self.base.as_ref()),
-                ),
+                Ok(ca) => prepare::steps(&prepare::Target {
+                    kind: self.kind,
+                    place: self.place,
+                    answers: &self.answers,
+                    ssh_ca: &ca,
+                    custom_roles: fields::custom_roles(self.kind, self.base.as_ref()),
+                }),
                 Err(e) => {
                     tracing::error!(error = %e, "reading the SSH user CA's public key");
                     return error_page(
@@ -683,30 +941,24 @@ impl Setup<'_> {
             "" => roles.is_empty(),
             mode => mode == "new",
         };
-        let (mut yaml, mut preview) = (String::new(), None);
-        if step == Step::Review {
-            match self.documents().and_then(|docs| {
-                docs.iter()
-                    .map(|d| serde_saphyr::to_string(d).map_err(|e| e.to_string()))
-                    .collect::<Result<Vec<_>, _>>()
-            }) {
-                Ok(parts) => yaml = parts.join("---\n"),
-                Err(e) => {
-                    problems.insert(String::new(), e);
-                }
+        let (yaml, preview) = if step == Step::Review {
+            self.review(&mut problems).await
+        } else {
+            (String::new(), None)
+        };
+        let show = |group: Group| {
+            if step == Step::Target {
+                self.field_views(group, &problems)
+            } else {
+                Vec::new()
             }
-            match self.changes() {
-                Ok(changes) => match policy_edit::dry_run(self.state, self.auth, changes).await {
-                    Ok(outcome) => preview = Some(policy_edit::dry_run_view(&outcome, None)),
-                    Err(e) => {
-                        problems.entry(String::new()).or_insert(e);
-                    }
-                },
-                Err(e) => {
-                    problems.entry(String::new()).or_insert(e);
-                }
-            }
-        }
+        };
+        let filled = |fields: &[FieldView]| {
+            fields
+                .iter()
+                .any(|f| f.error.is_some() || !["", "false"].contains(&f.value.as_str()))
+        };
+        let (role_fields, more_fields) = (show(Group::Roles), show(Group::More));
         html(
             StepPage {
                 chrome: chrome(self.state, self.auth, "resources"),
@@ -735,11 +987,14 @@ impl Setup<'_> {
                     .filter(|(k, _)| !step.shows(k))
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect(),
-                fields: if step == Step::Target {
-                    self.field_views(&problems)
-                } else {
-                    Vec::new()
-                },
+                place: self.place.label(),
+                place_choice: fields::places(self.kind).len() > 1,
+                fields: show(Group::Main),
+                roles_open: filled(&role_fields),
+                role_fields,
+                custom_roles: fields::custom_roles(self.kind, self.base.as_ref()),
+                more_open: filled(&more_fields),
+                more_fields,
                 answers,
                 problems,
                 workers,
@@ -750,6 +1005,16 @@ impl Setup<'_> {
                 grant: fields::grant(self.kind)
                     .map(|(_, _, who, databases)| GrantView { who, databases }),
                 new_role,
+                principals: fields::known_principals(self.place, &self.answers),
+                groups: self
+                    .state
+                    .policy
+                    .base()
+                    .policy
+                    .mapped_groups()
+                    .take(12)
+                    .cloned()
+                    .collect(),
                 yaml,
                 preview,
             }

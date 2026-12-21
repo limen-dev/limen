@@ -1134,15 +1134,34 @@ h2 .ml-auto { font-size: 13px; letter-spacing: 0; }
 .setup-steps li[aria-current] { color: var(--text); font-weight: 600; }
 .setup-steps li[aria-current] > span { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent); }
 .setup-form > h2 { margin: 0; }
-.setup-form > label { max-width: 640px; }
+.setup-form > label, .setup-form > details, .setup-form > fieldset { max-width: 640px; }
+.setup-form > details { margin: 0; box-shadow: none; }
+.setup-more { display: flex; flex-direction: column; gap: 14px; padding: 4px 14px 14px; }
+.setup-more p { margin: 0; }
+.setup-choice { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.setup-choice legend { padding: 0 0 6px; font-weight: 550; font-size: 13px; }
+.setup-place { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.setup-place a { text-decoration: underline; text-underline-offset: 3px; }
+/* Only what the chosen login needs. Without :has() everything shows, and the server decides. */
+.setup-form:has(input[data-login="identity"]:checked) .when-secret,
+.setup-form:has(input[data-login="secret"]:checked) .when-identity,
+.setup-form:has(input[name="role_mode"][value="none"]:checked) .when-new-role { display: none; }
 .field-problem { color: var(--bad); font-size: 13px; font-weight: 500; }
-.setup-blocks { margin: 0; padding-left: 22px; display: grid; gap: 14px; }
+.setup-blocks { margin: 0; padding-left: 22px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .setup-blocks h3 { margin: 0 0 4px; }
 .setup-blocks p { margin: 0; }
-.setup-code { position: relative; }
+.setup-code { position: relative; min-width: 0; }
 .setup-code pre { padding-right: 56px; min-height: 60px; }
+.setup-blocks pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .setup-code button { position: absolute; top: 8px; right: 8px; padding: 6px 10px; }
 .setup-code pre.yaml { padding-top: 52px; }
+.card.preview { padding: 18px 20px; }
+@media (max-width: 600px) {
+  .setup-workers thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .setup-workers tr { display: block; padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .setup-workers tr:last-child { border-bottom: 0; }
+  .setup-workers td { display: block; border: 0; padding-block: 4px; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+}
 .conn-test { margin-bottom: 20px; }
 .conn-test .row { justify-content: space-between; }
 .conn-test h2, .conn-test p { margin: 0; }

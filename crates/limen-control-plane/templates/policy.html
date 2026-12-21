@@ -60,7 +60,7 @@
 {% endfor %}
 
 <h2>Advanced: new document as YAML</h2>
-<p class="hint">To add a resource step by step, use <a href="/console/setup">Add resource</a>. This box is for roles, mappings, tests and fields the guide doesn't show. One document, as YAML. The console owns it from then on. It goes through the same checks as every write: a write that widens standing access may wait for another admin, and failing policy tests may refuse it.</p>
+<p class="hint linked">To add a resource step by step, use <a href="/console/setup">Add resource</a>. This box is for roles, mappings, tests and fields the guide doesn't show. One document, as YAML. The console owns it from then on. It goes through the same checks as every write: a write that widens standing access may wait for another admin, and failing policy tests may refuse it.</p>
 <div class="card">
 <form method="post" action="/console/policy/documents" class="stack wide">
   <input type="hidden" name="csrf" value="{{ chrome.csrf }}">

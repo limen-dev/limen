@@ -157,7 +157,7 @@ impl Fixture {
 
     /// Add an SSH resource through the guide.
     async fn add_ssh(&self, name: &str) {
-        let first = self.get("/console/setup/ssh", ADMIN).await;
+        let first = self.get("/console/setup/ssh?on=self", ADMIN).await;
         let typed = [
             ("name", name),
             ("address", "web-1.internal:22"),
@@ -263,53 +263,76 @@ fn save_page(path: &str, body: &str) {
     std::fs::write(dir.join("index.html"), format!("{}\n", body.trim_end())).expect("page");
 }
 
-/// One type's steps are enough to check the markup.
-fn save_step(kind: ResourceKind, step: &str, body: &str) {
-    if kind == ResourceKind::Postgres {
+/// One form with every sort of field is enough to check the markup.
+fn save_step(kind: ResourceKind, place: &str, step: &str, body: &str) {
+    if kind == ResourceKind::Postgres && place == "gcp" {
         save_page(step, body);
     }
 }
 
-/// What someone types on the first step for each type.
-fn typed(kind: ResourceKind) -> Vec<(&'static str, &'static str)> {
+/// The places each type can run in, as the pages name them.
+fn places(kind: ResourceKind) -> &'static [&'static str] {
+    use ResourceKind as K;
     match kind {
+        K::Ssh | K::Postgres | K::Mysql | K::Redis | K::Kubernetes | K::Kafka => {
+            &["self", "aws", "gcp", "azure"]
+        }
+        K::Mongodb | K::Opensearch | K::Rabbitmq => &["self", "aws"],
+        K::Redshift => &["aws"],
+        K::Elasticsearch | K::Web | K::Tcp => &["self"],
+    }
+}
+
+const GCP_IDS: &str = "limen_read = limen-read@acme-prod.iam.gserviceaccount.com";
+const AZURE_IDS: &str =
+    "limen_read = 0a1b2c3d-0000-1111-2222-333344445555 0a1b2c3d-0000-1111-2222-333344445556";
+
+/// What someone types on the first step for each type and place, with the
+/// login that place offers first.
+fn typed(kind: ResourceKind, place: &str) -> Vec<(&'static str, &'static str)> {
+    let mut out = match kind {
         ResourceKind::Ssh => vec![("address", "web-1.internal:22"), ("host_key", HOST_KEY)],
         ResourceKind::Postgres | ResourceKind::Mysql => vec![
             ("endpoint", "db.internal:5432"),
-            ("iam_auth", "false"),
             ("password_dir", "/etc/limen/db"),
             ("tls_ca_file", "/etc/limen/ca.pem"),
         ],
         ResourceKind::Redshift => vec![
             ("endpoint", "dw.internal:5439"),
-            ("iam_auth", "true"),
-            ("region", "eu-west-1"),
             ("workgroup", "dw"),
             ("tls_ca_file", "/etc/limen/ca.pem"),
         ],
-        ResourceKind::Redis => vec![("endpoint", "cache:6379"), ("iam_auth", "false")],
-        ResourceKind::Kubernetes => vec![("cluster_name", "staging")],
+        ResourceKind::Redis => vec![("endpoint", "cache:6379"), ("cache_name", "cache")],
+        ResourceKind::Kubernetes => vec![("cluster_name", "acme/place/staging")],
         ResourceKind::Mongodb => vec![
             ("endpoint", "mongo:27017"),
-            ("flavor", "standard"),
-            ("auth", "scram"),
             ("credentials_dir", "/etc/limen/mongo"),
             ("tls_ca_file", "/etc/limen/ca.pem"),
         ],
         ResourceKind::Opensearch | ResourceKind::Elasticsearch => vec![("endpoint", "search:9200")],
         ResourceKind::Rabbitmq => vec![("endpoint", "rabbit:5671")],
-        ResourceKind::Kafka => vec![("endpoint", "kafka:9093"), ("sasl", "")],
+        ResourceKind::Kafka if place == "azure" => {
+            vec![("endpoint", "ns.servicebus.windows.net:9093")]
+        }
+        ResourceKind::Kafka => vec![("endpoint", "kafka:9093")],
         ResourceKind::Web => vec![
             ("address", "grafana:443"),
             ("host", "grafana.apps.example.com"),
             ("tls_ca_file", "/etc/limen/ca.pem"),
         ],
         ResourceKind::Tcp => vec![("address", "cache:9000")],
+    };
+    match place {
+        "aws" => out.push(("region", "eu-west-1")),
+        "gcp" => out.push(("identities", GCP_IDS)),
+        "azure" => out.push(("identities", AZURE_IDS)),
+        _ => {}
     }
+    out
 }
 
 #[tokio::test]
-async fn every_type_goes_from_an_empty_form_to_a_saved_resource_and_role() {
+async fn every_type_goes_from_an_empty_form_to_a_saved_resource_role_and_group() {
     let Some(f) = Fixture::start().await else {
         return;
     };
@@ -323,78 +346,243 @@ async fn every_type_goes_from_an_empty_form_to_a_saved_resource_and_role() {
             "the catalogue opens Connect a cloud account for {cloud}"
         );
     }
-    f.worker("dev").await;
-    for kind in ResourceKind::ALL {
-        let id = kind.as_str();
-        assert!(
-            catalogue
-                .body
-                .contains(&format!("href=\"/console/setup/{id}\"")),
-            "{id} is in the catalogue"
-        );
-        let name = format!("guided-{id}");
-        let role = format!("{name}-users");
-        let mut first = typed(kind);
-        first.extend([("name", name.as_str()), ("labels", "env=guided")]);
-        let page = f.get(&format!("/console/setup/{id}"), ADMIN).await;
-        assert_eq!(page.status, StatusCode::OK, "{id}");
-        save_step(kind, "target", &page.body);
-        let page = f.press(id, &page.body, &first, "worker").await;
-        save_step(kind, "worker", &page.body);
-        assert!(
-            page.body.contains("name=\"selector\""),
-            "{id}: {}",
-            page.body
-        );
-        let page = f
-            .press(id, &page.body, &[("selector", "pool=dev")], "prepare")
-            .await;
-        assert!(page.body.contains("setup-blocks"), "{id}: {}", page.body);
-        save_step(kind, "prepare", &page.body);
-        let page = f.press(id, &page.body, &[], "access").await;
-        assert!(
-            page.body.contains("name=\"role_mode\""),
-            "{id}: {}",
-            page.body
-        );
-        save_step(kind, "access", &page.body);
-        let access = [
-            ("role_mode", "new"),
-            ("role_name", role.as_str()),
-            ("role_as", "limen_read"),
-        ];
-        let page = f.press(id, &page.body, &access, "review").await;
-        assert!(
-            page.body.contains("What saving this would do") && page.body.contains("value=\"save\""),
-            "{id}: {}",
-            page.body
-        );
-        save_step(kind, "review", &page.body);
-        assert!(
-            f.h.state.policy.base().policy.resource(&name).is_none(),
-            "{id}: nothing is stored before Save"
-        );
-        let saved = f.press(id, &page.body, &[], "save").await;
-        assert_eq!(saved.status, StatusCode::SEE_OTHER, "{id}: {}", saved.body);
-        assert!(
-            saved
-                .location
-                .starts_with(&format!("/console/resources/{name}?done=applied-")),
-            "{id}: {}",
-            saved.location
-        );
-        let policy = f.h.state.policy.base().policy.clone();
-        let stored = policy.resource(&name).expect("stored");
-        assert_eq!(stored.spec.kinds(), vec![kind]);
-        assert!(
-            policy
-                .accessible(std::slice::from_ref(&role))
-                .iter()
-                .any(|r| r.name == name),
-            "{id}: the role opens it"
-        );
-        assert_eq!(f.get(&saved.location, ADMIN).await.status, StatusCode::OK);
+    assert_eq!(
+        f.get("/console/setup/redshift?on=gcp", ADMIN).await.status,
+        StatusCode::NOT_FOUND,
+        "only where Limen can reach it"
+    );
+    // A person may save only so many times a minute, so a few types each.
+    for kinds in ResourceKind::ALL.chunks(4) {
+        let f = Fixture::start().await.expect("a second one");
+        f.worker("dev").await;
+        for kind in kinds {
+            offered(&f, &catalogue.body, *kind).await;
+            for place in places(*kind) {
+                guide_one(&f, *kind, place).await;
+            }
+        }
     }
+}
+
+/// The catalogue has the type, and asks where it runs if that is a question.
+async fn offered(f: &Fixture, catalogue: &str, kind: ResourceKind) {
+    let id = kind.as_str();
+    assert!(
+        catalogue.contains(&format!("href=\"/console/setup/{id}\"")),
+        "{id} is in the catalogue"
+    );
+    let start = f.get(&format!("/console/setup/{id}"), ADMIN).await;
+    let offered = ["self", "aws", "gcp", "azure"]
+        .into_iter()
+        .filter(|on| {
+            start
+                .body
+                .contains(&format!("/console/setup/{id}?on={on}\""))
+        })
+        .collect::<Vec<_>>();
+    match places(kind) {
+        // Nothing to choose: the form itself.
+        [_] => assert!(start.body.contains("setup-form"), "{id}"),
+        all => assert_eq!(offered, all, "{id}"),
+    }
+    if kind == ResourceKind::Postgres {
+        save_page("place", &start.body);
+    }
+}
+
+/// Every step of one form, then what was stored.
+async fn guide_one(f: &Fixture, kind: ResourceKind, place: &str) {
+    let id = kind.as_str();
+    let what = format!("{id} on {place}");
+    let name = format!("guided-{id}-{place}");
+    let role = format!("{name}-users");
+    let mut first = typed(kind, place);
+    first.extend([("name", name.as_str()), ("labels", "env=guided")]);
+    let page = f
+        .get(&format!("/console/setup/{id}?on={place}"), ADMIN)
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{what}");
+    save_step(kind, place, "target", &page.body);
+    let page = f.press(id, &page.body, &first, "worker").await;
+    save_step(kind, place, "worker", &page.body);
+    assert!(
+        page.body.contains("name=\"selector\""),
+        "{what}: {}",
+        page.body
+    );
+    let page = f
+        .press(id, &page.body, &[("selector", "pool=dev")], "prepare")
+        .await;
+    assert!(page.body.contains("setup-blocks"), "{what}: {}", page.body);
+    save_step(kind, place, "prepare", &page.body);
+    let page = f.press(id, &page.body, &[], "access").await;
+    assert!(
+        page.body.contains("name=\"role_mode\""),
+        "{what}: {}",
+        page.body
+    );
+    save_step(kind, place, "access", &page.body);
+    let access = [
+        ("role_mode", "new"),
+        ("role_name", role.as_str()),
+        ("role_as", "limen_read"),
+        ("role_groups", "guided-people\r\nCN=ops,OU=eng"),
+    ];
+    let page = f.press(id, &page.body, &access, "review").await;
+    assert!(
+        page.body.contains("What saving this would do") && page.body.contains("value=\"save\""),
+        "{what}: {}",
+        page.body
+    );
+    save_step(kind, place, "review", &page.body);
+    assert!(
+        f.h.state.policy.base().policy.resource(&name).is_none(),
+        "{what}: nothing is stored before Save"
+    );
+    let saved = f.press(id, &page.body, &[], "save").await;
+    assert_eq!(
+        saved.status,
+        StatusCode::SEE_OTHER,
+        "{what}: {}",
+        saved.body
+    );
+    assert!(
+        saved
+            .location
+            .starts_with(&format!("/console/resources/{name}?done=applied-")),
+        "{what}: {}",
+        saved.location
+    );
+    let policy = f.h.state.policy.base().policy.clone();
+    let stored = policy.resource(&name).expect("stored");
+    assert_eq!(stored.spec.kinds(), vec![kind]);
+    assert!(
+        policy
+            .accessible(std::slice::from_ref(&role))
+            .iter()
+            .any(|r| r.name == name),
+        "{what}: the role opens it"
+    );
+    for group in ["guided-people", "CN=ops,OU=eng"] {
+        assert!(
+            policy.roles_for_groups([group], &[]).contains(&role),
+            "{what}: {group} holds the role"
+        );
+    }
+    assert_eq!(f.get(&saved.location, ADMIN).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn cloud_identities_are_edited_in_the_form_and_a_resource_can_move() {
+    let Some(f) = Fixture::start().await else {
+        return;
+    };
+    let first = f.get("/console/setup/postgres?on=gcp", ADMIN).await;
+    let mut answers = typed(ResourceKind::Postgres, "gcp");
+    answers.extend([("name", "orders"), ("role_mode", "none")]);
+    let saved = f.press("postgres", &first.body, &answers, "save").await;
+    assert_eq!(saved.status, StatusCode::SEE_OTHER, "{}", saved.body);
+    let stored = || {
+        let policy = f.h.state.policy.base().policy.clone();
+        let doc = policy.resource("orders").expect("stored").clone();
+        doc.spec.postgres.expect("postgres")
+    };
+    assert_eq!(stored().identities.len(), 1);
+    let form = f.get("/console/setup/postgres?edit=orders", ADMIN).await;
+    assert!(
+        form.body.contains("Google Cloud") && form.body.contains("limen-read@acme-prod"),
+        "{}",
+        form.body
+    );
+    let choose = f
+        .get("/console/setup/postgres?edit=orders&on=choose", ADMIN)
+        .await;
+    assert!(
+        choose.body.contains("edit=orders&amp;on=azure"),
+        "{}",
+        choose.body
+    );
+    let moved = f
+        .get("/console/setup/postgres?edit=orders&on=azure", ADMIN)
+        .await;
+    assert!(
+        !moved.body.contains("limen-read@acme-prod"),
+        "the old cloud's accounts aren't offered"
+    );
+    let mut answers = typed(ResourceKind::Postgres, "azure");
+    answers.extend([("name", "orders"), ("role_mode", "none")]);
+    let saved = f.press("postgres", &moved.body, &answers, "save").await;
+    assert_eq!(saved.status, StatusCode::SEE_OTHER, "{}", saved.body);
+    let id = &stored().identities["limen_read"];
+    assert!(id.service_account.is_none() && id.client_id.is_some());
+}
+
+#[tokio::test]
+async fn every_mistake_on_a_step_shows_at_once_and_a_taken_mapping_is_refused() {
+    let Some(f) = Fixture::start().await else {
+        return;
+    };
+    f.add_ssh("web-1").await;
+    let first = f.get("/console/setup/ssh?on=aws", ADMIN).await;
+    assert!(first.body.contains("limen.io/source=ec2"), "prefilled");
+    let bad = [
+        ("name", "web-1"),
+        ("address", "web-1"),
+        ("host_key", "nope"),
+        ("labels", "env"),
+    ];
+    let page = f.press("ssh", &first.body, &bad, "worker").await;
+    for text in [
+        "already a resource with this name",
+        "Write it as host:port",
+        "not an SSH public key",
+        "must be written key=value",
+    ] {
+        assert!(page.body.contains(text), "{text}: {}", page.body);
+    }
+    // *Check* on the Worker step counts, or says what is wrong.
+    f.worker("dev").await;
+    let good = [
+        ("name", "web-2"),
+        ("address", "web-2:22"),
+        ("host_key", HOST_KEY),
+    ];
+    let worker = f.press("ssh", &first.body, &good, "worker").await;
+    let wrong = f
+        .press("ssh", &worker.body, &[("selector", "pool")], "worker")
+        .await;
+    assert!(
+        wrong.body.contains("must be written key=value")
+            && wrong.body.contains("name=\"selector\""),
+        "{}",
+        wrong.body
+    );
+    // A role mapping's name can be taken while the role's is free.
+    let access = |name: &'static str, role: &'static str| {
+        [
+            ("name", name),
+            ("address", "web-2:22"),
+            ("host_key", HOST_KEY),
+            ("role_mode", "new"),
+            ("role_name", role),
+            ("role_as", "ops"),
+            ("role_groups", "ops"),
+        ]
+    };
+    let saved = f
+        .press("ssh", &first.body, &access("web-2", "ops-ssh"), "save")
+        .await;
+    assert_eq!(saved.status, StatusCode::SEE_OTHER, "{}", saved.body);
+    let again = f
+        .press("ssh", &first.body, &access("web-3", "ops-ssh"), "save")
+        .await;
+    assert!(
+        again.body.contains("already a role with this name")
+            && again.body.contains("already a role mapping"),
+        "{}",
+        again.body
+    );
+    assert!(f.h.state.policy.base().policy.resource("web-3").is_none());
 }
 
 #[tokio::test]
@@ -402,7 +590,7 @@ async fn a_bad_answer_comes_back_marked_and_nothing_is_saved() {
     let Some(f) = Fixture::start().await else {
         return;
     };
-    let first = f.get("/console/setup/ssh", ADMIN).await;
+    let first = f.get("/console/setup/ssh?on=self", ADMIN).await;
     let bad = [
         ("name", "web-1"),
         ("address", "web-1.internal"),
@@ -528,6 +716,16 @@ async fn only_admins_from_the_console_itself_may_set_up_or_test() {
         return;
     };
     f.add_ssh("web-1").await;
+    let tests = || async {
+        let kinds = f.h.audit_kinds().await;
+        kinds
+            .into_iter()
+            .filter(|k| *k == EventKind::ResourceTest)
+            .count()
+    };
+    // Saving it asked for one.
+    let before = tests().await;
+    assert_eq!(before, 1);
     for uri in ["/console/setup", "/console/setup/ssh"] {
         assert_eq!(f.get(uri, DEV).await.status, StatusCode::FORBIDDEN, "{uri}");
     }
@@ -543,10 +741,7 @@ async fn only_admins_from_the_console_itself_may_set_up_or_test() {
             assert_eq!(r.status, StatusCode::FORBIDDEN, "{uri}");
         }
     }
-    assert!(
-        !f.h.audit_kinds().await.contains(&EventKind::ResourceTest),
-        "a refused request tests nothing"
-    );
+    assert_eq!(tests().await, before, "a refused request tests nothing");
     let unknown = f
         .post(
             "/console/resources/nope/test",
@@ -572,7 +767,7 @@ async fn a_test_goes_to_one_worker_that_may_serve_it_and_only_it_answers() {
     let uri = "/console/resources/web-1/test";
     let asked = f.post(uri, ADMIN, &[("csrf", "c")], true).await;
     assert_eq!(asked.location, "/console/resources/web-1#test");
-    // A second click joins the running test.
+    // Saving started the test, and each click joins it.
     f.post(uri, ADMIN, &[("csrf", "c")], true).await;
     let audited = || async {
         f.h.audit_kinds()
@@ -616,6 +811,33 @@ async fn a_test_goes_to_one_worker_that_may_serve_it_and_only_it_answers() {
         .await
         .expect_err("a proxy");
     assert_eq!(refused.code(), tonic::Code::PermissionDenied);
+}
+
+#[tokio::test]
+async fn a_worker_that_lacks_a_setting_is_told_which_one() {
+    let Some(f) = Fixture::start().await else {
+        return;
+    };
+    let worker = f.worker("dev").await;
+    let first = f.get("/console/setup/redis?on=self", ADMIN).await;
+    let typed = [
+        ("name", "cache"),
+        ("endpoint", "cache:6379"),
+        ("selector", "pool=dev"),
+        ("role_mode", "none"),
+    ];
+    let saved = f.press("redis", &first.body, &typed, "save").await;
+    assert!(saved.location.ends_with("#test"), "{}", saved.location);
+    // Saving it asked for the test.
+    let taken = f.claim(&worker).await;
+    assert_eq!(taken.len(), 1);
+    let report = ReportConnectionTestRequest {
+        id: taken[0].id.clone(),
+        outcome: ConnectionTestOutcome::WorkerNotSetUp.into(),
+    };
+    f.tests(&worker).report(report).await.expect("report");
+    let page = f.get("/console/resources/cache", ADMIN).await;
+    assert!(page.body.contains("LIMEN_REDIS_CA_FILE"), "{}", page.body);
 }
 
 #[tokio::test]

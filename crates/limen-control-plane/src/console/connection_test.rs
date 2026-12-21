@@ -5,6 +5,7 @@ use axum::Form;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
+use limen_core::resource::ResourceKind;
 use limen_proto::v1::ConnectionTestOutcome as Outcome;
 use serde::Deserialize;
 
@@ -55,9 +56,13 @@ pub struct TestView {
     pub at: Stamp,
 }
 
-impl From<TestRow> for TestView {
-    fn from(row: TestRow) -> Self {
-        let (pill, label, detail) = words(row.progress);
+impl TestView {
+    /// `kind` is the resource's: what a worker can lack depends on it.
+    pub fn new(row: TestRow, kind: Option<ResourceKind>) -> Self {
+        let (pill, label, mut detail) = words(row.progress);
+        if row.progress == Progress::Done(Outcome::WorkerNotSetUp) {
+            detail = missing_setting(kind).unwrap_or(detail);
+        }
         Self {
             running: row.progress == Progress::Running,
             pill,
@@ -68,6 +73,30 @@ impl From<TestRow> for TestView {
             at: Stamp::of(row.requested_at),
         }
     }
+}
+
+/// What a worker that isn't set up for a type lacks.
+const fn missing_setting(kind: Option<ResourceKind>) -> Option<&'static str> {
+    use ResourceKind as K;
+    let Some(kind) = kind else { return None };
+    Some(match kind {
+        K::Redis => {
+            "The worker has no CA bundle for Redis. Set LIMEN_REDIS_CA_FILE on it to the bundle that signs the server's certificate, and restart it."
+        }
+        K::Opensearch | K::Elasticsearch => {
+            "The worker has no CA bundle for search engines. Set LIMEN_SEARCH_CA_FILE on it to the bundle that signs the server's certificate, and restart it."
+        }
+        K::Rabbitmq | K::Kafka => {
+            "The worker has no CA bundle for brokers. Set LIMEN_BROKER_CA_FILE on it to the bundle that signs the server's certificate, and restart it."
+        }
+        K::Kubernetes => {
+            "The worker isn't set up for this cluster. Its LIMEN_KUBE_CLUSTER must equal the cluster name in the resource, and it needs the API server's address, CA and token."
+        }
+        K::Postgres | K::Mysql | K::Redshift | K::Mongodb | K::Web => {
+            "The worker can't use the CA file this resource names. Put the PEM bundle at that path on the worker, readable by it. Its logs say what is wrong."
+        }
+        K::Ssh | K::Tcp => return None,
+    })
 }
 
 /// How it went, and what to do about it.

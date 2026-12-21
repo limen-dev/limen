@@ -17,23 +17,21 @@
   <h2>{{ step_title }}</h2>
 
   {% if step == "target" %}
+  {% if place_choice %}<p class="setup-place"><span>Runs on <b>{{ place }}</b></span> <a href="/console/setup/{{ kind }}?{% if !edit.is_empty() %}edit={{ edit_path }}&amp;{% endif %}on=choose">Change<span class="sr-only"> where it runs</span></a></p>{% endif %}
   <label><span>Name <span class="hint">what people type to reach it</span></span>
     <input type="text" name="name" value="{{ answer("name") }}" maxlength="200" required autocomplete="off" autocapitalize="off" spellcheck="false"{% if !edit.is_empty() %} readonly{% endif %}>
     {% if let Some(e) = problem("name") %}<span class="field-problem">{{ e }}</span>{% endif %}</label>
-  {% for f in fields %}
-  {% if f.input == "check" %}<label class="check"><input type="checkbox" name="{{ f.name }}" value="true"{% if f.value == "true" %} checked{% endif %}><span>{{ f.label }}{% if !f.hint.is_empty() %} <span class="hint">{{ f.hint }}</span>{% endif %}{% if let Some(e) = f.error %} <span class="field-problem">{{ e }}</span>{% endif %}</span></label>
-  {% else %}<label><span>{{ f.label }}{% if !f.required && f.input != "select" %} <span class="hint">optional</span>{% endif %}</span>
-    {% if f.input == "select" %}<select name="{{ f.name }}">{% for (v, l, on) in f.options %}<option value="{{ v }}"{% if *on %} selected{% endif %}>{{ l }}</option>{% endfor %}</select>
-    {% else if f.input == "list" %}<textarea name="{{ f.name }}" rows="2" class="mono" spellcheck="false" placeholder="{{ f.placeholder }}">{{ f.value }}</textarea>
-    {% else %}<input type="text" name="{{ f.name }}" value="{{ f.value }}" placeholder="{{ f.placeholder }}" class="mono"{% if f.required %} required{% endif %} autocomplete="off" autocapitalize="off" spellcheck="false">{% endif %}
-    {% if !f.hint.is_empty() %}<span class="hint">{{ f.hint }}</span>{% endif %}
-    {% if let Some(e) = f.error %}<span class="field-problem">{{ e }}</span>{% endif %}</label>{% endif %}
-  {% endfor %}
+  {% for f in fields %}{% include "setup_field.html" %}{% endfor %}
   <label><span>Labels <span class="hint">one <code>key=value</code> per line. Roles select resources by these, so a label can open access.</span></span>
     <textarea name="labels" rows="3" class="mono" spellcheck="false" placeholder="env=dev">{{ answer("labels") }}</textarea>
     {% if let Some(e) = problem("labels") %}<span class="field-problem">{{ e }}</span>{% endif %}</label>
   <label><span>Description <span class="hint">optional</span></span>
     <input type="text" name="description" value="{{ answer("description") }}" maxlength="500"></label>
+  {% if !role_fields.is_empty() %}<details{% if roles_open || custom_roles %} open{% endif %}><summary>{% if custom_roles %}Admin login for its database roles{% else %}Let Limen create the database roles{% endif %}</summary><div class="setup-more">
+  {% if custom_roles %}<p class="hint">This resource lists its own database roles. They are kept, and only the <a href="/console/policy">YAML editor</a> can change them.</p>{% endif %}
+  {% for f in role_fields %}{% include "setup_field.html" %}{% endfor %}</div></details>{% endif %}
+  {% if !more_fields.is_empty() %}<details{% if more_open %} open{% endif %}><summary>More settings</summary><div class="setup-more">
+  {% for f in more_fields %}{% include "setup_field.html" %}{% endfor %}</div></details>{% endif %}
   {% if !edit.is_empty() %}<p class="hint">Settings this form doesn't show keep their value. They are in the <a href="/console/policy">YAML editor</a>.</p>{% endif %}
 
   {% else if step == "worker" %}
@@ -41,8 +39,9 @@
   <label><span>Worker labels <span class="hint">one <code>key=value</code> per line. Empty means any worker.</span></span>
     <textarea name="selector" rows="3" class="mono" spellcheck="false" placeholder="pool=dev">{{ answer("selector") }}</textarea>
     {% if let Some(e) = problem("selector") %}<span class="field-problem">{{ e }}</span>{% endif %}</label>
-  <p>{% if matching == 0 %}<span class="pill warn">no match</span> No connected worker has these labels, so nothing could serve it yet.{% else %}<span class="pill ok">{{ matching }} connected</span> with these labels.{% endif %}</p>
-  {% if !workers.is_empty() %}<div class="table-wrap"><table>
+  <div class="row"><button type="submit" name="go" value="worker" class="secondary">Check</button></div>
+  {% if problem("selector").is_none() %}<p>{% if matching == 0 %}<span class="pill warn">no match</span> No connected worker has these labels, so nothing could serve it yet.{% else %}<span class="pill ok">{{ matching }} connected</span> with these labels.{% endif %}</p>{% endif %}
+  {% if !workers.is_empty() %}<div class="table-wrap"><table class="setup-workers">
     <thead><tr><th>Worker</th><th>Labels</th><th>Status</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
     <tbody>{% for w in workers %}<tr><td class="mono">{{ w.id }}{% if let Some(n) = w.name %} <span class="cell-sub">{{ n }}</span>{% endif %}</td>
       <td><div class="chips">{% for l in w.labels %}<span class="chip">{{ l }}</span>{% endfor %}{% if w.labels.is_empty() %}<span class="muted">none</span>{% endif %}</div></td>
@@ -62,17 +61,22 @@
   <div class="chips">{% for r in roles %}<span class="chip c{{ r.chip.c }}">{{ r.chip.text }}</span>{% endfor %}</div>
   {% if who_can.is_empty() %}<p><span class="pill warn">nobody</span> No group or bot holds any of them.</p>{% else %}
   <div class="table-wrap"><table><thead><tr><th>Role</th><th>How</th><th>As</th><th>Who</th></tr></thead><tbody>{% for a in who_can %}<tr><td>{{ a.role.text }}</td><td>{{ a.how }}</td><td>{{ a.principals }}</td><td>{{ a.who }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}{% endif %}
+  <fieldset class="setup-choice"><legend>Who should have access?</legend>
   <label class="check"><input type="radio" name="role_mode" value="none"{% if !new_role %} checked{% endif %}><span>Don't add a role</span></label>
-  <label class="check"><input type="radio" name="role_mode" value="new"{% if new_role %} checked{% endif %}><span>Add a new role that opens only this resource</span></label>
-  <label><span>Role name</span>
+  <label class="check"><input type="radio" name="role_mode" value="new"{% if new_role %} checked{% endif %}><span>Add a new role that opens only this resource</span></label></fieldset>
+  <label class="when-new-role"><span>Role name</span>
     <input type="text" name="role_name" value="{{ answer("role_name") }}" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false">
     {% if let Some(e) = problem("role_name") %}<span class="field-problem">{{ e }}</span>{% endif %}</label>
-  {% if let Some(g) = grant %}<label><span>{{ g.who }} <span class="hint">who people act as on the target, separated by commas</span></span>
+  {% if let Some(g) = grant %}<label class="when-new-role"><span>{{ g.who }} <span class="hint">who people act as on the target, separated by commas</span></span>
     <input type="text" name="role_as" value="{{ answer("role_as") }}" class="mono" autocomplete="off" autocapitalize="off" spellcheck="false">
+    {% if !principals.is_empty() %}<span class="hint">From the first step:{% for p in principals %} <code>{{ p }}</code>{% endfor %}. Name only the ones these people need.</span>{% endif %}
     {% if let Some(e) = problem("role_as") %}<span class="field-problem">{{ e }}</span>{% endif %}</label>
-  {% if g.databases %}<label><span>Databases <span class="hint">optional, separated by commas. Empty means any.</span></span>
+  {% if g.databases %}<label class="when-new-role"><span>Databases <span class="hint">optional, separated by commas. Empty means any.</span></span>
     <input type="text" name="role_databases" value="{{ answer("role_databases") }}" class="mono" autocomplete="off" autocapitalize="off" spellcheck="false"></label>{% endif %}{% endif %}
-  <p class="hint">A new role opens nothing until someone holds it. After saving, give it to a group in a <code>role_mapping</code> on the <a href="/console/policy" target="_blank" rel="noopener">Policy page</a>.</p>
+  <label class="when-new-role"><span>Give it to these groups <span class="hint">one per line, exactly as your identity provider sends them</span></span>
+    <textarea name="role_groups" rows="3" class="mono" spellcheck="false">{{ answer("role_groups") }}</textarea>
+    <span class="hint">{% if !groups.is_empty() %}Already in your policy:{% for n in groups %} <code>{{ n }}</code>{% endfor %}. {% endif %}Everyone in them gets the role. Empty: it opens nothing until someone holds it.</span>
+    {% if let Some(e) = problem("role_groups") %}<span class="field-problem">{{ e }}</span>{% endif %}</label>
 
   {% else %}
   <p class="hint">This is the policy the answers make. Save it here, and the console owns it. Or copy it into your policy repository and run <code>limen admin apply</code>; then Limen stores nothing now.</p>
@@ -82,7 +86,7 @@
 
   <div class="row">
     {% if let Some(n) = next %}<button type="submit" name="go" value="{{ n }}">Continue<svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#arrow-right"/></svg></button>
-    {% else if preview.is_some() %}<button type="submit" name="go" value="save"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#check"/></svg>Save</button>{% endif %}
+    {% else if preview.is_some() %}<button type="submit" name="go" value="save"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#check"/></svg>{% if tests_after() %}Save and test connection{% else %}Save{% endif %}</button>{% endif %}
     {% if let Some(b) = back %}<button type="submit" name="go" value="{{ b }}" class="secondary" formnovalidate><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#arrow-left"/></svg>Back</button>{% endif %}
   </div>
 </form>
