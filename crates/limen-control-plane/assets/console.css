@@ -1124,6 +1124,8 @@ h2 .ml-auto { font-size: 13px; letter-spacing: 0; }
 
 /* Guided resource setup and connection test (ADR-0059). */
 .setup-tiles { list-style: none; margin: 0 0 18px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.sub + .setup-tiles { margin-top: 14px; }
+h2.with-sub { margin-bottom: 0; }
 .setup-tiles a { display: flex; align-items: center; gap: 14px; padding: 16px; height: 100%; color: var(--text); text-decoration: none; }
 .setup-tiles a:hover { border-color: var(--accent); }
 .setup-tiles a > span:last-child { display: flex; flex-direction: column; gap: 2px; }
@@ -1191,6 +1193,42 @@ form.card.card-pad.bulk-form { padding: 18px 20px; }
 .sub.review-link { margin: 0 0 14px; }
 .review-link a { text-decoration: underline; text-underline-offset: 3px; }
 .add-policy { margin: 0 0 12px; }
+
+.cloud-logo.other { color: var(--text-3); } .cloud-logo.other .i { width: 18px; height: 18px; margin: 1px; }
+
+/* The Resources list fits its box at any width, so nothing scrolls sideways: a long label or role ends
+   in an ellipsis, and when room runs out the labels go first and then the roles (both are on the
+   resource's page). A command is cut the same way; its button copies all of it. On a phone each resource is a card. */
+.table-wrap.resources { container-type: inline-size; }
+table.resources .cell-main { display: block; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+table.resources .chips.one-line .chip, table.resources td.labels .chip { display: block; max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+table.resources .cmd code { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+table.resources .cell-errors { margin-top: 4px; }
+table.resources .cloud-cell { white-space: nowrap; }
+@container (max-width: 960px) {
+  table.resources .labels { display: none; }
+  table.resources .cmd code { max-width: 130px; }
+}
+@container (max-width: 740px) {
+  table.resources .roles, table.resources .cmd code { display: none; } /* the copy button stays */
+  table.resources .connect-cell { min-width: 0; }
+}
+@media (max-width: 600px) {
+  table.resources, table.resources tbody, table.resources tr, table.resources td { display: block; }
+  table.resources thead { display: none; }
+  table.resources tr { position: relative; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+  table.resources tr:last-child { border-bottom: 0; }
+  table.resources td { padding: 5px 0; border: 0; }
+  table.resources td:first-child { padding-right: 96px; }
+  table.resources td[data-label] { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  table.resources td[data-label]::before { content: attr(data-label); flex: none; margin-right: auto; color: var(--text-3); font-size: 12px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; }
+  table.resources td.labels, table.resources td.roles { display: flex; }
+  table.resources td:has(> .chips:empty) { display: none; }
+  table.resources .cmd { min-width: 0; }
+  table.resources .cmd code { display: block; max-width: none; }
+  table.resources .chips { justify-content: flex-end; min-width: 0; }
+  table.resources td.actions { position: absolute; top: 8px; right: 10px; }
+}
 
 /* Connecting a cloud account: a cloud to pick, then numbered steps. */
 .cloud-pick { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 0 0 16px; max-width: 620px; }

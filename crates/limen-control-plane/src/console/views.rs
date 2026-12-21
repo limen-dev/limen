@@ -1633,6 +1633,9 @@ pub struct ResourceRow {
     pub name: String,
     /// The cloud and service it is in, where that is known.
     pub origin: Option<Origin>,
+    /// Where discovery found it, and the account with it for the tooltip.
+    pub region: String,
+    pub place: String,
     pub path: String,
     pub kind: String,
     pub icon: &'static str,

@@ -70,7 +70,7 @@ rm -rf crates/limen-control-plane/tests/console-pages/console && cp -R /tmp/cons
 mise exec -- gitleaks dir crates/limen-control-plane/tests/console-pages --redact --no-banner   # dev data only, but check
 ```
 
-The steps of *Add resource* (`console/setup/`) answer a form post, so a snapshot misses them and replacing the `console` folder deletes them. Write them again with `LIMEN_TEST_SAVE_PAGES=$PWD/crates/limen-control-plane/tests/console-pages cargo test -p limen-control-plane --test console_setup` (needs `LIMEN_TEST_DATABASE_URL`).
+The steps of *Add resource* (`console/setup/`) answer a form post, so a snapshot misses them and replacing the `console` folder deletes them. The same goes for `console/resources/clouds` and `clouds-member`, the Resources list with something from every cloud service. Write them again with `LIMEN_TEST_SAVE_PAGES=$PWD/crates/limen-control-plane/tests/console-pages cargo test -p limen-control-plane --test console_setup` (needs `LIMEN_TEST_DATABASE_URL`).
 
 The stack has no discovered resources, so the four pages under `clouds/` come from a test instead. Save them after the copy above:
 

@@ -6,6 +6,8 @@
 
 mod common;
 
+use std::fmt::Write as _;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use common::{Harness, csr, forwarded, new_key};
@@ -254,7 +256,7 @@ fn save_page(path: &str, body: &str) {
     let Ok(root) = std::env::var("LIMEN_TEST_SAVE_PAGES") else {
         return;
     };
-    let dir = std::path::Path::new(&root).join("console/setup").join(path);
+    let dir = std::path::Path::new(&root).join("console").join(path);
     std::fs::create_dir_all(&dir).expect("directory");
     let body = body.replace(
         "name=\"csrf\" value=\"c\"",
@@ -266,7 +268,7 @@ fn save_page(path: &str, body: &str) {
 /// One form with every sort of field is enough to check the markup.
 fn save_step(kind: ResourceKind, place: &str, step: &str, body: &str) {
     if kind == ResourceKind::Postgres && place == "gcp" {
-        save_page(step, body);
+        save_page(&format!("setup/{step}"), body);
     }
 }
 
@@ -337,7 +339,7 @@ async fn every_type_goes_from_an_empty_form_to_a_saved_resource_role_and_group()
         return;
     };
     let catalogue = f.get("/console/setup", ADMIN).await;
-    save_page("", &catalogue.body);
+    save_page("setup", &catalogue.body);
     for cloud in ["aws", "gcp", "azure"] {
         assert!(
             catalogue
@@ -386,7 +388,7 @@ async fn offered(f: &Fixture, catalogue: &str, kind: ResourceKind) {
         all => assert_eq!(offered, all, "{id}"),
     }
     if kind == ResourceKind::Postgres {
-        save_page("place", &start.body);
+        save_page("setup/place", &start.body);
     }
 }
 
@@ -877,4 +879,167 @@ async fn a_test_nobody_takes_says_so_and_asking_is_limited() {
         "{}",
         limited.body
     );
+}
+
+/// Accepted resources from all three clouds, labelled the way discovery labels them, beside
+/// self-hosted ones: `(name, spec, source, region, account)`.
+const FROM_CLOUDS: [(&str, &str, &str, &str, &str); 14] = [
+    (
+        "web-1",
+        r#"ssh: { address: "10.27.171.149:22" }"#,
+        "ec2",
+        "eu-west-1",
+        "123456789012",
+    ),
+    (
+        "orders",
+        r#"postgres: { endpoint: "orders.abcdefghij.eu-west-1.rds.amazonaws.com:5432", region: eu-west-1 }"#,
+        "rds",
+        "eu-west-1",
+        "123456789012",
+    ),
+    (
+        "billing",
+        r#"mysql: { endpoint: "billing.abcdefghij.eu-west-1.rds.amazonaws.com:3306", region: eu-west-1 }"#,
+        "rds",
+        "eu-west-1",
+        "123456789012",
+    ),
+    (
+        "platform",
+        "kubernetes: { cluster_name: platform }",
+        "eks",
+        "eu-west-1",
+        "123456789012",
+    ),
+    (
+        "sessions",
+        r#"redis: { endpoint: "master.sessions.abcdef.euw1.cache.amazonaws.com:6379", cache_name: sessions, region: eu-west-1 }"#,
+        "elasticache",
+        "eu-west-1",
+        "123456789012",
+    ),
+    (
+        "europe-west1-b-web-eu",
+        r#"ssh: { address: "10.20.0.4:22" }"#,
+        "gce",
+        "europe-west1",
+        "acme-prod",
+    ),
+    (
+        "orders-eu",
+        r#"postgres: { cloud: gcp, endpoint: "orders-eu.a1b2.europe-west1.sql.goog:5432", iam_auth: false, password_dir: /etc/limen/passwords, region: europe-west1 }"#,
+        "cloud_sql",
+        "europe-west1",
+        "acme-prod",
+    ),
+    (
+        "europe-west1-apps",
+        "kubernetes: { cluster_name: acme-prod/europe-west1/apps }",
+        "gke",
+        "europe-west1",
+        "acme-prod",
+    ),
+    (
+        "europe-west1-events",
+        r#"kafka: { cloud: gcp, endpoint: "bootstrap.events.europe-west1.managedkafka.acme-prod.cloud.goog:9092", identities: { limen_read: { service_account: limen-read@acme-prod.iam.gserviceaccount.com } }, region: europe-west1 }"#,
+        "managed_kafka",
+        "europe-west1",
+        "acme-prod",
+    ),
+    (
+        "shop-api-1",
+        r#"ssh: { address: "10.30.0.4:22" }"#,
+        "azure_vm",
+        "westeurope",
+        "0a1b2c3d-0000-1111-2222-333344445555",
+    ),
+    (
+        "postgres-shop-billing",
+        r#"postgres: { cloud: azure, endpoint: "billing.postgres.database.azure.com:5432", identities: { limen_read: { client_id: 0a1b2c3d-0000-1111-2222-333344445557, object_id: 0a1b2c3d-0000-1111-2222-333344445558 } }, region: westeurope }"#,
+        "azure_database",
+        "westeurope",
+        "0a1b2c3d-0000-1111-2222-333344445555",
+    ),
+    (
+        "platform-main",
+        "kubernetes: { cluster_name: 0a1b2c3d-0000-1111-2222-333344445555/platform/main }",
+        "aks",
+        "westeurope",
+        "0a1b2c3d-0000-1111-2222-333344445555",
+    ),
+    (
+        "redis-shop-sessions",
+        r#"redis: { cloud: azure, endpoint: "sessions.redis.cache.windows.net:6380", identities: { limen_read: { client_id: 0a1b2c3d-0000-1111-2222-333344445557, object_id: 0a1b2c3d-0000-1111-2222-333344445558 } }, region: westeurope }"#,
+        "azure_redis",
+        "westeurope",
+        "0a1b2c3d-0000-1111-2222-333344445555",
+    ),
+    (
+        "shop-orders",
+        r#"kafka: { cloud: azure, endpoint: "orders.servicebus.windows.net:9093", identities: { limen_read: { client_id: 0a1b2c3d-0000-1111-2222-333344445557, object_id: 0a1b2c3d-0000-1111-2222-333344445558 } }, region: westeurope }"#,
+        "event_hubs",
+        "westeurope",
+        "0a1b2c3d-0000-1111-2222-333344445555",
+    ),
+];
+
+#[tokio::test]
+async fn the_resources_list_shows_where_each_cloud_resource_is() {
+    let Some(f) = Fixture::start().await else {
+        return;
+    };
+    let mut yaml = String::from(
+        "kind: resource\nversion: v1\nmetadata: { name: web-staging-1, labels: { env: staging, team: payments } }\nspec: { ssh: { address: \"sshd-target:22\" }, worker_selector: { pool: dev } }\n---\nkind: role\nversion: v1\nmetadata: { name: platform-oncall-engineers }\nspec:\n  allow:\n    - resources: { kind: [ssh], labels: { env: [prod, staging] } }\n      ssh: { logins: [ubuntu] }\n",
+    );
+    for (name, spec, source, region, account) in FROM_CLOUDS {
+        write!(
+            yaml,
+            "---\nkind: resource\nversion: v1\nmetadata:\n  name: {name}\n  labels: {{ env: prod, limen.io/source: {source}, limen.io/region: {region}, limen.io/account: \"{account}\", limen.io/discovered: \"true\" }}\nspec:\n  {spec}\n  worker_selector: {{ pool: dev }}\n"
+        )
+        .expect("text");
+    }
+    f.h.set_policy(&[("clouds.yaml", &yaml)]);
+    sqlx::query(
+        "INSERT INTO audit_events (event_id, at, kind, username, summary)
+         VALUES (gen_random_uuid(), now(), 'auth.denied', 'mallory', 'resource=web-1  reason=no role')",
+    )
+    .execute(&f.h.state.db)
+    .await
+    .expect("a refusal");
+    let page = f.get("/console/resources", ADMIN).await;
+    assert_eq!(page.status, StatusCode::OK);
+    save_page("resources/clouds", &page.body);
+    // The same list for someone who isn't an admin, who gets a command to copy instead.
+    let token = "test-console-token-setup-oncall";
+    session(&f.h, token, "olive", &["platform-oncall-engineers"]).await;
+    let theirs = f.get("/console/resources", token).await;
+    assert!(
+        theirs.body.contains("limen ssh ubuntu@web-1"),
+        "{}",
+        theirs.body
+    );
+    save_page("resources/clouds-member", &theirs.body);
+    // The service, its region, and the account in the tooltip; not Limen's own labels again.
+    for text in [
+        ">Virtual Machines<div class=\"cell-sub\" title=\"westeurope · 0a1b2c3d-0000-1111-2222-333344445555\">westeurope</div>",
+        ">env=prod</a>",
+        "<span class=\"muted\">Other</span>",
+    ] {
+        assert!(page.body.contains(text), "{text}: {}", page.body);
+    }
+    assert!(!page.body.contains("limen.io/"), "{}", page.body);
+    // They still filter and search, and the resource's own page lists them.
+    let found = f
+        .get(
+            "/console/resources?label=limen.io/account%3Dacme-prod",
+            ADMIN,
+        )
+        .await
+        .body;
+    assert!(found.contains("/resources/orders-eu\"") && !found.contains("/resources/web-1\""));
+    let found = f.get("/console/resources?q=westeurope", ADMIN).await.body;
+    assert!(found.contains("/resources/shop-orders\"") && !found.contains("/resources/web-1\""));
+    let own = f.get("/console/resources/web-1", ADMIN).await.body;
+    assert!(own.contains("limen.io/region=eu-west-1"), "{own}");
 }

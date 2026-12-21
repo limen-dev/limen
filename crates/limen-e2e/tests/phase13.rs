@@ -1045,7 +1045,7 @@ async fn cloud_accounts_in_the_console(r: &Rig, admin: &mut Browser, dev: &mut B
     assert!(
         all.contains("aria-label=\"AWS · RDS\"")
             && all.contains("svc-aws g-db")
-            && all.contains("</span>RDS</div>")
+            && all.contains("</span><div>RDS</div>")
     );
     let aws = admin.get("/console/resources?cloud=aws").await.body;
     assert!(aws.contains("orders-db") && !aws.contains("/console/resources/web-prod"));

@@ -766,6 +766,13 @@ async fn resource_rows(state: &AppState, auth: &Auth) -> Result<Vec<ResourceRow>
             .then(|| matching_workers(&components, &tunnels, &r.spec.worker_selector));
         rows.push(ResourceRow {
             origin: Origin::of(&r),
+            region: r
+                .metadata
+                .labels
+                .get(discovery::LABEL_REGION)
+                .unwrap_or_default()
+                .to_owned(),
+            place: place_of(&r),
             roles: if auth.is_admin {
                 access_roles(&loaded.policy, &name)
             } else {
@@ -968,9 +975,11 @@ pub async fn resources(
             rows: rows
                 .into_iter()
                 .map(|r| {
+                    // What Limen wrote itself is in the Cloud column; the resource's page lists it all.
                     let labels = r
                         .labels
                         .iter()
+                        .filter(|l| !l.starts_with("limen.io/"))
                         .map(|l| {
                             let mut next = label_filter.clone();
                             if !next.contains(l) {

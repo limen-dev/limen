@@ -9,7 +9,7 @@
 <ul class="setup-tiles">
 {% for t in tiles %}<li><a class="card" href="/console/setup/{{ t.id }}"><span class="kind lg {{ t.kclass }}"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#{{ t.icon }}"/></svg></span><span><b>{{ t.title }}</b><span class="hint">{{ t.text }}</span></span></a></li>
 {% endfor %}</ul>
-<h2>Cloud accounts</h2>
+<h2 class="with-sub">Cloud accounts</h2>
 <p class="sub">Limen finds the hosts and databases in an account, and you choose which become resources.</p>
 <ul class="setup-tiles">
 {% for p in clouds %}<li><a class="card" href="/console/clouds/connect?cloud={{ p.as_str() }}"><span class="cloud-logo lg c-{{ p.as_str() }}"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v={{ chrome.assets }}#c-{{ p.as_str() }}"/></svg></span><span><b>{{ p.label() }}</b><span class="hint">Connect an account</span></span></a></li>
