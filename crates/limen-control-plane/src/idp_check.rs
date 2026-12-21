@@ -695,6 +695,82 @@ async fn check_failed(state: &AppState, t: &Tracked, why: &str) {
     let _ = set_status(&state.db, &t.username, "check_failed").await;
 }
 
+/// What the last people checked got for an answer.
+#[derive(Debug, PartialEq, Eq)]
+struct Recent {
+    refused: i64,
+    checked: i64,
+    /// The brake is already on: someone was held for it.
+    held: bool,
+}
+
+/// The newest answers about people other than `username`, at most
+/// `4 * limit - 1` of them (`username` makes the last one). `within` is the
+/// longest a login lives: in a small team the first refusals must still count
+/// at the last one's every check, or the brake would wear off. In a larger
+/// one, newer answers push them out. An IdP that couldn't be asked is no
+/// answer.
+async fn recent_answers(
+    db: &Db,
+    username: &str,
+    limit: u32,
+    within: Duration,
+) -> Result<Recent, sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT count(*) FILTER (WHERE idp_status IN ('refused', 'offboarded')) AS refused,
+                count(*) AS checked, COALESCE(bool_or(idp_status = 'refused'), false) AS held
+         FROM (SELECT idp_status FROM users
+               WHERE actor_type = 'user' AND lower(username) <> lower($1)
+                 AND idp_status IN ('ok', 'groups_missing', 'refused', 'offboarded')
+                 AND idp_checked_at > now() - make_interval(secs => $2)
+               ORDER BY idp_checked_at DESC LIMIT $3) recent",
+    )
+    .bind(username)
+    .bind(within.as_secs_f64())
+    .bind(i64::from(limit) * 4 - 1)
+    .fetch_one(db)
+    .await?;
+    Ok(Recent {
+        refused: row.try_get("refused")?,
+        checked: row.try_get("checked")?,
+        held: row.try_get("held")?,
+    })
+}
+
+/// The brake (ADR-0061): too many people were refused at once to believe they
+/// all left. This one stays signed in and is asked about again; one alert is
+/// raised when it starts. A person who really left can't sign in again (the
+/// IdP decides that), and their login still ends when it expires.
+async fn hold(state: &AppState, t: &Tracked, why: &str, recent: &Recent) {
+    metrics::counter!("limen_idp_checks_total", "outcome" => "held").increment(1);
+    let (refused, checked) = (recent.refused + 1, recent.checked + 1);
+    tracing::error!(user = %t.username, why, refused, checked, "the identity provider refused many people at once; not locking them");
+    if !recent.held {
+        let _ = state
+            .audit
+            .emit(
+                EventKind::IdpCheckFailed,
+                Context {
+                    user: Some(t.username.clone()),
+                    session_id: None,
+                },
+                json!({ "login_id": t.login_id, "kind": "mass_refusal",
+                        "refused": refused, "checked": checked,
+                        "limit": state.config.idp_mass_refusal,
+                        "reason": format!("the identity provider refused {refused} of the last {checked} people checked, so nobody else is locked until that stops; the last answer was {why}") }),
+            )
+            .await;
+    }
+    let _ = sqlx::query(
+        "UPDATE idp_logins SET next_check_at = now() + make_interval(secs => $2) WHERE login_id = $1",
+    )
+    .bind(&t.login_id)
+    .bind(jittered_secs(state.config.idp_check_interval))
+    .execute(&state.db)
+    .await;
+    let _ = set_status(&state.db, &t.username, "refused").await;
+}
+
 /// Check one login.
 async fn check_one(state: &AppState, idp: &Idp, key: &[u8; 32], t: Tracked) {
     let Some(token) = open(key, &t.login_id, &t.refresh_token) else {
@@ -718,6 +794,21 @@ async fn check_one(state: &AppState, idp: &Idp, key: &[u8; 32], t: Tracked) {
             // Only the newest login's refusal says the person is gone. That
             // login keeps its own schedule (so within one interval): making it
             // due now could redeem a token another replica is redeeming.
+            let limit = state.config.idp_mass_refusal;
+            if !newer && limit > 0 {
+                match recent_answers(&state.db, &t.username, limit, state.config.max_cert_ttl).await
+                {
+                    Ok(recent) if recent.refused + 1 >= i64::from(limit) => {
+                        hold(state, &t, &why, &recent).await;
+                        return;
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::error!(error = %e, user = %t.username, "counting recent refusals failed; not ending this login yet");
+                        return;
+                    }
+                }
+            }
             let reason = if newer {
                 format!(
                     "the identity provider refused the session ({why}); they have signed in again since, so they are not locked"

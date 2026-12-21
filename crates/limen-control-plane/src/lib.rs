@@ -22,6 +22,7 @@ pub mod pipeline;
 pub mod policy_changes;
 pub mod policy_store;
 pub mod policy_suggest;
+pub mod recovery;
 pub mod replay;
 pub mod replicas;
 pub mod reviews;
@@ -260,6 +261,7 @@ pub async fn run(
     tokio::spawn(jobs::discovery_sweep(state.clone(), stop.clone()));
     tokio::spawn(jobs::reviews_tick(state.clone(), stop.clone()));
     tokio::spawn(idp_check::job(state.clone(), stop.clone()));
+    tokio::spawn(recovery::job(state.clone(), stop.clone()));
     tokio::spawn(selftest::job(state.clone(), stop.clone()));
     let heartbeat = tokio::spawn(jobs::replica_heartbeat(
         state.clone(),

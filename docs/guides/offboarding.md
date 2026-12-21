@@ -54,6 +54,7 @@ Without the key, no refresh token is stored and nothing is checked.
 | `--idp-check-interval` | `5m` | How often a login is checked, spread by ±10%. `0s` turns the check off |
 | `--idp-check-failure` | `open` | `open`: keep sessions when the IdP cannot be reached and alert. `closed`: end logins not confirmed within the grace period |
 | `--idp-check-grace` | `1h` | With `closed`: how long a login may go unconfirmed |
+| `--idp-mass-refusal` | `5` | The brake: once this many people are refused among the last four times as many checked, nobody else is locked for it and an alert is raised. `0` turns it off |
 | `--idp-purge-after` | `90d` | Delete the record of a person the IdP check (or SCIM) disabled this long ago. `0s` turns it off. Runs with the check |
 | `--idp-ignore-groups` | off | Do not end logins on group removal. For an IdP that leaves groups out of refreshed ID tokens |
 
@@ -89,9 +90,18 @@ Open `https://localhost:3443/console/users`: after one interval (15 seconds) the
 
 Run `docker exec limen-dex-db psql -U dex -d dex -c 'select id, claims_email from refresh_token'` to see the tokens Dex holds.
 
+## When the IdP refuses many people at once
+
+A broken OIDC client looks to Limen like everyone leaving. After `--idp-mass-refusal` people (5) are refused among the last 20 checked, the rest stay signed in, the Users page shows them as "refused along with many others", and one `idp.check_failed` event with `kind: mass_refusal` is raised (ADR-0061).
+
+- **The IdP is broken:** fix it. The people held are checked again by themselves, and the few already locked are unlocked when they next sign in.
+- **They really left:** the ones held can't sign in again, but keep their access until their login expires (at most `--max-cert-ttl`). Lock them (`limen admin lock`) to end it now.
+
+In a team smaller than five, set the number lower; the smallest is 2.
+
 ## What to watch
 
-- Metrics: `limen_idp_checks_total{outcome="ok|refused|roles_lost|failed"}` and `limen_idp_offboards_total`. Alert on `failed` rising: with `open`, it means offboarding has stopped working.
+- Metrics: `limen_idp_checks_total{outcome="ok|refused|roles_lost|failed|held"}` and `limen_idp_offboards_total`. Alert on `failed` rising: with `open`, it means offboarding has stopped working. Alert on any `held`: the brake is on.
 - The console **Users** page shows where each person came from and the last check ("checked", "IdP not reachable since", "ended by the IdP", "not checked"), and filters by group, role and check state.
 - Several control plane replicas share the work: each claims logins that are due, so none is checked twice.
 
