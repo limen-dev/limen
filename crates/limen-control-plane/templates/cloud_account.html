@@ -44,7 +44,7 @@
   {% for i in items %}
   <tr>
     <td><div class="kind-cell"><span class="kind {{ i.kclass }}"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v={{ chrome.assets }}#{{ i.icon }}"/></svg></span><div><span class="cell-main">{{ i.name }}</span><div class="cell-sub">{{ i.kind }} · <span class="mono target" title="{{ i.target }}">{{ i.target }}</span></div></div></div></td>
-    <td class="nowrap" data-label="Service">{% if let Some(o) = i.origin %}<div class="cloud-cell"><span class="cloud-logo svc-{{ o.provider.as_str() }} {{ o.icon() }}" aria-hidden="true"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v={{ chrome.assets }}#{{ o.icon() }}"/></svg></span>{{ o.service }}</div>{% else %}<span class="muted">—</span>{% endif %}<div class="cell-sub place" title="{{ i.place }}">{{ i.place }}</div></td>
+    <td class="nowrap" data-label="Service">{% if let Some(o) = i.origin %}<div class="cloud-cell"><span class="cloud-logo c-{{ o.provider.as_str() }}" aria-hidden="true"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v={{ chrome.assets }}#{{ o.logo() }}"/></svg></span>{{ o.service }}</div>{% else %}<span class="muted">—</span>{% endif %}<div class="cell-sub place" title="{{ i.place }}">{{ i.place }}</div></td>
     <td><div class="chips">{% for l in i.labels %}<span class="chip">{{ l }}</span>{% endfor %}</div>
       {% for c in i.changes %}<div class="cell-sub">{{ c }}</div>{% endfor %}</td>
     <td><span class="pill {{ i.tone }}">{{ i.state }}</span></td>

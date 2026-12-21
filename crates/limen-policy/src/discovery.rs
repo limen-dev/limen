@@ -961,15 +961,16 @@ pub fn propose(doc: &DiscoveryDoc, matcher: usize, found: &Found) -> Result<Prop
                 blockers.push(format!("engine {engine:?} is not PostgreSQL or MySQL"));
                 (ResourceKind::Postgres, "postgres")
             };
-            (
-                kind,
-                serde_json::json!({ section: {
-                    "endpoint": found.target,
-                    "region": found.region,
-                    "iam_auth": fact("iam_auth") == Some("true"),
-                    "password_dir": (fact("iam_auth") != Some("true")).then_some("/etc/limen/passwords"),
-                }}),
-            )
+            let mut spec = serde_json::json!({
+                "endpoint": found.target,
+                "region": found.region,
+                "iam_auth": fact("iam_auth") == Some("true"),
+                "password_dir": (fact("iam_auth") != Some("true")).then_some("/etc/limen/passwords"),
+            });
+            if engine.contains("mariadb") {
+                spec["engine"] = "mariadb".into();
+            }
+            (kind, serde_json::json!({ section: spec }))
         }
         Source::CloudSql | Source::Alloydb | Source::AzureDatabase => {
             cloud_database(m, found, &mut blockers)
@@ -985,16 +986,7 @@ pub fn propose(doc: &DiscoveryDoc, matcher: usize, found: &Found) -> Result<Prop
                 "cluster_identifier": found.provider_id,
             }}),
         ),
-        Source::Elasticache => (
-            ResourceKind::Redis,
-            serde_json::json!({ "redis": {
-                "endpoint": found.target,
-                "region": found.region,
-                "iam_auth": fact("iam_auth") == Some("true"),
-                "cache_name": fact("replication_group").unwrap_or(&found.provider_id),
-                "tls": fact("tls") != Some("false"),
-            }}),
-        ),
+        Source::Elasticache => elasticache(found),
         Source::Eks | Source::Gke | Source::Aks => (
             ResourceKind::Kubernetes,
             serde_json::json!({ "kubernetes": { "cluster_name": target } }),
@@ -1012,6 +1004,22 @@ pub fn propose(doc: &DiscoveryDoc, matcher: usize, found: &Found) -> Result<Prop
 
 const NO_IDENTITY: &str =
     "no identity for any user: set login.identities on the matcher in the discovery document";
+
+/// A replication group on ElastiCache.
+fn elasticache(found: &Found) -> (ResourceKind, serde_json::Value) {
+    let fact = |k: &str| found.facts.get(k).map(String::as_str);
+    let mut spec = serde_json::json!({
+        "endpoint": found.target,
+        "region": found.region,
+        "iam_auth": fact("iam_auth") == Some("true"),
+        "cache_name": fact("replication_group").unwrap_or(&found.provider_id),
+        "tls": fact("tls") != Some("false"),
+    });
+    if fact("engine") == Some("valkey") {
+        spec["engine"] = "valkey".into();
+    }
+    (ResourceKind::Redis, serde_json::json!({ "redis": spec }))
+}
 
 /// A managed Redis or Valkey on Google Cloud or Azure.
 fn cloud_cache(
@@ -1047,6 +1055,10 @@ fn cloud_cache(
     });
     if iam {
         spec["identities"] = serde_json::json!(login.identities);
+    }
+    // Memorystore for Redis is another service, and its IDs say so.
+    if m.source == Source::Memorystore && !found.provider_id.starts_with("redis/") {
+        spec["engine"] = "valkey".into();
     }
     (ResourceKind::Redis, serde_json::json!({ "redis": spec }))
 }

@@ -588,6 +588,34 @@ pub struct Delegated {
 }
 
 impl ResourceSpec {
+    /// What people call it: its kind, or the product where the target says it
+    /// is another one. For names and logos; commands, roles and filters use
+    /// the kind.
+    #[must_use]
+    pub fn product(&self) -> &'static str {
+        if self
+            .redis
+            .as_ref()
+            .is_some_and(|t| t.engine == RedisEngine::Valkey)
+        {
+            "valkey"
+        } else if self
+            .mysql
+            .as_ref()
+            .is_some_and(|t| t.engine == MysqlEngine::Mariadb)
+        {
+            "mariadb"
+        } else if self
+            .mongodb
+            .as_ref()
+            .is_some_and(|t| t.flavor == MongoFlavor::Documentdb)
+        {
+            "documentdb"
+        } else {
+            self.kinds().first().map_or("other", |k| k.as_str())
+        }
+    }
+
     /// Where the resource points, for admins: an address, or a cluster name.
     #[must_use]
     pub fn target(&self) -> Option<String> {
@@ -675,6 +703,11 @@ pub struct SshTarget {
 pub struct DbTarget {
     /// `host:port`.
     pub endpoint: String,
+    /// `mysql` targets: which server it is, for people to read. Limen treats
+    /// both alike. Left out of the snapshot when it is MySQL, since components
+    /// from before this setting reject it.
+    #[serde(default, skip_serializing_if = "MysqlEngine::is_mysql")]
+    pub engine: MysqlEngine,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
     #[serde(default = "yes")]
@@ -773,6 +806,11 @@ pub enum DbAccess {
 #[serde(deny_unknown_fields)]
 pub struct RedisTarget {
     pub endpoint: String,
+    /// Which server it is, for people to read: Limen treats both alike. Left
+    /// out of the snapshot when it is Redis, since components from before this
+    /// setting reject it. Upgrade them all before using it.
+    #[serde(default, skip_serializing_if = "RedisEngine::is_redis")]
+    pub engine: RedisEngine,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
     #[serde(default = "yes")]
@@ -795,6 +833,42 @@ pub struct RedisTarget {
     /// Phase 7 (which reject unknown fields) still read it during an upgrade.
     #[serde(default, skip_serializing_if = "RedisAudit::is_default")]
     pub audit: RedisAudit,
+}
+
+/// The server behind a `mysql` resource.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum MysqlEngine {
+    #[default]
+    Mysql,
+    Mariadb,
+}
+
+impl MysqlEngine {
+    #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if passes a reference
+    fn is_mysql(&self) -> bool {
+        *self == Self::Mysql
+    }
+}
+
+/// The server behind a `redis` resource.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RedisEngine {
+    #[default]
+    Redis,
+    Valkey,
+}
+
+impl RedisEngine {
+    #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if passes a reference
+    fn is_redis(&self) -> bool {
+        *self == Self::Redis
+    }
 }
 
 impl RedisAudit {

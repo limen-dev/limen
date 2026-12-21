@@ -147,7 +147,7 @@ async fn query(
         .into_response(),
         "DescribeReplicationGroups" => xml(
             "<DescribeReplicationGroupsResponse><DescribeReplicationGroupsResult><ReplicationGroups>\
-             <ReplicationGroup><ReplicationGroupId>sessions</ReplicationGroupId><Status>available</Status><ClusterEnabled>false</ClusterEnabled><TransitEncryptionEnabled>true</TransitEncryptionEnabled><ARN>arn:aws:elasticache:eu-west-1:111122223333:replicationgroup:sessions</ARN><NodeGroups><NodeGroup><PrimaryEndpoint><Address>sessions.abc.euw1.cache.amazonaws.com</Address><Port>6379</Port></PrimaryEndpoint></NodeGroup></NodeGroups></ReplicationGroup>\
+             <ReplicationGroup><ReplicationGroupId>sessions</ReplicationGroupId><Engine>valkey</Engine><Status>available</Status><ClusterEnabled>false</ClusterEnabled><TransitEncryptionEnabled>true</TransitEncryptionEnabled><ARN>arn:aws:elasticache:eu-west-1:111122223333:replicationgroup:sessions</ARN><NodeGroups><NodeGroup><PrimaryEndpoint><Address>sessions.abc.euw1.cache.amazonaws.com</Address><Port>6379</Port></PrimaryEndpoint></NodeGroup></NodeGroups></ReplicationGroup>\
              <ReplicationGroup><ReplicationGroupId>sharded</ReplicationGroupId><Status>available</Status><ClusterEnabled>true</ClusterEnabled></ReplicationGroup>\
              </ReplicationGroups></DescribeReplicationGroupsResult></DescribeReplicationGroupsResponse>".to_owned(),
         )

@@ -1739,3 +1739,68 @@ fn sql_literals_are_normalized_unless_the_resource_opts_out() {
         false
     );
 }
+
+/// The product is for names and logos. The usual one stays out of the snapshot, so components
+/// from before the setting still read it.
+#[test]
+fn a_resource_can_say_which_product_it_is() {
+    let doc = |spec: &str| {
+        Policy::parse_yaml_documents([(
+            "r.yaml",
+            format!(
+                "kind: resource\nversion: v1\nmetadata: {{ name: thing }}\nspec: {{ {spec} }}\n"
+            )
+            .as_str(),
+        )])
+    };
+    for (spec, product, written) in [
+        (
+            r#"redis: { endpoint: "c:6379", iam_auth: false }"#,
+            "redis",
+            false,
+        ),
+        (
+            r#"redis: { endpoint: "c:6379", iam_auth: false, engine: redis }"#,
+            "redis",
+            false,
+        ),
+        (
+            r#"redis: { endpoint: "c:6379", iam_auth: false, engine: valkey }"#,
+            "valkey",
+            true,
+        ),
+        (
+            r#"mysql: { endpoint: "d:3306", iam_auth: false }"#,
+            "mysql",
+            false,
+        ),
+        (
+            r#"mysql: { endpoint: "d:3306", iam_auth: false, engine: mariadb }"#,
+            "mariadb",
+            true,
+        ),
+        (r#"ssh: { address: "h:22" }"#, "ssh", false),
+    ] {
+        let docs = doc(spec).expect(spec);
+        let Document::Resource(r) = &docs[0] else {
+            panic!("not a resource")
+        };
+        assert_eq!(r.spec.product(), product, "{spec}");
+        let json = serde_json::to_string(&r.spec).expect("json");
+        assert_eq!(json.contains("engine"), written, "{json}");
+    }
+    assert!(doc(r#"redis: { endpoint: "c:6379", engine: memcached }"#).is_err());
+}
+
+#[test]
+fn only_mysql_targets_can_be_mariadb() {
+    let policy = |kind: &str| {
+        Policy::parse_yaml([(
+            "r.yaml",
+            format!("kind: resource\nversion: v1\nmetadata: {{ name: thing }}\nspec: {{ {kind}: {{ endpoint: \"d:1\", iam_auth: false, engine: mariadb }} }}\n").as_str(),
+        )])
+        .map(|_| ())
+    };
+    assert_eq!(policy("mysql"), Ok(()));
+    assert!(policy("postgres").is_err_and(|e| e.to_string().contains("only for mysql")));
+}

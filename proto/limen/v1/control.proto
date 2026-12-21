@@ -752,6 +752,9 @@ message DiscoveredInfo {
   // Stands for the name, kind, labels and target above. Send it back with an
   // accept, so that it covers what was shown and nothing that came after.
   string shown = 21;
+  // What people call it, for names and logos: the kind, or the product where
+  // that is another one, such as valkey for redis and mariadb for mysql.
+  string product = 22;
 }
 
 message ListDiscoveredRequest {

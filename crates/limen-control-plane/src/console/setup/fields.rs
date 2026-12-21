@@ -378,6 +378,10 @@ fn database(kind: ResourceKind, place: Place) -> Vec<FieldDef> {
         (_, Place::Own) => "orders.internal:5432",
     };
     let mut out = vec![address("endpoint", endpoint)];
+    // Google Cloud's and Azure's are MySQL.
+    if mysql && matches!(place, Place::Own | AWS) {
+        out.push(engine(&[("mysql", "MySQL"), ("mariadb", "MariaDB")]));
+    }
     out.extend(iam(place));
     if place == AWS {
         out.push(REGION_AWS.when(Login::Identity));
@@ -482,6 +486,17 @@ fn bootstrap(place: Place) -> Vec<FieldDef> {
     out.into_iter().map(|f| f.group(Group::Roles)).collect()
 }
 
+/// Which of the servers that speak one protocol it is.
+fn engine(choices: &'static [(&'static str, &'static str)]) -> FieldDef {
+    f(
+        "engine",
+        "Server",
+        "",
+        "They work the same here. This is the name and logo people see.",
+    )
+    .input(Input::Choice(choices))
+}
+
 fn redis(place: Place) -> Vec<FieldDef> {
     let mut out = vec![address(
         "endpoint",
@@ -492,6 +507,10 @@ fn redis(place: Place) -> Vec<FieldDef> {
             AZURE => "cache-prod.westeurope.redis.azure.net:10000",
         },
     )];
+    // Azure's are Redis.
+    if place != AZURE {
+        out.push(engine(&[("redis", "Redis"), ("valkey", "Valkey")]));
+    }
     out.extend(iam(place));
     if place == AWS {
         out.push(REGION_AWS.when(Login::Identity));
@@ -1433,6 +1452,7 @@ pub(super) mod tests {
                 ),
             ],
             ResourceKind::Postgres | ResourceKind::Mysql => vec![
+                ("engine", "mariadb".into()),
                 ("endpoint", "db.internal:5432".into()),
                 ("password_dir", "/etc/limen/db".into()),
                 ("tls_ca_file", "/etc/limen/ca.pem".into()),
@@ -1449,6 +1469,7 @@ pub(super) mod tests {
             ResourceKind::Redis => vec![
                 ("endpoint", "cache:6379".into()),
                 ("cache_name", "cache".into()),
+                ("engine", "valkey".into()),
             ],
             ResourceKind::Kubernetes => vec![(
                 "cluster_name",

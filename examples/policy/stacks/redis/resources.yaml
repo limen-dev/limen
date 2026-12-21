@@ -16,5 +16,5 @@ metadata:
   labels: { env: staging }
 spec:
   # Valkey speaks the same protocol; the dev stack runs one next to Redis.
-  redis: { endpoint: "valkey-target:6379", iam_auth: false, tls: false }
+  redis: { endpoint: "valkey-target:6379", engine: valkey, iam_auth: false, tls: false }
   worker_selector: { pool: dev }

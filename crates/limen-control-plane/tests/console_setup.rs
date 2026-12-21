@@ -883,7 +883,7 @@ async fn a_test_nobody_takes_says_so_and_asking_is_limited() {
 
 /// Accepted resources from all three clouds, labelled the way discovery labels them, beside
 /// self-hosted ones: `(name, spec, source, region, account)`.
-const FROM_CLOUDS: [(&str, &str, &str, &str, &str); 14] = [
+const FROM_CLOUDS: [(&str, &str, &str, &str, &str); 17] = [
     (
         "web-1",
         r#"ssh: { address: "10.27.171.149:22" }"#,
@@ -982,6 +982,27 @@ const FROM_CLOUDS: [(&str, &str, &str, &str, &str); 14] = [
         "westeurope",
         "0a1b2c3d-0000-1111-2222-333344445555",
     ),
+    (
+        "ledger",
+        r#"mysql: { endpoint: "ledger.abcdefghij.eu-west-1.rds.amazonaws.com:3306", engine: mariadb, region: eu-west-1 }"#,
+        "rds",
+        "eu-west-1",
+        "123456789012",
+    ),
+    (
+        "warehouse",
+        r#"redshift: { endpoint: "warehouse.abc.eu-west-1.redshift.amazonaws.com:5439", cluster_identifier: warehouse, region: eu-west-1 }"#,
+        "redshift",
+        "eu-west-1",
+        "123456789012",
+    ),
+    (
+        "europe-west1-carts",
+        r#"redis: { cloud: gcp, endpoint: "10.0.0.5:6379", engine: valkey, iam_auth: false, region: europe-west1 }"#,
+        "memorystore",
+        "europe-west1",
+        "acme-prod",
+    ),
 ];
 
 #[tokio::test]
@@ -1025,6 +1046,12 @@ async fn the_resources_list_shows_where_each_cloud_resource_is() {
         ">Virtual Machines<div class=\"cell-sub\" title=\"westeurope · 0a1b2c3d-0000-1111-2222-333344445555\">westeurope</div>",
         ">env=prod</a>",
         "<span class=\"muted\">Other</span>",
+        "<div class=\"cell-sub\">valkey",
+        "<div class=\"cell-sub\">mariadb",
+        "#k-valkey\"",
+        "#k-mariadb\"",
+        "#s-rds\"",
+        "#s-eks\"",
     ] {
         assert!(page.body.contains(text), "{text}: {}", page.body);
     }
@@ -1040,6 +1067,20 @@ async fn the_resources_list_shows_where_each_cloud_resource_is() {
     assert!(found.contains("/resources/orders-eu\"") && !found.contains("/resources/web-1\""));
     let found = f.get("/console/resources?q=westeurope", ADMIN).await.body;
     assert!(found.contains("/resources/shop-orders\"") && !found.contains("/resources/web-1\""));
+    // By product too, though the kind stays redis.
+    let found = f.get("/console/resources?q=valkey", ADMIN).await.body;
+    assert!(
+        found.contains("/resources/europe-west1-carts\"")
+            && !found.contains("/resources/sessions\"")
+    );
+    let own = f
+        .get("/console/resources/europe-west1-carts", ADMIN)
+        .await
+        .body;
+    assert!(
+        own.contains("#k-valkey\"") && own.contains("<p class=\"sub\">valkey"),
+        "{own}"
+    );
     let own = f.get("/console/resources/web-1", ADMIN).await.body;
     assert!(own.contains("limen.io/region=eu-west-1"), "{own}");
 }

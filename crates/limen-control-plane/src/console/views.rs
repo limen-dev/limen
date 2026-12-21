@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 use limen_policy::origin::Origin;
 use time::OffsetDateTime;
 
+use super::pages::spec_kind;
 use super::store::{SessionRow, UserRow};
 use super::{Auth, html};
 
@@ -91,8 +92,11 @@ pub fn kind_icon(kind: &str) -> (&'static str, &'static str) {
         "postgres" | "postgresql" => ("k-postgres", "k-postgres"),
         "mysql" => ("k-mysql", "k-mysql"),
         "redis" => ("k-redis", "k-redis"),
+        "valkey" => ("k-valkey", "k-valkey"),
+        "mariadb" => ("k-mariadb", "k-mariadb"),
+        "documentdb" => ("k-documentdb", "k-documentdb"),
         "kubernetes" | "kube" | "kubectl" => ("k-kubernetes", "k-kubernetes"),
-        "redshift" => ("warehouse", "k-redshift"),
+        "redshift" => ("k-redshift", "k-redshift"),
         "mongodb" => ("k-mongodb", "k-mongodb"),
         "opensearch" => ("k-opensearch", "k-opensearch"),
         "elasticsearch" => ("k-elasticsearch", "k-elasticsearch"),
@@ -102,6 +106,16 @@ pub fn kind_icon(kind: &str) -> (&'static str, &'static str) {
         "tcp" => ("network", "k-tcp"),
         _ => ("database", "k-other"),
     }
+}
+
+/// The icon of a resource known by name, falling back to its kind's.
+#[must_use]
+pub fn icon_for(
+    policy: &limen_policy::Policy,
+    name: &str,
+    kind: &str,
+) -> (&'static str, &'static str) {
+    kind_icon(policy.resource(name).map_or(kind, |r| r.spec.product()))
 }
 
 /// A group of audit event kinds, shown as a tab and as the icon beside each event.
@@ -477,6 +491,20 @@ pub struct SessionView {
     pub bot: bool,
     pub ci: Vec<Fact>,
     pub run_url: Option<String>,
+}
+
+impl SessionView {
+    /// A session with the icon of the resource it was on, as `policy` describes it now.
+    #[must_use]
+    pub fn new(s: &SessionRow, policy: &limen_policy::Policy) -> Self {
+        let mut view = Self::from(s);
+        if let Some(r) = s.resource.as_deref().and_then(|name| policy.resource(name))
+            && spec_kind(&r.spec) == view.kind
+        {
+            (view.icon, view.kclass) = kind_icon(r.spec.product());
+        }
+        view
+    }
 }
 
 impl From<&SessionRow> for SessionView {
@@ -1638,6 +1666,8 @@ pub struct ResourceRow {
     pub place: String,
     pub path: String,
     pub kind: String,
+    /// The kind as people read it: `valkey` for a `redis` resource that is one, and so on.
+    pub product: &'static str,
     pub icon: &'static str,
     pub kclass: &'static str,
     pub labels: Vec<String>,
@@ -1752,6 +1782,7 @@ pub struct ResourcePage {
     pub builder: Option<super::connect_builder::Builder>,
     pub name: String,
     pub kind: String,
+    pub product: &'static str,
     pub icon: &'static str,
     pub kclass: &'static str,
     pub labels: Vec<String>,
@@ -2194,5 +2225,54 @@ mod resource_ui_tests {
         let t = time::macros::datetime!(2026-11-13 12:30:05 +2);
         assert_eq!(iso_text(Some(t)), "2026-11-13T10:30:05Z");
         assert_eq!(iso_text(None), "");
+    }
+}
+
+#[cfg(test)]
+mod logo_tests {
+    use limen_core::resource::ResourceKind;
+    use limen_policy::discovery::{Provider, Source};
+    use limen_policy::origin::Origin;
+
+    fn drawn(id: &str) -> bool {
+        include_str!("../../assets/icons.svg").contains(&format!("<symbol id=\"{id}\""))
+    }
+
+    #[test]
+    fn every_kind_and_product_has_an_icon() {
+        for kind in ResourceKind::ALL {
+            let (icon, _) = super::kind_icon(kind.as_str());
+            assert!(icon != "database" && drawn(icon), "{kind:?}: {icon}");
+        }
+        for product in ["valkey", "mariadb", "documentdb"] {
+            let (icon, class) = super::kind_icon(product);
+            assert!(icon == format!("k-{product}") && class == icon && drawn(icon));
+        }
+    }
+
+    #[test]
+    fn every_aws_service_has_its_own_logo_and_the_others_their_clouds() {
+        for (_, source) in Source::ALL.iter().map(|s| (s.as_str(), *s)) {
+            let origin = Origin::from(source);
+            let logo = origin.logo();
+            assert!(drawn(logo), "{origin}: {logo}");
+            assert_eq!(
+                logo.starts_with("s-"),
+                origin.provider == Provider::Aws,
+                "{origin}"
+            );
+        }
+        // Those discovery doesn't look for, known from the address.
+        for service in [
+            "DocumentDB",
+            "MSK",
+            "Amazon MQ",
+            "OpenSearch Service",
+            "OpenSearch Serverless",
+        ] {
+            let provider = Provider::Aws;
+            let logo = Origin { provider, service }.logo();
+            assert!(logo.starts_with("s-") && drawn(logo), "{service}: {logo}");
+        }
     }
 }
