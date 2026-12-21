@@ -134,7 +134,7 @@ spec:
 /// tunnelled and up to date.
 struct Capped {
     d: Deployment,
-    _target: SshTarget,
+    target: SshTarget,
     workers: Vec<RunningWorker>,
     /// The developer's identity, logged in once (logins are rate limited).
     user: limen_tunnel::tls::Identity,
@@ -257,7 +257,7 @@ async fn capped_deployment_full(
         host_ca: d.public_ca("ssh-host-ca.pub"),
         ca_pem: std::fs::read_to_string(d.ca_file()).expect("ca"),
         d,
-        _target: target,
+        target,
         workers,
     })
 }
@@ -609,6 +609,104 @@ async fn a_refusal_through_a_peer_is_retried_and_the_holder_frees_the_slot() {
         "a peered session went to the full worker first and was retried"
     );
     filler.abort();
+}
+
+/// The registry peers read is a little stale. A peer that no longer has the
+/// tunnel it lists doesn't fail the session: it goes another way. And a proxy
+/// that is stopping leaves the registry at once, not when its lease ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_without_the_tunnel_is_passed_over_and_a_stopping_one_leaves_the_registry() {
+    let Some(c) = Box::pin(capped_deployment_named(
+        &[50, 50],
+        &[],
+        &["--drain-timeout-secs=20"],
+        None,
+    ))
+    .await
+    else {
+        eprintln!("SKIPPED: set LIMEN_TEST_DATABASE_URL to run end-to-end tests");
+        return;
+    };
+    let (proxy_b, addr_b) = c.d.start_extra_proxy("proxy-b").await;
+    eventually(
+        Duration::from_secs(20),
+        "a session through proxy B, peered to A",
+        || async {
+            proxy_b.proxy.policy_version().is_some() && c.ssh(addr_b, "web-1").await.is_ok()
+        },
+    )
+    .await;
+
+    // A loses one of its two workers. B still has both listed (it reads the
+    // registry every 5 s), and picks between them at random.
+    let gone = c.workers[0].worker.id();
+    c.d.proxy().tunnels.remove_worker(&gone);
+    for i in 0..10 {
+        c.ssh(addr_b, "web-1")
+            .await
+            .unwrap_or_else(|e| panic!("session {i} right after the tunnel went: {e}"));
+    }
+
+    // A session keeps A draining, with a tunnel up. B stops seeing it anyway.
+    let held = c.ssh(c.d.proxy_addr, "web-1").await.expect("session on A");
+    let proxy_a = c.d.proxy.as_ref().expect("proxy");
+    proxy_a.begin_stop();
+    eventually(
+        Duration::from_secs(10),
+        "the stopping proxy is out of the registry",
+        || async {
+            matches!(c.ssh(addr_b, "web-1").await, Err(e) if e.contains("no worker is connected"))
+        },
+    )
+    .await;
+    assert!(!proxy_a.has_stopped(), "it was still draining");
+    drop(held);
+}
+
+/// A user who stops reading and then vanishes leaves nothing behind: the
+/// worker used to wait for them for ever, with the target's connection and
+/// the command on it still open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stalled_user_who_vanishes_frees_the_target() {
+    let Some(c) = Box::pin(capped_deployment(&[5])).await else {
+        eprintln!("SKIPPED: set LIMEN_TEST_DATABASE_URL to run end-to-end tests");
+        return;
+    };
+    // A client of its own, that can be cut off without a goodbye.
+    let client = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let (addr, user) = (c.d.proxy_addr.to_string(), c.user.clone());
+    let (host_ca, ca_pem) = (c.host_ca.clone(), c.ca_pem.clone());
+    let (tx, started) = tokio::sync::oneshot::channel();
+    client.spawn(async move {
+        let conn = ssh_client::connect(&addr, &ca_pem, user, &host_ca, "web-1", "ubuntu")
+            .await
+            .expect("session");
+        let channel = conn.channel_open_session().await.expect("channel");
+        channel.exec(true, "flood").await.expect("exec");
+        let _ = tx.send(());
+        // Never reads a byte of it.
+        std::future::pending::<()>().await;
+        drop((conn, channel));
+    });
+    started.await.expect("started");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let open = || {
+        c.target
+            .connections
+            .load(std::sync::atomic::Ordering::SeqCst)
+    };
+    assert_eq!(open(), 1);
+    client.shutdown_background();
+    eventually(
+        Duration::from_secs(10),
+        "the worker closes the target's connection",
+        || async { open() == 0 },
+    )
+    .await;
 }
 
 // ---- Worker drain on scale-in -----------------------------------------------

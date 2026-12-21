@@ -19,6 +19,7 @@ mod assets;
 mod auth;
 mod clouds;
 mod connect_builder;
+mod connection_test;
 mod controls;
 mod dashboards;
 mod doc_diff;
@@ -31,6 +32,7 @@ mod query;
 mod resource_ui;
 #[cfg(fuzzing)]
 pub use query::fuzz as query_fuzz;
+mod setup;
 pub mod store;
 mod views;
 pub(crate) mod web_auth;
@@ -95,6 +97,10 @@ pub fn router(state: AppState) -> Router {
         .route("/console/static/{name}", get(assets::serve))
         .route("/console/resources", get(pages::resources))
         .route("/console/resources/{name}", get(pages::resource_detail))
+        .route("/console/resources/{name}/test", post(connection_test::run))
+        // Not under /console/resources/: a resource may have any name.
+        .route("/console/setup", get(setup::catalogue))
+        .route("/console/setup/{kind}", get(setup::start).post(setup::step))
         .route("/console/sessions", get(pages::sessions))
         .route("/console/sessions/{id}", get(pages::session_detail))
         .route("/console/sessions/{id}/recording", get(pages::recording))

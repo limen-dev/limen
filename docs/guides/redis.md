@@ -50,6 +50,7 @@ metadata: { name: cache-prod, labels: { env: prod } }
 spec:
   redis:
     endpoint: "cache.internal:6379"
+    engine: valkey                  # default redis: only the name and icon people see
     iam_auth: false                 # default true: sign in with a cloud identity
     tls: true                       # default
     audit: { redact_keys: true }

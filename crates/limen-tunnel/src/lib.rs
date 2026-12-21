@@ -59,6 +59,28 @@ pub mod refusal {
     /// The worker is shutting down.
     pub const DRAINING: &str = "draining";
 
+    /// The proxy asked to forward a session has no tunnel to the worker.
+    pub const NO_TUNNEL: &str = "no-tunnel";
+
+    /// A peer proxy has no tunnel to the worker (any more: the registry its
+    /// peers read is a little stale). Nothing was read, so the session can be
+    /// tried another way.
+    #[must_use]
+    pub fn no_tunnel(worker_id: &str) -> tonic::Status {
+        let mut status = tonic::Status::unavailable(format!("no tunnel to {worker_id} here"));
+        status
+            .metadata_mut()
+            .insert(KEY, tonic::metadata::MetadataValue::from_static(NO_TUNNEL));
+        status
+    }
+
+    /// Whether `status` is a [`no_tunnel`] refusal.
+    #[must_use]
+    pub fn is_no_tunnel(status: &tonic::Status) -> bool {
+        status.code() == tonic::Code::Unavailable
+            && status.metadata().get(KEY).is_some_and(|v| v == NO_TUNNEL)
+    }
+
     /// The worker is draining. It read nothing (the grant is unused), so the
     /// session can be tried on another worker.
     #[must_use]
@@ -84,6 +106,9 @@ pub mod refusal {
         #[test]
         fn only_a_marked_unavailable_is_a_drain_refusal() {
             assert!(super::is_draining(&super::draining()));
+            assert!(!super::is_no_tunnel(&super::draining()));
+            assert!(super::is_no_tunnel(&super::no_tunnel("w")));
+            assert!(!super::is_draining(&super::no_tunnel("w")));
             assert!(!super::is_draining(&tonic::Status::unavailable(
                 "worker is draining"
             )));

@@ -7,6 +7,7 @@ pub mod bots;
 pub mod ca_store;
 pub mod caller;
 pub mod config;
+pub mod connection_tests;
 pub mod console;
 pub mod db;
 pub mod discovery;

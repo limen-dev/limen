@@ -689,12 +689,14 @@ pub(crate) async fn open_session(
     // MAX_ATTEMPTS workers in all. Only the final outcome is audited.
     let mut refused_full: Vec<String> = Vec::new();
     let mut tried: Vec<String> = Vec::new();
+    let mut gone: Vec<(String, String)> = Vec::new();
     loop {
         let (route, slot) = choose_route(
             proxy,
             policy,
             target.resource,
             &tried,
+            &gone,
             !refused_full.is_empty(),
         )
         .await?;
@@ -704,6 +706,7 @@ pub(crate) async fn open_session(
             Route::Local { .. } => None,
             Route::Peer(remote) => Some(remote.proxy_id.clone()),
         };
+        let peer = via.clone();
         let grant = SessionGrant {
             session_id: session_id.to_string(),
             username: user.username.clone(),
@@ -765,6 +768,17 @@ pub(crate) async fn open_session(
                     });
                 }
             }
+            Err(Opening::Gone(why)) => {
+                // The registry was stale (the peer is shutting down, or the
+                // worker moved): the same worker may be reachable through
+                // another proxy, so only this way to it is ruled out.
+                tracing::info!(worker = %worker_id, reason = %why, "the peer proxy has no tunnel to the worker; trying another way");
+                proxy.peers.forget_tunnels();
+                gone.push((peer.unwrap_or_default(), worker_id));
+                if gone.len() >= MAX_ATTEMPTS {
+                    return Err(shutting_down(target.resource));
+                }
+            }
             Err(Opening::Denied(s)) => return Err(refused(&s)),
             Err(Opening::Failed(denial)) => return Err(denial),
         }
@@ -784,6 +798,7 @@ async fn choose_route(
     policy: &limen_policy::Policy,
     resource: &str,
     exclude: &[String],
+    gone: &[(String, String)],
     any_full: bool,
 ) -> Result<(Route, Slot), Denial> {
     let accept = |labels: &std::collections::BTreeMap<String, String>| {
@@ -803,12 +818,14 @@ async fn choose_route(
         Err(local) => local,
     };
     let full = local == NoWorker::Full || any_full;
-    match crate::peer::find(proxy, accept, exclude).await {
+    match crate::peer::find(proxy, accept, exclude, gone).await {
         Ok(Ok(remote)) => Ok((Route::Peer(remote), None)),
         Ok(Err(NoWorker::Full)) => Err(no_capacity(resource)),
         Ok(Err(NoWorker::None)) | Err(_) if full => Err(no_capacity(resource)),
         // Only draining workers refused: there were workers, just not now.
-        Ok(Err(NoWorker::None)) if !exclude.is_empty() => Err(shutting_down(resource)),
+        Ok(Err(NoWorker::None)) if !(exclude.is_empty() && gone.is_empty()) => {
+            Err(shutting_down(resource))
+        }
         Ok(Err(NoWorker::None)) => Err(failed(format!(
             "no worker is connected that can reach {resource}"
         ))),
@@ -825,6 +842,8 @@ enum Opening {
     Full(String),
     /// The worker is draining (shutting down); nothing was read.
     Draining(String),
+    /// The peer proxy has no tunnel to the worker; nothing was read.
+    Gone(String),
     /// Any other refusal from the worker.
     Denied(tonic::Status),
     Failed(Denial),
@@ -869,6 +888,8 @@ async fn open_on(
             Opening::Full(s.message().to_owned())
         } else if limen_tunnel::refusal::is_draining(&s) {
             Opening::Draining(s.message().to_owned())
+        } else if limen_tunnel::refusal::is_no_tunnel(&s) {
+            Opening::Gone(s.message().to_owned())
         } else {
             Opening::Denied(s)
         }

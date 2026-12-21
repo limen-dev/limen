@@ -694,6 +694,12 @@ pub async fn cleanup(db: &Db) -> Result<Option<u64>, sqlx::Error> {
         .execute(&mut *tx)
         .await?
         .rows_affected();
+    // The audit trail is the record; the page shows the latest result.
+    deleted +=
+        sqlx::query("DELETE FROM connection_tests WHERE requested_at < now() - interval '7 days'")
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
     deleted += sqlx::query("DELETE FROM watch_chunks WHERE at < now() - interval '2 minutes'")
         .execute(&mut *tx)
         .await?

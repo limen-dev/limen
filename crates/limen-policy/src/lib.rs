@@ -2270,6 +2270,13 @@ fn validate_db_target(name: &str, resource: &ResourceDoc) -> Result<(), PolicyEr
         .or(resource.spec.mysql.as_ref())
         .or(resource.spec.redshift.as_ref());
     if let Some(target) = db_target {
+        if target.engine != model::MysqlEngine::Mysql && resource.spec.mysql.is_none() {
+            return Err(invalid(
+                "resource",
+                name,
+                "engine is only for mysql targets",
+            ));
+        }
         cloud::check_database(
             target,
             resource.spec.mysql.is_some(),

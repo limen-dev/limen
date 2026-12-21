@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="darkreader-lock">
+<title>Resources · Limen</title>
+<link rel="icon" href="/console/static/logo-mark.svg?v=1c21237cc31a" type="image/svg+xml">
+<link rel="preload" href="/console/static/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/console/static/console.css?v=1c21237cc31a">
+<script src="/console/static/console.js?v=1c21237cc31a"></script>
+
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="sidebar-head">
+      <a class="brand" href="/console/">
+        <img class="logo-light" src="/console/static/logo-mark.svg?v=1c21237cc31a" alt="" width="26" height="26">
+        <img class="logo-dark" src="/console/static/logo-mark-dark.svg?v=1c21237cc31a" alt="" width="26" height="26">
+        <span>Limen</span>
+      </a>
+      <button type="button" class="sidebar-toggle" aria-controls="nav" aria-expanded="true" aria-label="Collapse the sidebar"><svg class="i ic-close"><use href="/console/static/icons.svg?v=1c21237cc31a#panel-left-close"/></svg><svg class="i ic-open"><use href="/console/static/icons.svg?v=1c21237cc31a#panel-left-open"/></svg></button>
+    </div>
+    <nav class="nav" id="nav" aria-label="Main">
+      <a href="/console/"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#layout-dashboard"/></svg><span>Overview</span></a>
+      <a href="/console/resources" aria-current="page"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#database"/></svg><span>Resources</span></a>
+      <a href="/console/sessions"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#terminal"/></svg><span>My sessions</span></a>
+      
+      
+      
+      
+    </nav>
+    <div class="sidebar-foot">
+      <button type="button" class="secondary palette-open" data-palette-open aria-keyshortcuts="Control+K Meta+K" title="Jump to a page or a resource"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#search"/></svg><span>Jump to</span><kbd aria-hidden="true">Ctrl K</kbd></button>
+      <div class="theme" role="group" aria-label="Theme">
+        <button type="button" class="secondary" data-theme-set="system" aria-pressed="false" title="Match the system"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#monitor"/></svg></button>
+        <button type="button" class="secondary" data-theme-set="light" aria-pressed="false" title="Light"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#sun"/></svg></button>
+        <button type="button" class="secondary" data-theme-set="dark" aria-pressed="false" title="Dark"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#moon"/></svg></button>
+      </div>
+      <form method="post" action="/console/logout" class="me">
+        <span class="avatar av-3" aria-hidden="true">O</span>
+        <span class="me-text"><span class="me-name" title="olive">olive</span><br><span class="me-role">Member</span></span>
+        <input type="hidden" name="csrf" value="fixture">
+        <button type="submit" class="link" title="Sign out" aria-label="Sign out"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#log-out"/></svg></button>
+      </form>
+    </div>
+  </aside>
+  <div class="main">
+    <main data-refresh="10">
+
+<div class="page-head">
+  <div>
+    <h1>Resources</h1>
+    <p class="sub">The resources your roles allow you to reach.</p>
+  </div>
+  <div class="head-tools">
+    
+    <form method="get" action="/console/resources" class="search">
+      <svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#search"/></svg>
+      
+      
+      
+      
+      
+      <input type="search" name="q" value="" placeholder="Search name or label" aria-label="Search" data-focus-search><kbd class="kbd-hint" aria-hidden="true">/</kbd>
+    </form>
+    <form method="get" action="/console/resources" class="sort" data-autosubmit>
+      
+      
+      
+      
+      
+      <label><span class="muted">Sort</span> <select name="sort" aria-label="Sort resources"><option value="name" selected>Name</option><option value="recent">Recently used</option></select></label>
+    </form>
+  </div>
+</div>
+
+
+<nav class="tabs clouds" aria-label="Cloud provider"><a href="/console/resources" aria-current="true">Any cloud <span class="count">7</span></a><a href="/console/resources?cloud=aws"><span class="cloud-logo c-aws"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v=1c21237cc31a#c-aws"/></svg></span>AWS <span class="count">2</span></a><a href="/console/resources?cloud=gcp"><span class="cloud-logo c-gcp"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v=1c21237cc31a#c-gcp"/></svg></span>Google Cloud <span class="count">2</span></a><a href="/console/resources?cloud=azure"><span class="cloud-logo c-azure"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v=1c21237cc31a#c-azure"/></svg></span>Azure <span class="count">2</span></a><a href="/console/resources?cloud=none">Other <span class="count">1</span></a></nav>
+
+<div class="tabs kinds">
+  <a href="/console/resources" aria-current="true">All</a>
+  
+  <a href="/console/resources?kind=redis"><span class="kind-dot k-redis"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#k-redis"/></svg></span>redis</a><a href="/console/resources?kind=ssh"><span class="kind-dot k-ssh"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#terminal"/></svg></span>ssh</a>
+  
+</div>
+
+
+
+<div class="table-wrap resources"><table class="resources">
+  <thead><tr><th>Resource</th><th>Cloud</th><th class="labels">Labels</th><th class="roles">Access as</th><th>Connect</th><th>Last used</th><th class="actions"><span class="sr-only">Favourite</span></th></tr></thead>
+  <tbody>
+  
+    <tr>
+      <td><div class="kind-cell"><span class="kind k-ssh"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#terminal"/></svg></span><div><a class="cell-main" href="/console/resources/europe-west1-b-web-eu">europe-west1-b-web-eu</a><div class="cell-sub">ssh</div></div></div></div></td>
+      <td data-label="Cloud"><div class="cloud-cell"><span class="cloud-logo svc-gcp g-vm" role="img" aria-label="Google Cloud · Compute Engine" title="Google Cloud · Compute Engine"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v=1c21237cc31a#g-vm"/></svg></span><div>Compute Engine<div class="cell-sub" title="europe-west1 · acme-prod">europe-west1</div></div></div></td>
+      <td class="labels" data-label="Labels"><div class="chips"><a class="chip" href="/console/resources?label=env%3Dprod" title="env=prod">env=prod</a></div></td>
+      
+      <td class="roles" data-label="Access as"><div class="chips"><span class="chip">ubuntu</span></div></td>
+      
+      <td class="connect-cell" data-label="Connect"><span class="cmd"><code title="limen ssh ubuntu@europe-west1-b-web-eu">limen ssh ubuntu@europe-west1-b-web-eu</code><button type="button" class="secondary" data-copy="limen ssh ubuntu@europe-west1-b-web-eu" title="Copy" aria-label="Copy the connect command for europe-west1-b-web-eu"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#copy"/></svg></button></span></td>
+      <td class="nowrap" data-label="Last used"><span class="muted">never</span></td>
+      <td class="actions"><form method="post" action="/console/favourites" class="fav-form"><input type="hidden" name="csrf" value="fixture"><input type="hidden" name="kind" value="resource"><input type="hidden" name="target" value="europe-west1-b-web-eu"><input type="hidden" name="action" value="add"><input type="hidden" name="back" value="/console/resources"><button type="submit" class="icon-btn" title="Add to favourites" aria-label="Add europe-west1-b-web-eu to favourites" aria-pressed="false"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#star"/></svg></button></form></td>
+    </tr>
+  
+    <tr>
+      <td><div class="kind-cell"><span class="kind k-valkey"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#g-cache"/></svg></span><div><a class="cell-main" href="/console/resources/europe-west1-carts">europe-west1-carts</a><div class="cell-sub">valkey</div></div></div></div></td>
+      <td data-label="Cloud"><div class="cloud-cell"><span class="cloud-logo svc-gcp g-cache" role="img" aria-label="Google Cloud · Memorystore" title="Google Cloud · Memorystore"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v=1c21237cc31a#g-cache"/></svg></span><div>Memorystore<div class="cell-sub" title="europe-west1 · acme-prod">europe-west1</div></div></div></td>
+      <td class="labels" data-label="Labels"><div class="chips"><a class="chip" href="/console/resources?label=env%3Dprod" title="env=prod">env=prod</a></div></td>
+      
+      <td class="roles" data-label="Access as"><div class="chips"><span class="chip">read</span></div></td>
+      
+      <td class="connect-cell" data-label="Connect"><span class="cmd"><code title="limen redis connect europe-west1-carts">limen redis connect europe-west1-carts</code><button type="button" class="secondary" data-copy="limen redis connect europe-west1-carts" title="Copy" aria-label="Copy the connect command for europe-west1-carts"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#copy"/></svg></button></span></td>
+      <td class="nowrap" data-label="Last used"><span class="muted">never</span></td>
+      <td class="actions"><form method="post" action="/console/favourites" class="fav-form"><input type="hidden" name="csrf" value="fixture"><input type="hidden" name="kind" value="resource"><input type="hidden" name="target" value="europe-west1-carts"><input type="hidden" name="action" value="add"><input type="hidden" name="back" value="/console/resources"><button type="submit" class="icon-btn" title="Add to favourites" aria-label="Add europe-west1-carts to favourites" aria-pressed="false"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#star"/></svg></button></form></td>
+    </tr>
+  
+    <tr>
+      <td><div class="kind-cell"><span class="kind k-redis"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#k-redis"/></svg></span><div><a class="cell-main" href="/console/resources/redis-shop-sessions">redis-shop-sessions</a><div class="cell-sub">redis</div></div></div></div></td>
+      <td data-label="Cloud"><div class="cloud-cell"><span class="cloud-logo svc-azure g-cache" role="img" aria-label="Azure · Redis" title="Azure · Redis"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v=1c21237cc31a#g-cache"/></svg></span><div>Redis<div class="cell-sub" title="westeurope · 0a1b2c3d-0000-1111-2222-333344445555">westeurope</div></div></div></td>
+      <td class="labels" data-label="Labels"><div class="chips"><a class="chip" href="/console/resources?label=env%3Dprod" title="env=prod">env=prod</a></div></td>
+      
+      <td class="roles" data-label="Access as"><div class="chips"><span class="chip">read</span></div></td>
+      
+      <td class="connect-cell" data-label="Connect"><span class="cmd"><code title="limen redis connect redis-shop-sessions">limen redis connect redis-shop-sessions</code><button type="button" class="secondary" data-copy="limen redis connect redis-shop-sessions" title="Copy" aria-label="Copy the connect command for redis-shop-sessions"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#copy"/></svg></button></span></td>
+      <td class="nowrap" data-label="Last used"><span class="muted">never</span></td>
+      <td class="actions"><form method="post" action="/console/favourites" class="fav-form"><input type="hidden" name="csrf" value="fixture"><input type="hidden" name="kind" value="resource"><input type="hidden" name="target" value="redis-shop-sessions"><input type="hidden" name="action" value="add"><input type="hidden" name="back" value="/console/resources"><button type="submit" class="icon-btn" title="Add to favourites" aria-label="Add redis-shop-sessions to favourites" aria-pressed="false"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#star"/></svg></button></form></td>
+    </tr>
+  
+    <tr>
+      <td><div class="kind-cell"><span class="kind k-redis"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#k-redis"/></svg></span><div><a class="cell-main" href="/console/resources/sessions">sessions</a><div class="cell-sub">redis</div></div></div></div></td>
+      <td data-label="Cloud"><div class="cloud-cell"><span class="cloud-logo svc-aws g-cache" role="img" aria-label="AWS · ElastiCache" title="AWS · ElastiCache"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v=1c21237cc31a#g-cache"/></svg></span><div>ElastiCache<div class="cell-sub" title="eu-west-1 · 123456789012">eu-west-1</div></div></div></td>
+      <td class="labels" data-label="Labels"><div class="chips"><a class="chip" href="/console/resources?label=env%3Dprod" title="env=prod">env=prod</a></div></td>
+      
+      <td class="roles" data-label="Access as"><div class="chips"><span class="chip">read</span></div></td>
+      
+      <td class="connect-cell" data-label="Connect"><span class="cmd"><code title="limen redis connect sessions">limen redis connect sessions</code><button type="button" class="secondary" data-copy="limen redis connect sessions" title="Copy" aria-label="Copy the connect command for sessions"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#copy"/></svg></button></span></td>
+      <td class="nowrap" data-label="Last used"><span class="muted">never</span></td>
+      <td class="actions"><form method="post" action="/console/favourites" class="fav-form"><input type="hidden" name="csrf" value="fixture"><input type="hidden" name="kind" value="resource"><input type="hidden" name="target" value="sessions"><input type="hidden" name="action" value="add"><input type="hidden" name="back" value="/console/resources"><button type="submit" class="icon-btn" title="Add to favourites" aria-label="Add sessions to favourites" aria-pressed="false"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#star"/></svg></button></form></td>
+    </tr>
+  
+    <tr>
+      <td><div class="kind-cell"><span class="kind k-ssh"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#terminal"/></svg></span><div><a class="cell-main" href="/console/resources/shop-api-1">shop-api-1</a><div class="cell-sub">ssh</div></div></div></div></td>
+      <td data-label="Cloud"><div class="cloud-cell"><span class="cloud-logo svc-azure g-vm" role="img" aria-label="Azure · Virtual Machines" title="Azure · Virtual Machines"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v=1c21237cc31a#g-vm"/></svg></span><div>Virtual Machines<div class="cell-sub" title="westeurope · 0a1b2c3d-0000-1111-2222-333344445555">westeurope</div></div></div></td>
+      <td class="labels" data-label="Labels"><div class="chips"><a class="chip" href="/console/resources?label=env%3Dprod" title="env=prod">env=prod</a></div></td>
+      
+      <td class="roles" data-label="Access as"><div class="chips"><span class="chip">ubuntu</span></div></td>
+      
+      <td class="connect-cell" data-label="Connect"><span class="cmd"><code title="limen ssh ubuntu@shop-api-1">limen ssh ubuntu@shop-api-1</code><button type="button" class="secondary" data-copy="limen ssh ubuntu@shop-api-1" title="Copy" aria-label="Copy the connect command for shop-api-1"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#copy"/></svg></button></span></td>
+      <td class="nowrap" data-label="Last used"><span class="muted">never</span></td>
+      <td class="actions"><form method="post" action="/console/favourites" class="fav-form"><input type="hidden" name="csrf" value="fixture"><input type="hidden" name="kind" value="resource"><input type="hidden" name="target" value="shop-api-1"><input type="hidden" name="action" value="add"><input type="hidden" name="back" value="/console/resources"><button type="submit" class="icon-btn" title="Add to favourites" aria-label="Add shop-api-1 to favourites" aria-pressed="false"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#star"/></svg></button></form></td>
+    </tr>
+  
+    <tr>
+      <td><div class="kind-cell"><span class="kind k-ssh"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#terminal"/></svg></span><div><a class="cell-main" href="/console/resources/web-1">web-1</a><div class="cell-sub">ssh</div></div></div></div></td>
+      <td data-label="Cloud"><div class="cloud-cell"><span class="cloud-logo svc-aws g-vm" role="img" aria-label="AWS · EC2" title="AWS · EC2"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v=1c21237cc31a#g-vm"/></svg></span><div>EC2<div class="cell-sub" title="eu-west-1 · 123456789012">eu-west-1</div></div></div></td>
+      <td class="labels" data-label="Labels"><div class="chips"><a class="chip" href="/console/resources?label=env%3Dprod" title="env=prod">env=prod</a></div></td>
+      
+      <td class="roles" data-label="Access as"><div class="chips"><span class="chip">ubuntu</span></div></td>
+      
+      <td class="connect-cell" data-label="Connect"><span class="cmd"><code title="limen ssh ubuntu@web-1">limen ssh ubuntu@web-1</code><button type="button" class="secondary" data-copy="limen ssh ubuntu@web-1" title="Copy" aria-label="Copy the connect command for web-1"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#copy"/></svg></button></span></td>
+      <td class="nowrap" data-label="Last used"><span class="muted">never</span></td>
+      <td class="actions"><form method="post" action="/console/favourites" class="fav-form"><input type="hidden" name="csrf" value="fixture"><input type="hidden" name="kind" value="resource"><input type="hidden" name="target" value="web-1"><input type="hidden" name="action" value="add"><input type="hidden" name="back" value="/console/resources"><button type="submit" class="icon-btn" title="Add to favourites" aria-label="Add web-1 to favourites" aria-pressed="false"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#star"/></svg></button></form></td>
+    </tr>
+  
+    <tr>
+      <td><div class="kind-cell"><span class="kind k-ssh"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#terminal"/></svg></span><div><a class="cell-main" href="/console/resources/web-staging-1">web-staging-1</a><div class="cell-sub">ssh</div></div></div></div></td>
+      <td data-label="Cloud"><div class="cloud-cell"><span class="cloud-logo other" title="Nothing in the policy says which cloud it is in, if any"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v=1c21237cc31a#server"/></svg></span><span class="muted">Other</span></div></td>
+      <td class="labels" data-label="Labels"><div class="chips"><a class="chip" href="/console/resources?label=env%3Dstaging" title="env=staging">env=staging</a><a class="chip" href="/console/resources?label=team%3Dpayments" title="team=payments">team=payments</a></div></td>
+      
+      <td class="roles" data-label="Access as"><div class="chips"><span class="chip">ubuntu</span></div></td>
+      
+      <td class="connect-cell" data-label="Connect"><span class="cmd"><code title="limen ssh ubuntu@web-staging-1">limen ssh ubuntu@web-staging-1</code><button type="button" class="secondary" data-copy="limen ssh ubuntu@web-staging-1" title="Copy" aria-label="Copy the connect command for web-staging-1"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#copy"/></svg></button></span></td>
+      <td class="nowrap" data-label="Last used"><span class="muted">never</span></td>
+      <td class="actions"><form method="post" action="/console/favourites" class="fav-form"><input type="hidden" name="csrf" value="fixture"><input type="hidden" name="kind" value="resource"><input type="hidden" name="target" value="web-staging-1"><input type="hidden" name="action" value="add"><input type="hidden" name="back" value="/console/resources"><button type="submit" class="icon-btn" title="Add to favourites" aria-label="Add web-staging-1 to favourites" aria-pressed="false"><svg class="i"><use href="/console/static/icons.svg?v=1c21237cc31a#star"/></svg></button></form></td>
+    </tr>
+  
+  </tbody>
+</table></div>
+
+
+    </main>
+    
+    <form method="post" action="/console/favourites" class="save-view" data-save-view hidden>
+      <input type="hidden" name="csrf" value="fixture"><input type="hidden" name="kind" value="view"><input type="hidden" name="action" value="add"><input type="hidden" name="target" value=""><input type="hidden" name="back" value="">
+      <label><span class="muted">Save this view as</span> <input type="text" name="label" maxlength="60" placeholder="A name"></label>
+      <button type="submit" class="secondary">Save view</button>
+    </form>
+    
+    <div class="foot">Limen 0.1.0-rc.2 · policy v1</div>
+  </div>
+</div>
+</body>
+</html>

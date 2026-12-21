@@ -26,7 +26,8 @@
 # public-cert  a stand-in public certificate on the proxy        stacks/public-cert.yml
 #          (only when named: --stacks public-cert; --yes does not enable it)
 # clouds   stand-in AWS, Google Cloud and Azure accounts, connected, stacks/clouds.yml
-#          with discovery workers (only when named: --stacks ssh,clouds)
+#          with discovery workers (only when named: --stacks ssh,clouds).
+#          Two found resources of each are accepted, the rest wait for you
 #
 # `--stacks none` starts Limen alone. After starting it pins the CA, signs in as
 # the admin, applies shared policy plus the selected stack policies, and
@@ -178,11 +179,19 @@ sign_in_and_apply_policy() {
 # Create roles and sample data in each target (see scripts/seed.sh).
 seed_targets() {
   local s
-  for s in db redis mongo search messaging clouds; do
+  for s in db redis mongo search messaging; do
     has "$s" || continue
     step "Seed $s"
     "seed_$s"
   done
+}
+
+# Signs in and out again for the same reason as above.
+accept_clouds() {
+  step "Accept two resources from each cloud account"
+  "$here/scripts/dev-login.sh" "$ADMIN" >/dev/null
+  accept_cloud_samples || ui_warn "Not all of them were found and accepted. Review them in the console: Administration > Cloud accounts."
+  "$LIMEN_BIN" logout >/dev/null 2>&1 || true
 }
 
 print_help() {
@@ -213,8 +222,13 @@ ui_note "The first run builds the images and the CLI, which takes several minute
 if ! $yes && [ -t 0 ]; then echo; ask "Go?" y || { ui_note "Cancelled."; exit 0; }; fi
 
 start_stack
+if has clouds; then
+  step "Fill the stand-in AWS account"
+  seed_clouds
+fi
 sign_in_and_apply_policy
 seed_targets
+if has clouds; then accept_clouds; fi
 
 current_step=""
 ui_done "Limen is ready"

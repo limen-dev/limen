@@ -1,6 +1,8 @@
+# The limen.io labels say where a resource is, for the console to show. These run
+# in local containers and say AWS so the lists look real; drop or correct them in a copy.
 kind: resource
 version: v1
-metadata: { name: eks-staging, labels: { env: staging } }
+metadata: { name: eks-staging, labels: { env: staging, limen.io/source: eks, limen.io/region: eu-west-1 } }
 spec:
   # Served today (Phase 8) by a worker started with --kube-cluster=staging, in
   # its own pool so the SSH and database workers are never asked to serve it.

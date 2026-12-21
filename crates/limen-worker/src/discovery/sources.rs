@@ -433,6 +433,10 @@ pub fn elasticache_found(
         &[
             ("replication_group", id.to_owned()),
             (
+                "engine",
+                g.text_of("Engine").unwrap_or("redis").to_ascii_lowercase(),
+            ),
+            (
                 "tls",
                 g.text_of("TransitEncryptionEnabled")
                     .unwrap_or("false")
