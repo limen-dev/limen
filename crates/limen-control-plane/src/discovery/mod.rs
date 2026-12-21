@@ -144,7 +144,17 @@ fn changes(accepted: &Value, new: &Proposal) -> Vec<String> {
         ));
     }
     if accepted["spec"] != new.spec {
-        out.push(format!("target changed to {}", new.target));
+        // The product alone (after an upgrade that learned to tell them apart) isn't a new target.
+        let section = new.kind.as_str();
+        let engine = &new.spec[section]["engine"];
+        let mut same = accepted["spec"].clone();
+        if same[section].is_object() && !engine.is_null() {
+            same[section]["engine"] = engine.clone();
+        }
+        out.push(match engine.as_str() {
+            Some(engine) if same == new.spec => format!("server is {engine}"),
+            _ => format!("target changed to {}", new.target),
+        });
     }
     let old: BTreeMap<String, String> =
         serde_json::from_value(accepted["labels"].clone()).unwrap_or_default();
@@ -674,7 +684,12 @@ fn info(row: &Row) -> DiscoveredInfo {
         .as_ref()
         .map(|p| shown_digest(&p.name, p.kind.as_str(), &p.labels, &p.target))
         .unwrap_or_default();
+    let product = p.as_ref().map_or("", |p| {
+        serde_json::from_value::<limen_policy::model::ResourceSpec>(p.spec.clone())
+            .map_or(p.kind.as_str(), |spec| spec.product())
+    });
     DiscoveredInfo {
+        product: product.to_owned(),
         key: row.key.clone(),
         document: row.document.clone(),
         source: row.source.clone(),
@@ -1031,4 +1046,27 @@ pub async fn sweep(state: &AppState) -> Result<(), Status> {
         metrics::gauge!("limen_discovered_resources", "state" => s).set(n as f64);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod change_tests {
+    use super::*;
+
+    #[test]
+    fn learning_the_product_is_not_a_new_target() {
+        let proposal = |spec: Value| Proposal {
+            name: "sessions".into(),
+            labels: BTreeMap::new(),
+            kind: limen_core::resource::ResourceKind::Redis,
+            target: "c:6379".into(),
+            spec: json!({ "redis": spec }),
+            blockers: Vec::new(),
+        };
+        let accepted = accepted_view(&proposal(json!({ "endpoint": "c:6379" })));
+        let same = proposal(json!({ "endpoint": "c:6379", "engine": "valkey" }));
+        assert_eq!(changes(&accepted, &same), ["server is valkey"]);
+        let moved = proposal(json!({ "endpoint": "d:6379", "engine": "valkey" }));
+        assert_eq!(changes(&accepted, &moved), ["target changed to c:6379"]);
+        assert_eq!(changes(&accepted_view(&same), &same), Vec::<String>::new());
+    }
 }

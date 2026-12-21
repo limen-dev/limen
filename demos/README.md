@@ -24,6 +24,7 @@ running one: they build the CLI and start containers.
 | `demo-phase14.sh` | The management API (ADR-0042) |
 | `demo-shadow.sh` | Shadow mode for deny rules (ADR-0046) |
 | `demo-policy-suggest.sh` | `limen policy suggest`: removals proposed from real sessions (ADR-0050) |
+| `demo-guided-setup.sh` | Add a resource step by step in the console, test its connection, then use it (ADR-0059) |
 | `demo-replay.sh` | Replay recorded sessions against a policy change (ADR-0051) |
 | `demo-idp-offboarding.sh` | IdP-driven onboarding (groups become roles) and offboarding against a real Dex (ADR-0047) |
 | `demo-ocsf.sh` | OCSF export of the audit trail for SIEMs (ADR-0049) |

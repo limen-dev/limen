@@ -153,6 +153,7 @@ async fn every_source_is_read_through_signed_describe_calls() {
     assert_eq!(cache.len(), 1);
     assert_eq!(cache[0].provider_id, "sessions");
     assert_eq!(cache[0].facts["tls"], "true");
+    assert_eq!(cache[0].facts["engine"], "valkey");
 
     let eks = scan(4).await.expect("eks");
     assert_eq!(eks[0].target, "prod-eks");

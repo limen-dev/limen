@@ -104,6 +104,7 @@ const PROFILE_ONLY: &[(&str, &[&str])] = &[
     (
         "postgres",
         &[
+            "engine",
             "region",
             "iam_auth",
             "cloud",
@@ -125,6 +126,7 @@ const PROFILE_ONLY: &[(&str, &[&str])] = &[
     (
         "redis",
         &[
+            "engine",
             "region",
             "iam_auth",
             "cloud",

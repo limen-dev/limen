@@ -108,6 +108,7 @@ An *Other* activity carries a readable `activity_name` (for example `access appr
 | `resource.relabel` | Entity Management (3004) | Create (1) | Informational |
 | `resource.review` | Entity Management (3004) | Other (99) | Informational |
 | `resource.stale` | Entity Management (3004) | Other (99) | Informational |
+| `resource.test` | Entity Management (3004) | Other (99) | Informational |
 | `review.start` | Entity Management (3004) | access review (99) | Informational |
 | `review.decide` | Entity Management (3004) | access review (99) | Informational |
 | `review.complete` | Entity Management (3004) | access review (99) | Informational |

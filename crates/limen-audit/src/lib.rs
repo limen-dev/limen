@@ -220,6 +220,10 @@ pub enum EventKind {
     /// A discovered resource was not seen for several cycles, or was removed.
     #[serde(rename = "resource.stale")]
     ResourceStale,
+    /// An admin asked a worker to try reaching a resource (ADR-0059). `data`
+    /// has the test id, the resource, and the policy version.
+    #[serde(rename = "resource.test")]
+    ResourceTest,
     /// An access review started, or an item in it was decided (ADR-0029).
     #[serde(rename = "review.start")]
     ReviewStart,

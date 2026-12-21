@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Where does {% if edit.is_empty() %}the {{ title }}{% else %}{{ edit }}{% endif %} run?{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/console/resources">Resources</a><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#chevron-right"/></svg>{% if edit.is_empty() %}<a href="/console/setup">Add resource</a><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#chevron-right"/></svg><span aria-current="page">{{ title }}</span>{% else %}<a href="/console/resources/{{ edit_path }}">{{ edit }}</a><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#chevron-right"/></svg><span aria-current="page">Where it runs</span>{% endif %}</nav>
+<div class="page-head"><div>
+  <h1>{% if edit.is_empty() %}Add {{ title }}: where does it run?{% else %}Where does {{ edit }} run?{% endif %}</h1>
+  <p class="sub">This decides how the worker can log in and what to prepare. Your own server on a cloud's virtual machine is self-managed.{% if !edit.is_empty() %} Nothing changes until you save.{% endif %}</p>
+</div></div>
+<ul class="setup-tiles">
+{% for p in tiles %}<li><a class="card" href="/console/setup/{{ kind }}?{% if !edit.is_empty() %}edit={{ edit_path }}&amp;{% endif %}on={{ p.id }}">{% if p.cloud %}<span class="cloud-logo lg c-{{ p.id }}"><svg class="i" aria-hidden="true"><use href="/console/static/icons.svg?v={{ chrome.assets }}#c-{{ p.id }}"/></svg></span>{% else %}<span class="kind lg"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#server"/></svg></span>{% endif %}<span><b>{{ p.title }}{% if p.current %} <span class="pill">now</span>{% endif %}</b><span class="hint">{{ p.text }}</span></span></a></li>
+{% endfor %}</ul>
+{% endblock %}
