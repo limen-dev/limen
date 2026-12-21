@@ -15,6 +15,7 @@ use limen_proto::v1::{
     IssueSessionCertificatesRequest, SessionClose, SessionOpened, Signed, TunnelFrame,
 };
 use limen_session::grant::verify_grant;
+use limen_tunnel::connect::retry_if_went_away;
 use russh::keys::{Algorithm, Certificate, PrivateKey, PublicKey};
 use rustls_pki_types::pem::PemObject;
 use time::OffsetDateTime;
@@ -1077,30 +1078,35 @@ async fn admit_ssh(
                 .map_err(|e| Status::internal(e.to_string()))?,
         )
     };
+    let request = IssueSessionCertificatesRequest {
+        grant: Some(signed.clone()),
+        user_public_key: user_key
+            .public_key()
+            .to_openssh()
+            .map_err(|e| Status::internal(e.to_string()))?,
+        host_public_key: host_key
+            .public_key()
+            .to_openssh()
+            .map_err(|e| Status::internal(e.to_string()))?,
+    };
     let channel = worker
         .control_plane()
         .map_err(|e| Status::internal(e.to_string()))?;
-    let certs = SshCertificatesClient::new(channel)
-        .issue_session_certificates(IssueSessionCertificatesRequest {
-            grant: Some(signed.clone()),
-            user_public_key: user_key
-                .public_key()
-                .to_openssh()
-                .map_err(|e| Status::internal(e.to_string()))?,
-            host_public_key: host_key
-                .public_key()
-                .to_openssh()
-                .map_err(|e| Status::internal(e.to_string()))?,
-        })
-        .await
-        .map_err(|s| {
-            if s.code() == tonic::Code::PermissionDenied {
-                s
-            } else {
-                Status::unavailable(format!("control plane: {}", s.message()))
-            }
-        })?
-        .into_inner();
+    // The proxy this goes through may be shutting down: reconnect once.
+    let certs = retry_if_went_away("session certificates", || {
+        let mut client = SshCertificatesClient::new(channel.clone());
+        let request = request.clone();
+        async move { client.issue_session_certificates(request).await }
+    })
+    .await
+    .map_err(|s| {
+        if s.code() == tonic::Code::PermissionDenied {
+            s
+        } else {
+            Status::unavailable(format!("control plane: {}", s.message()))
+        }
+    })?
+    .into_inner();
     let user_cert = Certificate::from_openssh(&certs.user_certificate)
         .map_err(|e| Status::internal(e.to_string()))?;
     let host_cert = Certificate::from_openssh(&certs.host_certificate)

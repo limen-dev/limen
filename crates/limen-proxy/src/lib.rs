@@ -392,6 +392,10 @@ pub async fn run(
             drop(source_slot);
         });
     }
+    // Close the port now: a worker or CLI dialing the shared name gets
+    // "refused" and tries the next proxy, rather than waiting in our backlog
+    // until the drain is over.
+    drop(listener);
     tracing::info!(
         connections = proxy.active.load(Ordering::SeqCst),
         "shutting down: draining"

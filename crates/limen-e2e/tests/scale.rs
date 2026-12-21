@@ -1032,6 +1032,12 @@ async fn a_session_keeps_working_while_its_proxy_drains() {
         .expect("the session still works while its proxy drains");
     assert_eq!(out, "target: login=ubuntu command=whoami\n");
     assert!(!proxy.has_stopped(), "the proxy waits for its client");
+    // Its port is closed, so a client of a shared name moves on to the next
+    // proxy instead of waiting in this one's backlog until the drain ends.
+    let refused = tokio::net::TcpStream::connect(c.d.proxy_addr)
+        .await
+        .expect_err("a draining proxy's port is closed");
+    assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
     // Only the tunnel with the session on it is still up: the worker is free
     // to reconnect the other one through another proxy.
     assert_eq!(c.workers[0].worker.tunnels_up(), 1);
