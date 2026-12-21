@@ -24,13 +24,13 @@ Open `https://<your proxy>/console/` (locally `https://localhost:3443/console/`)
 | **Policy changes** | Writes held because they widen standing access: a pipeline's roles and mappings, or another admin's change under `--widening-approval=all`. Each shows the author, the CI run and who gains access. **Approve** applies it to the policy as it is now, or supersedes it if that would give access the page didn't show; **reject** needs a note. Never your own change, nor one from a CI run you started Each change shows **what it changes, document by document, against the active policy** (as the JSON the control plane holds). | admins, and approver groups of writer grants |
 
 ## Add a resource
-*Resources → Add resource* (admins) takes one resource from nothing to usable:
+*Resources → Add resource* (admins) takes one resource from nothing to usable. Pick the type, then where it runs: self-managed, AWS, Google Cloud or Azure. That decides the fields and the commands. Then:
 
-1. **Target.** Its name, address, labels and the settings of its type.
-2. **Worker.** Which workers may serve it, picked from the connected ones.
+1. **Target.** Its name, address, labels and how the worker logs in. For Google Cloud service accounts or Azure managed identities, write one `role = identity` per line.
+2. **Worker.** Which workers may serve it, picked from the connected ones. *Check* counts how many match the labels you typed.
 3. **Prepare the target.** Commands to copy and run yourself, filled in with your answers.
-4. **Access.** Which roles already open it. You can add one new role for it; who holds that role is a `role_mapping`.
-5. **Review.** The YAML, who would gain access, and the policy tests. **Save** makes the console its owner. **Copy for Git** stores nothing: put the YAML in your repository and run `limen admin apply`.
+4. **Access.** Which roles already open it. You can add one new role for it and give it to groups of your identity provider.
+5. **Review.** The YAML, who would gain access, and the policy tests. **Save and test connection** makes the console its owner and starts a connection test, unless the change waits for approval. **Copy for Git** stores nothing: put the YAML in your repository and run `limen admin apply`.
 
 Nothing is saved before the last step. A resource the console owns has an *Edit* button that opens the same form. Settings that weaken a check, such as `insecure_dev`, are only in the YAML editor on the *Policy* page.
 
