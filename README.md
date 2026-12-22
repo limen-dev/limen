@@ -90,7 +90,7 @@ open https://localhost:3443/console/        # on Linux, paste the address into a
 ```
 
 > [!NOTE]
-> Your browser will warn about the console's certificate. That is expected: it comes from a development CA the script just created. Click through the warning on localhost. **Don't** add that CA to your system's trust store. The other test users, and what each one is allowed to see, are listed in [`deploy/compose/README.md`](deploy/compose/README.md). If you sign in a second time as the same user and a command says `user locked`, run `limen logout` and sign in again: see [the quickstart](website/src/content/docs/docs/quickstart.md#2-install-the-cli-and-sign-in).
+> Your browser will warn about the console's certificate. That is expected: it comes from a development CA the script just created. Click through the warning on localhost. **Don't** add that CA to your system's trust store. The other test users, and what each one is allowed to see, are listed in [`deploy/compose/README.md`](deploy/compose/README.md). If you sign in a second time as the same user and a command says `user locked`, run `limen logout` and sign in again: see [the quickstart](website/src/content/docs/docs/quickstart.md#2-sign-in).
 
 The [quickstart](website/src/content/docs/docs/quickstart.md) walks through the same steps with more explanation.
 
@@ -237,22 +237,18 @@ Every phase is a [GitHub milestone](https://github.com/limen-dev/limen/milestone
 
 ## Documentation
 
-**Start here**
-- [Quickstart](website/src/content/docs/docs/quickstart.md) and [concepts](website/src/content/docs/docs/concepts.md): run it, then understand what happened
-- [Roll out Limen to your organisation](docs/guides/rollout.md): the whole sequence, from the identity provider to developers logging in
-- [What is built and what is verified](website/src/content/docs/docs/status.mdx), item by item
+Read it at **<https://limen-dev.github.io/limen/docs/>**. Good places to start:
 
-**Connect**
-- [The CLI](docs/guides/cli.md) · [databases](docs/guides/databases.md) · [Redis](docs/guides/redis.md) · [MongoDB](docs/guides/mongodb.md) · [search](docs/guides/search.md) · [messaging](docs/guides/messaging.md) · [Kubernetes](docs/guides/kubernetes.md) · [web apps](docs/guides/web-apps.md) · [TCP](docs/guides/tcp.md) · [AI agents](docs/guides/ai-agents.md)
+- [Quickstart](website/src/content/docs/docs/quickstart.md): run it on your laptop
+- [How it works](website/src/content/docs/docs/concepts.md): the whole idea on one page
+- [The CLI](docs/guides/cli.md): connect to things
+- [Roll out Limen](docs/guides/rollout.md): set it up for your team
+- [Policy reference](docs/policy.md) and [CLI reference](docs/cli-reference.md)
+- [What is verified](website/src/content/docs/docs/status.mdx), item by item
 
-**Control access**
-- [Policy reference](docs/policy.md) · [testing and questioning policy](docs/guides/policy-tooling.md) · [access requests and break-glass](docs/guides/access-requests.md) · [access reviews](docs/guides/access-reviews.md) · [bots for CI](docs/guides/bots.md) · [the management API](docs/guides/management-api.md) · [Terraform and OpenTofu](docs/guides/terraform.md) · [resource discovery](docs/guides/discovery.md) · [Okta sign-in](docs/guides/okta.md)
+The sources are in [`docs/guides/`](docs/guides/) and [`docs/runbooks/`](docs/runbooks/README.md).
 
-**Audit and operate**
-- [The console](docs/guides/console.md) · [audit search](docs/guides/audit-search.md) · [OCSF export for SIEMs](docs/guides/audit-ocsf.md) · [self-test and controls report](docs/guides/controls-report.md) · [watching a live session](docs/guides/watching-sessions.md) · [offboarding from your IdP](docs/guides/offboarding.md) · [SCIM](docs/guides/scim.md) · [metrics and alerts](docs/guides/metrics.md) · [tracing](docs/guides/tracing.md) · [observability recipes](docs/guides/observability.md) · [deploy on AWS or Kubernetes](docs/guides/deploy.md) · [scale-out](docs/guides/scale-out.md) · [runbooks](docs/runbooks/README.md)
-
-**How it is built**
-- [The three programs](docs/components.md) · [design](docs/design.md) · [diagrams](docs/diagrams/README.md) · [decision records (ADRs)](docs/adr/README.md) · [threat model](docs/threat-model.md) · [penetration test plan](docs/pentest-plan.md)
+**How it is built:** [the three programs](docs/components.md) · [design](docs/design.md) · [diagrams](docs/diagrams/README.md) · [decision records](docs/adr/README.md) · [threat model](docs/threat-model.md) · [penetration test plan](docs/pentest-plan.md)
 
 ## Why "Limen"
 
