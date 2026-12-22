@@ -41,7 +41,7 @@ spec:
     ticket_pattern: '^(INC|OPS)-[0-9]+'   # the reason must match
 ```
 
-The role grants nothing until a request is approved, and then only on the one resource that was asked for. Requesters and approvers can sign in even if they hold no other role.
+A reason is always asked for, unless you set `require_reason: false`. The role grants nothing until a request is approved, and then only on the one resource that was asked for. Requesters and approvers can sign in even if they hold no other role.
 
 ## Emergencies
 
@@ -58,7 +58,7 @@ spec:
 limen request web-prod --break-glass --for 20m --reason "prod is down"
 ```
 
-Send its alerts to a channel people watch. Afterwards, `limen audit search 'user:alice after:2h'` shows what was done.
+**It grants access without asking anyone**, so send its alerts to a channel people watch. Afterwards, `limen audit search 'user:alice after:2h'` shows what was done.
 
 ## End access early
 
@@ -79,7 +79,7 @@ Set these on the control plane:
 | `--break-glass-slack-url`, `--break-glass-webhook-url` | Emergencies only, marked critical |
 | `--notify-include-details` | Adds who, what and why. Without it, a message holds only an id and a link |
 
-To check a webhook, compare `X-Limen-Signature` with `sha256=HMAC(secret, X-Limen-Timestamp + "." + body)`, and reject old timestamps. Messages only notify: approval always happens signed in to Limen. **Unverified** with real Slack.
+To check a webhook, compare `X-Limen-Signature` with `sha256=HMAC(secret, X-Limen-Timestamp + "." + body)`, and reject old timestamps. Messages only notify: approval always happens signed in to Limen. URLs must be `https`. A message that can't be sent is dropped after a few tries, so alert on `limen_notifications_total{outcome="failed"}`. **Unverified** with real Slack or a real webhook.
 
 ## Limits
 

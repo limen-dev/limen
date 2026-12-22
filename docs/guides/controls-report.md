@@ -25,7 +25,7 @@ The last command works offline. Add `--strict` to count a skipped check as faile
 | `cert.foreign_ca_refused` | A certificate from another CA is refused |
 | `lock.refused` | A locked user is refused |
 | `audit.sinks` | No audit store is stuck |
-| `audit.manifest_tail` | The newest audit manifests are signed and chained |
+| `audit.manifest_tail` | The newest audit manifests are signed and chained. It doesn't open the batches they describe |
 | `recording.integrity` | The newest five recordings match their hashes |
 
 **A skipped check is not a pass.** The report says why it was skipped, for example because you have no policy tests.

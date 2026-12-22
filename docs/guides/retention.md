@@ -4,14 +4,14 @@ Limen deletes old history from its database for you. Set how long with flags on 
 
 | What | Flag | Default |
 |---|---|---|
-| Recent events, SQL statements, Kubernetes and web requests | `--activity-retention` | `30d` |
+| Recent events, SQL statements, Kubernetes and web requests | `--activity-retention` | `30d`, at least `1d` |
 | Ended sessions | `--session-retention` | `400d`, at least `90d` |
 | Finished access requests, reviews, lifted locks, self-tests | `--evidence-retention` | `400d` |
 | Decided policy changes | `--policy-change-retention` | `90d` |
 | What [search](audit-search.md) finds | `--search-retention` | `30d` |
 | People your identity provider disabled | `--idp-purge-after` | `90d` |
 
-`0s` keeps that kind for ever, except for search. Activity can't be kept longer than sessions. Open sessions, active grants and active locks are never deleted.
+`0s` keeps that kind for ever, except for search. Activity can't be kept longer than sessions, and the control plane won't start with a value outside these limits. Open sessions, active grants and active locks are never deleted.
 
 A shorter period also limits how far back [`policy suggest`](policy-tooling.md#remove-access-nobody-uses), [replay](policy-tooling.md#replay-recorded-sessions) and [evidence packs](access-reviews.md#evidence-packs) can look.
 

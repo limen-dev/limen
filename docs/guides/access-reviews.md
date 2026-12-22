@@ -29,7 +29,7 @@ Or use **Reviews** in the console. Nobody reviews their own access. Items still 
 
 ## Deny overrides
 
-Flagging takes the role away within seconds and ends the sessions it allowed. Limen can't change your identity provider's groups, so **ask the group's owner to remove the person too**. The override lifts itself when their next login shows the change, or after 30 days.
+Flagging needs a comment. It takes the role away within seconds, and ends all of the person's open sessions on the resources that role reaches. Limen can't change your identity provider's groups, so **ask the group's owner to remove the person too**. The override lifts itself when their next login shows the change, or after 30 days (`--override-days` when you start the review). **If the group is still there after that, so is the access.**
 
 ```sh
 limen admin review overrides                       # what is withheld
@@ -45,7 +45,7 @@ limen admin evidence --from 2026-07-01 --to 2026-10-01 --out q3.json
 limen audit verify --evidence q3.json --ca-file internal-ca.pem
 ```
 
-The pack is one signed file. An auditor checks it offline with only your CA certificate, and an edited pack fails. It covers at most 400 days.
+The pack is one signed file. An auditor checks it offline with only your CA certificate, and an edited pack fails. It covers at most 400 days and 50,000 rows in each section, and says so if it had to cut one.
 
 | You are asked for | Look at |
 |---|---|

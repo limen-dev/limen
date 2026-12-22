@@ -9,7 +9,7 @@ It is a copy for searching. To prove what happened, use the original trail and [
 ## Turn it on
 
 1. Create a **separate** bucket and key. The audit bucket also holds session recordings, which your SIEM shouldn't see. On AWS, set `ocsf = { enabled = true }` on the [`audit` Terraform module](../../deploy/terraform/modules/audit/README.md).
-2. Start the control plane with the bucket:
+2. Start the control plane with the bucket. It refuses to start if this is the audit bucket or key, or if there is no other audit store:
 
 | Flag | Meaning |
 |---|---|
@@ -20,7 +20,7 @@ It is a copy for searching. To prove what happened, use the original trail and [
 | `--audit-ocsf-s3-prefix` | A prefix that ends in `/` |
 | `--audit-ocsf-s3-endpoint` | Another S3 endpoint than the audit bucket's |
 | `--audit-ocsf-s3-flush` | Write a file at least this often. Default `60s` |
-| `--audit-ocsf-max-lag-bytes` | How far behind it may fall before it skips (below). Default 256 MiB |
+| `--audit-ocsf-max-lag-bytes` | How far behind it may fall before it skips (below). Default 256 MiB. Must be below `--audit-spool-max-bytes` |
 
 3. Give the SIEM read access to that bucket only. The module's `reader_policy_json` output does that.
 

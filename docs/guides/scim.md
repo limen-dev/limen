@@ -14,7 +14,7 @@ LIMEN_SCIM_TOKEN=$(openssl rand -base64 36)     # on the control plane; at least
 
 The address is `https://limen.example.com/scim/v2`. Okta needs a [publicly trusted certificate](deploy.md#the-proxys-public-certificate) on it.
 
-**Protect the token.** Whoever holds it can create, lock and delete people, though not give them roles.
+**Protect the token.** Whoever holds it can create, lock and delete people, though not give them roles. Alert on `limen_scim_requests_total{outcome="unauthorized"}`: someone is trying a wrong one.
 
 ## Set up Okta
 
@@ -32,9 +32,9 @@ The address is `https://limen.example.com/scim/v2`. Okta needs a [publicly trust
 | Someone is assigned | They appear on the **Users** page |
 | They join a pushed group | The page shows what they will get at their next sign-in |
 | They leave a pushed group | Logins that relied on it end at once. Needs [offboarding](offboarding.md) turned on |
-| They are deactivated | They are locked and their logins end. Reactivating them lifts it |
+| They are deactivated | They are locked and their logins end. Reactivating them lifts it, but never an admin's lock |
 
-Okta doesn't send deletions, so a deactivated person stays listed until you delete them or the [90-day clean-up](offboarding.md#deleting-the-record) does.
+Okta doesn't send deletions, so a deactivated person stays listed until you delete them or the [90-day clean-up](offboarding.md#deleting-the-record) does, if offboarding is on.
 
 ## Limits
 

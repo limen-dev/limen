@@ -36,7 +36,7 @@ spec:
 
 ```sh
 limen policy test policy/ --coverage        # also lists what no test covers
-limen admin apply policy/ --require-tests   # refuses to apply if a test fails
+limen admin apply policy/ --require-tests   # refuses to apply if a test fails, or if there are none
 ```
 
 ## See what a change does
@@ -45,7 +45,7 @@ limen admin apply policy/ --require-tests   # refuses to apply if a test fails
 limen policy diff active --new policy/ --fail-on-widening
 ```
 
-The diff is about access, not YAML: "group `sre` gains ssh access to `web-prod` as ubuntu". `--fail-on-widening` fails when someone gains access without asking.
+The diff is about access, not YAML: "group `sre` gains ssh access to `web-prod` as ubuntu". `--fail-on-widening` fails when someone gains access they don't have to ask for.
 
 In CI, copy `examples/ci/policy-check.yml` and `scripts/policy-pr-comment.sh`. They run your tests and post the diff on each pull request.
 

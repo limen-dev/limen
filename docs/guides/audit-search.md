@@ -40,6 +40,8 @@ spec:
 
 The last 30 days of events, commands and queries. Set `--search-retention` on the control plane to change that. For older events, set `--search-history-url` to link results to the same search in another tool; it can use `{query}`, `{user}`, `{resource}`, `{kind}`, `{after}` and `{before}`.
 
-**Text inside SSH recordings isn't searched** unless you start the control plane with `--search-recordings`. Common secrets are masked first, but not every one will be caught.
+Common secrets are masked before anything becomes searchable, but **not every secret will be caught**.
+
+**Text inside SSH recordings isn't searched** unless you start the control plane with `--search-recordings`. It then keeps the first 256 KiB of each session's output, including whatever was on the screen.
 
 This is a copy for finding things. To prove that nothing was changed, [verify the audit trail](../runbooks/audit-verify.md).

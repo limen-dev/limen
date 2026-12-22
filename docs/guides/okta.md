@@ -53,7 +53,9 @@ spec:
 
 A change to someone's groups applies the next time they sign in.
 
-If your provider never sends `email_verified` but verifies addresses itself, set `LIMEN_OIDC_ALLOW_UNVERIFIED_EMAIL=true`. To use another claim as the user name, set `LIMEN_OIDC_USERNAME_CLAIM`.
+If your provider never sends `email_verified` but verifies addresses itself, set `LIMEN_OIDC_ALLOW_UNVERIFIED_EMAIL=true`. A token that says `false` is always refused. To use another claim as the user name, set `LIMEN_OIDC_USERNAME_CLAIM`.
+
+Limen asks for the scopes `openid,email,profile,groups`. If your provider rejects `groups`, set `LIMEN_OIDC_SCOPES` without it, and have the provider always send the claim.
 
 ## 6. Check it
 

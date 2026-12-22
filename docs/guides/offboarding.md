@@ -22,11 +22,13 @@ Limen asks your identity provider about each login every 5 minutes:
 
 | In your identity provider | In Limen |
 |---|---|
-| The person is deactivated | Their logins and sessions end, and they are locked. The lock lifts itself if they can sign in again |
+| The person is deactivated | Their logins and sessions end, and they are locked. The lock lifts itself if they can sign in again, but an admin's lock never does |
 | They lose a group that gave them a role | That login ends. They can sign in again with what they have left |
 | It can't be reached | Sessions continue, and `idp.check_failed` is raised |
 
 New groups apply at the next sign-in. Bots aren't checked.
+
+**A login without a refresh token isn't checked.** That includes logins from before you turned this on. The **Users** page shows them as "not checked", and they last until they expire.
 
 ## Settings
 
@@ -49,7 +51,7 @@ In a team smaller than five, set the number lower. The smallest is 2.
 
 ## Deleting the record
 
-Limen deletes the record of someone your identity provider disabled after 90 days. To do it sooner, use **Delete** on their page in the console. Their sessions, recordings and audit events stay. Someone an *admin* disabled is never deleted automatically.
+Limen deletes the record of someone your identity provider disabled after 90 days. To do it sooner, use **Delete** on their page in the console. Their sessions, recordings and audit events stay. Someone an *admin* disabled is never deleted automatically. The clean-up needs `LIMEN_IDP_TOKEN_KEY` too.
 
 ## What to watch
 
@@ -60,6 +62,8 @@ Limen deletes the record of someone your identity provider disabled after 90 day
 **Refresh tokens are valuable.** Someone with both the database and the key could use them. Keep their lifetime short.
 
 ## With Dex
+
+**Removing someone from Dex's configuration doesn't offboard them.** Dex answers with a server error, which Limen treats as an outage, so their login continues. [Lock them](../runbooks/lock-user.md) as well.
 
 Give Dex PostgreSQL storage: with memory or SQLite, a refresh request hangs.
 
