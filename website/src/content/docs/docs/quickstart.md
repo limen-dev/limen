@@ -6,21 +6,29 @@ Run all of Limen on your laptop, with a sign-in page, a server to reach and some
 
 **This is only for trying it out.** Every password is `password`.
 
-You need Docker with Compose 2.24 or later, `curl`, an SSH client, [Rust](https://rustup.rs) and [mise](https://mise.jdx.dev). It is tested on macOS, and not on Linux or Windows.
+## What you need
+
+| | |
+|---|---|
+| Docker with Compose 2.24 or later | [OrbStack](https://orbstack.dev) or Docker Desktop, running |
+| Rust and `protoc`, to build the CLI | [rustup](https://rustup.rs), and `brew install protobuf` |
+| `curl` and an SSH client | macOS has both |
+
+It is tested on macOS, and not on Linux or Windows.
 
 ## 1. Start it
 
 ```sh
 git clone https://github.com/limen-dev/limen && cd limen
-deploy/compose/setup.sh
+deploy/compose/setup.sh --yes --stacks ssh,db
 ```
 
-Pick **SSH** and **databases** when it asks what to include. The first build takes several minutes.
+This starts Limen with an SSH server and two databases. The first build takes several minutes. Without options, it asks what to include.
 
 ## 2. Sign in
 
 ```sh
-mise install && scripts/install-cli.sh
+scripts/install-cli.sh
 limen --server localhost:3443 login --ca-file deploy/compose/.state/internal-ca.pem
 ```
 
@@ -36,10 +44,12 @@ limen ls
 
 ```text
 NAME                  KIND        ACCESS AS                LABELS
-orders-mysql-staging  ● mysql     limen_read, limen_write  env=staging team=payments
-orders-staging        ● postgres  limen_read, limen_write  env=staging team=payments
-web-staging-1         ● ssh       ec2-user, ubuntu         env=staging
+orders-mysql-staging  ● mysql     limen_read, limen_write  env=staging team=payments …
+orders-staging        ● postgres  limen_read, limen_write  env=staging team=payments …
+web-staging-1         ● ssh       ec2-user, ubuntu         env=staging …
 ```
+
+**ACCESS AS** is who you can be there: a login on a server, or a role in a database.
 
 ## 4. Connect
 
@@ -69,7 +79,7 @@ Run `limen logout` first, then sign in again. The password is always `password`.
 |---|---|
 | `developer@example.com` | Read-only databases, and a shell on staging |
 | `auditor@example.com` | Read-only SQL, and no shell |
-| `oncall@example.com` | Production too, for a short time |
+| `oncall@example.com` | The same as the admin, but the login lasts 15 minutes |
 | `guest@example.com` | Nothing: the login is refused, and audited |
 
 ## If something goes wrong
