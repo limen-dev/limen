@@ -1,10 +1,10 @@
-This guide is for **CI jobs and automation**: how they log in, what they get, and what you can see afterwards. People: see [the CLI guide](cli.md). Design: [ADR-0019](../adr/0019-machine-identities.md). **Unverified:** everything here ran against a stand-in issuer minting GitHub-shaped tokens, not real GitHub or GitLab tokens.
+# CI jobs
 
-# Bots: CI jobs as audited principals
+CI jobs sign in with the token their platform already gives them, so you store no secret. Limen calls them **bots**.
 
-A bot is its own kind of principal, `bot:<name>`, not a person with a flag. It logs in with the **workload identity token its CI platform mints for the job** (a short OIDC token, valid for minutes). Limen verifies the token, matches its claims against a `bot` document in your policy, and issues the same short-lived certificate people get, marked as a bot's. **No secret is stored anywhere**: not in your CI secrets, not in Limen.
+> **Unverified:** tested with a stand-in issuer, not with real GitHub or GitLab tokens.
 
-## 1. Write the bot in policy
+## 1. Describe the bot
 
 ```yaml
 kind: bot
@@ -13,19 +13,20 @@ metadata: { name: deploy-staging }
 spec:
   join:
     method: github_actions          # github_actions | gitlab | oidc
-    match:                          # exact matches only: no wildcards
+    match:                          # exact values only, no wildcards
       repository: acme/infra
+      repository_id: "123456"       # survives a deleted and re-created repository
       ref: refs/heads/main
       environment: staging
-  roles: [deployer]                 # the same roles people use
-  max_ttl: 15m                      # at most 1h; there is no refresh
+  roles: [deployer]
+  max_ttl: 15m                      # at most 1h
 ```
 
-Apply it like any policy (`limen admin apply`). The validator refuses rules too broad to mean anything: a repository alone, a wildcard, a pull-request ref or event, a GitLab `ref` without `ref_protected: "true"` or `environment` without `environment_protected: "true"`, an `oidc` rule without an issuer and exact `sub`, and built-in roles such as `limen:admin`. See [the policy reference](../policy.md#bot). Match the provider's numeric id as well as the name (`repository_id` for GitHub Actions, `project_id` for GitLab): a repository that is deleted and created again under the same name still matches by name, and `limen admin apply` warns about a bot that matches by name only.
+Apply it with `limen admin apply`. Rules that are too broad are refused: see the [policy reference](../policy.md#bot).
 
-## 2. Log in from the job
+## 2. Sign in from the job
 
-**GitHub Actions.** Permit the job to request a token, then log in. The CLI asks GitHub for a token with the audience your control plane expects, so nothing is configured:
+**GitHub Actions**
 
 ```yaml
 permissions:
@@ -37,7 +38,7 @@ steps:
       limen ssh web-staging-1 -- ./deploy.sh
 ```
 
-**GitLab CI.** Declare an ID token with the right audience:
+**GitLab CI**
 
 ```yaml
 deploy:
@@ -49,42 +50,37 @@ deploy:
     - limen ssh web-staging-1 -- ./deploy.sh
 ```
 
-**Any other OIDC provider** (CircleCI, Buildkite, Bitbucket, Argo, Tekton, a Kubernetes cluster's projected service account tokens when it publishes OIDC discovery): `limen login --bot oidc --token-env VAR` or `--token-file FILE` (`-` reads standard input). Policy names the issuer and the exact `sub`.
+**Anything else that issues OIDC tokens**, such as CircleCI, Buildkite or a Kubernetes cluster:
 
-If several bots could match a token, name one: `--bot-name deploy-staging`. The audience defaults to `limen` (the control plane's `LIMEN_BOT_AUDIENCE`).
+```sh
+limen login --bot oidc --token-file FILE     # or --token-env VAR
+```
 
-## What the bot gets
+Each token signs in once, and there is no refresh: the next job signs in again.
 
-- **A certificate lasting at most an hour** (15 minutes by default), with **no refresh**: the next job logs in again.
-- **One login per token.** A used token is refused, so a leaked token is useless once the job has run, and the control plane requires it minted within `LIMEN_BOT_MAX_TOKEN_AGE` (15 minutes). A token is *spent* only when credentials are issued: a bad key, wrong `--bot-name` or a token matching no bot leaves it usable, and a login that fails after the control plane took the token gives it back.
-- **The same roles as anyone**, hence the same least-privilege grants and recordings.
+## See and stop a bot
 
-## What you can see
+The console's **Bots** page shows each bot's last run and sessions. The audit trail keeps the repository, workflow, run, commit and who started it.
 
-- **Audit.** `auth.login`, `session.start`, `session.end` and `ssh.exec` carry `actor_type: bot`. Logins and session starts also carry the **CI run**: provider, repository, workflow, run id, commit, ref, environment and who triggered it. Refused logins are audited with the run that was refused. Tokens never appear in the trail or logs.
-- **Console.** The **Bots** page lists each bot, what it matches, its last login and run (linked on GitHub and GitLab) and its sessions, which show a bot badge and a "The CI run" card. Bots aren't listed among people. Dashboards split people and bots and rank bot sessions by repository.
-- **Lock.** `limen admin lock bot:deploy-staging --reason …` (or the console) stops logins and ends open sessions, as for a person.
+```sh
+limen admin lock bot:deploy-staging --reason "…"   # stops logins and ends open sessions
+```
+
+Removing a bot from policy stops new logins, but a login it already has lasts until it expires. Lock it to end everything now.
 
 ## When a login is refused
 
-The CLI shows the control plane's reason; the audit trail has the run's details.
-
-| Reason | Meaning |
+| Message | What to do |
 |---|---|
-| `invalid token` | Signature, audience, issuer, expiry or age failed. Check the audience (`LIMEN_BOT_AUDIENCE`), that the token was minted just now, and that policy names this issuer |
-| `token already used` | Each token logs in once. Mint a new one |
-| `no bot matches this token` | Every `match` entry must equal a claim exactly. The audit event shows the refused repository and ref |
-| `more than one bot matches this token` | Two bot rules accept it. Narrow them, or pass `--bot-name` |
+| `invalid token` | Check the audience (`limen`, or your `LIMEN_BOT_AUDIENCE`), that policy names this issuer, and that the token is under 15 minutes old |
+| `token already used` | Get a new token |
+| `no bot matches this token` | Every `match` value must be equal exactly. The audit event shows what the job sent |
+| `more than one bot matches this token` | Narrow the rules, or pass `--bot-name` |
 | `no bot accepts this kind of token` | No bot uses that `--bot` method |
 | `bot locked` | An admin locked it |
-| `reserved username` | A person's IdP user name starts with the reserved `bot:` |
 
-## Pitfalls
+## Good to know
 
-- **Pull requests from forks** run code the author chose. On GitHub, a token from a pull request run (`pull_request`, `pull_request_target`, or a `refs/pull/…` ref) **never matches a bot, whatever the rule says**, and the validator refuses rules naming them. Match a protected branch or an **environment** with required reviewers instead.
-- **A compromised repository can still run its own jobs.** The exact match, short lifetime, recordings and lock button narrow the damage; they don't remove it.
-- **Multi-tenant issuers.** If one issuer serves many customers, `sub` alone is unique only within a tenant. Add a tenant claim to `match` (such as `tid`), or another tenant's job could present the same `sub`.
-- **Removing a bot from policy** stops new logins but not a credential it holds (an hour at most). Lock it to end its sessions at once.
-- **Signing keys** are fetched only from the issuer's own address; if its discovery document points them at another host, the login is refused.
-- **Issuers must be https.** The control plane refuses plain `http` unless `LIMEN_BOT_ALLOW_INSECURE_ISSUERS` is set (development only).
-- **Not built:** the AWS IAM join (a signed `sts:GetCallerIdentity`) is planned with the IAM join for proxies and workers in Phase 15 (ADR-0016), and a GitHub Action wrapping `limen login --bot` comes later.
+- **Pull requests never match a bot** on GitHub, whatever the rule says, because they run code anyone can write. Match a protected branch or environment.
+- **If an issuer serves many customers,** also match a tenant claim, such as `tid`. `sub` alone may not be unique.
+- Issuers must use https.

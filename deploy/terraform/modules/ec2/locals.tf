@@ -16,7 +16,7 @@ locals {
         { LIMEN_DATA_DIR = "/var/lib/limen/${g.component}" },
         g.component == "control-plane" ? { LIMEN_CA_EXPORT_DIR = "/var/lib/limen/ca-public" } : {},
         g.component != "control-plane" && var.internal_ca != null ? { LIMEN_CA_FILE = "/etc/limen/internal-ca.pem" } : {},
-        # Drain inside the stop timeout (docs/runbooks/scale-out.md): a copy that
+        # Drain inside the stop timeout (docs/guides/scale-out.md): a copy that
         # outlives it is killed mid-drain. Control planes and proxies drain for
         # at most 20 s (the default), workers 30 s less than the timeout.
         g.component == "worker" ? { LIMEN_DRAIN_TIMEOUT_SECS = tostring(max(g.stop_timeout - 30, 1)) } : {},

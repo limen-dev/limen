@@ -1,59 +1,125 @@
-# Metrics, traces and alerts
+# Monitoring
 
-Every component (control plane, proxy, worker) serves Prometheus/OpenMetrics text at `/metrics` on its admin port (`--admin-listen`, `LIMEN_ADMIN_LISTEN`), next to `/healthz` and `/readyz`. Scrape it with Prometheus or the Datadog Agent's OpenMetrics check.
-
-**The admin port is plain HTTP with no authentication.** Expose it only to your monitoring network. Metrics hold counts, latencies and a few fixed labels; they never carry user names, resource names, statements or tokens.
+Every component serves Prometheus metrics, writes logs to stdout, and can send traces to any OpenTelemetry collector.
 
 ## Metrics
 
-| Metric | Type | Labels | Component |
-|---|---|---|---|
-| `limen_sessions_active` | gauge | `kind` | proxy, worker |
-| `limen_sessions_total` | counter | `kind` | proxy, worker |
-| `limen_logins_total` | counter | `outcome` (`success`, `denied`), `actor` (`bot`) | control plane |
-| `limen_proxy_tunnels` | gauge | | proxy |
-| `limen_worker_tunnels_up` | gauge | | worker |
-| `limen_worker_sessions_active`, `limen_worker_sessions_max`, `limen_worker_draining` | gauge | | worker |
-| `limen_worker_sessions_refused_total`, `limen_proxy_sessions_refused_total` | counter | `reason` | worker, proxy |
-| `limen_policy_snapshot_age_seconds` | gauge | | proxy, worker |
-| `limen_proxy_public_cert_expiry_timestamp_seconds` | gauge | | proxy (only with `--public-cert-file`) |
-| `limen_proxy_public_cert_reload_failures_total` | counter | | proxy (only with `--public-cert-file`) |
-| `limen_audit_spool_pending` | gauge | `consumer` | all |
-| `limen_audit_spool_bytes` | gauge | | all |
-| `limen_audit_shipped_total`, `limen_audit_ship_errors_total` | counter | `consumer` | all |
-| `limen_audit_ocsf_events_total`, `limen_audit_ocsf_skipped_total` | counter | | control plane |
-| `limen_console_projection_skipped_total` | counter | | control plane |
-| `limen_retention_deleted_total` | counter | `table` | control plane |
-| `limen_ca_sign_seconds` | summary (quantiles) | `kind` (`x509`, `ssh`) | control plane |
-| `limen_ca_sign_errors_total` | counter | `kind` | control plane |
-| `limen_api_request_seconds` | histogram | `service` | control plane |
-| `limen_control_plane_replicas` | gauge | | control plane |
-| `limen_policy_shadow_rules`, `limen_policy_shadow_days_left` | gauge | | control plane |
-| `limen_policy_shadow_denies_total` | counter | `role`, `rule` | proxy |
-| `limen_policy_shadow_events_dropped_total` | counter | | proxy |
-| `limen_policy_replays_total` | counter | | control plane |
-| `limen_recordings_pending` | gauge | | worker |
-| `limen_selftest_last_run_timestamp_seconds`, `limen_selftest_last_run_ok` | gauge | | control plane |
-| `limen_selftest_checks` | gauge | `status` (`passed`, `failed`, `skipped`) | control plane |
-| `limen_selftest_check_ok` | gauge | `check` | control plane |
+Scrape `/metrics` on each component's admin port: 3081 for the control plane, 3444 for the proxy, 3090 for the worker. `/healthz` and `/readyz` are there too.
 
-`limen_policy_shadow_days_left` is the days until the first shadow rule runs out, or `+Inf` with none; alert before it reaches 0, because after that policy changes are refused until the rule is enforced or renewed (ADR-0046). `limen_policy_shadow_events_dropped_total` counts shadow denies whose audit event could not be written; the request is never refused for it.
+**The admin port has no authentication.** Expose it only to your monitoring network. Metrics never contain user names, resource names or statements.
 
-`limen_audit_ocsf_skipped_total` counts records the [OCSF export](audit-ocsf.md) gave up on because its bucket was failing while it held the audit spool back. They are still in the audit trail; alert on any increase.
+Start with the rules in [`deploy/prometheus/alerts.yml`](../../deploy/prometheus/alerts.yml), or the Datadog monitors in `deploy/terraform/modules/datadog` (**unverified**). These matter most:
 
-`limen_console_projection_skipped_total` counts audit events the console's database refused for their content, so retrying could not store them. The console and its search miss them; they are still in the audit trail. Alert on any increase.
+| Metric | Alert when |
+|---|---|
+| `limen_audit_spool_pending`, `limen_audit_ship_errors_total` | Rising. A [full spool](../runbooks/audit-spool-full.md) stops new sessions |
+| `limen_policy_snapshot_age_seconds` | Climbing. The [control plane is unreachable](../runbooks/control-plane-outage.md) |
+| `limen_control_plane_replicas` | Below what you run |
+| `limen_worker_tunnels_up` | 0. The worker is cut off |
+| `limen_worker_sessions_active` / `limen_worker_sessions_max` | Over about 60%. [Add workers](scale-out.md) |
+| `limen_proxy_public_cert_expiry_timestamp_seconds` | Less than 14 days away |
+| `limen_ca_sign_errors_total` | Rising. Logins and SSH fail |
+| `limen_logins_total{outcome="denied"}` | A spike |
+| `limen_idp_checks_total{outcome="failed"}` | Rising. [Offboarding](offboarding.md) has stopped |
+| `limen_selftest_last_run_ok` | 0. A [control failed](controls-report.md) |
 
-`limen_selftest_*` describe the last [self-test run](controls-report.md#alerts), read from the database so every control plane reports the same; alert when `limen_selftest_last_run_ok` is 0 and when the last run is older than twice `--selftest-interval`.
+<details>
+<summary>Other metrics</summary>
 
-Protocol-specific counters (`limen_mongo_*`, `limen_search_*`, `limen_broker_*`, `limen_kube_requests_total`) are described in the guide for each protocol.
+| Metric | Labels | Component |
+|---|---|---|
+| `limen_sessions_active`, `limen_sessions_total` | `kind` | proxy, worker |
+| `limen_proxy_tunnels` | | proxy |
+| `limen_worker_draining` | | worker |
+| `limen_worker_sessions_refused_total`, `limen_proxy_sessions_refused_total` | `reason` | worker, proxy |
+| `limen_proxy_public_cert_reload_failures_total` | | proxy |
+| `limen_audit_spool_bytes` | | all |
+| `limen_audit_shipped_total` | `consumer` | all |
+| `limen_audit_ocsf_events_total`, `limen_audit_ocsf_skipped_total` | | control plane |
+| `limen_audit_handoff_records_total` | `direction` | control plane |
+| `limen_console_projection_skipped_total` | | control plane |
+| `limen_retention_deleted_total` | `table` | control plane |
+| `limen_ca_sign_seconds` | `kind` | control plane |
+| `limen_api_request_seconds` | `service` | control plane |
+| `limen_policy_shadow_rules`, `limen_policy_shadow_days_left` | | control plane |
+| `limen_policy_shadow_denies_total` | `role`, `rule` | proxy |
+| `limen_policy_shadow_events_dropped_total` | | proxy |
+| `limen_policy_replays_total` | | control plane |
+| `limen_recordings_pending` | | worker |
+| `limen_notifications_total` | `outcome` | control plane |
+| `limen_access_requests_total`, `limen_access_decisions_total`, `limen_access_grants_total` | | control plane |
+| `limen_audit_searches_total`, `limen_session_watchers` | | control plane |
+| `limen_scim_requests_total` | `outcome` | control plane |
+| `limen_idp_offboards_total` | | control plane |
+| `limen_discovery_scans_total` | `outcome` | worker |
+| `limen_discovered_resources`, `limen_discovered_resources_new_total` | `state` | control plane |
+| `limen_selftest_last_run_timestamp_seconds` | | control plane |
+| `limen_selftest_checks` | `status` | control plane |
+| `limen_selftest_check_ok` | `check` | control plane |
+| `limen_mongo_commands_total` | `status` | worker |
+| `limen_mongo_refused_total` | `reason` | worker |
+| `limen_mongo_connect_failures_total`, `limen_mongo_paced_total`, `limen_mongo_command_seconds` | | worker |
+| `limen_search_requests_total` | `class`, `result` | worker |
+| `limen_search_upstream_seconds` | | worker |
+| `limen_broker_refused_total`, `limen_broker_audit_failures_total` | `protocol` | worker |
+| `limen_kube_requests_total` | | worker |
+
+</details>
+
+## Logs
+
+| Flag | Default | |
+|---|---|---|
+| `--log-level` | `info` | `error`, `warn`, `info`, `debug`, `trace`, or a filter such as `info,h2=debug` |
+| `--log-format` | `text` | `json` writes one object per line |
+
+A log line written during a session carries its `trace_id`.
 
 ## Traces
 
-Set `--otlp-endpoint` (`LIMEN_OTLP_ENDPOINT`) on a component to export traces over OTLP/HTTP to a Datadog Agent or any OpenTelemetry collector. Off by default. A session is one trace across the proxy, the worker and the control plane, and log lines written inside it carry its `trace_id`. The flags, the spans, what is attached and how to try it locally are in the [tracing guide](tracing.md).
+One session is one trace, across the proxy, worker and control plane. Traces are off until you set a collector on each component:
 
-## Alerts
+| Flag | Variable | Meaning |
+|---|---|---|
+| `--otlp-endpoint` | `LIMEN_OTLP_ENDPOINT` | The collector, such as `http://localhost:4318`. OTLP over HTTP, not gRPC |
+| `--otlp-ca-file` | `LIMEN_OTLP_CA_FILE` | A private CA for the collector |
+| `--trace-sample-ratio` | `LIMEN_TRACE_SAMPLE_RATIO` | The share of traces to keep, 0 to 1. Default 1 |
+| `--trace-environment` | `LIMEN_ENVIRONMENT` | Sets `deployment.environment` |
 
-- Prometheus: [`deploy/prometheus/alerts.yml`](../../deploy/prometheus/alerts.yml). Covers a growing audit spool, failing audit shipping, a denial spike, disconnected workers, stale policy, a public certificate close to expiry or failing to reload, CA signing errors and latency, and a component not answering. Set `job` names to match your scrape config. Checked with `promtool check rules`; not run against a live Alertmanager.
-- Datadog: the monitors in `deploy/terraform/modules/datadog` (`metrics_namespace` enables the metric ones). Checked with `terraform validate` only; **unverified in a real Datadog account** (issue #63).
+To authenticate, set the standard `OTEL_EXPORTER_OTLP_HEADERS`. Traces carry only ids and outcomes, never names, statements or tokens.
 
-Thresholds are starting points. Tune the denial threshold to your user count.
+Try it on the [local stack](../../deploy/compose/README.md), which adds Jaeger:
+
+```sh
+deploy/compose/setup.sh --yes --stacks ssh,tracing
+```
+
+Then open `http://localhost:16686` and pick the service `limen-proxy`.
+
+### Datadog
+
+**Unverified.** Turn on the Agent's OTLP receiver and point `LIMEN_OTLP_ENDPOINT` at it. For metrics, use the OpenMetrics check:
+
+```yaml
+# datadog.yaml
+otlp_config:
+  receiver:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+```
+
+```yaml
+# conf.d/openmetrics.d/conf.yaml
+instances:
+  - openmetrics_endpoint: http://<component>:<admin-port>/metrics
+    namespace: limen
+    metrics: [".*"]
+    tags: ["env:<environment>"]     # the Terraform monitors filter on this
+```
+
+### Grafana Tempo and others
+
+**Unverified.** Turn on the OTLP/HTTP receiver on port 4318 and point Limen at it. For Grafana Cloud, use its OTLP address and put the credentials in `OTEL_EXPORTER_OTLP_HEADERS`.
+
+**Nothing arriving?** Look for `opentelemetry_sdk` warnings in the component's logs, and check that the component itself can reach the collector.

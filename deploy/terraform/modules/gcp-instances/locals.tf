@@ -15,7 +15,7 @@ locals {
         { LIMEN_DATA_DIR = "/var/lib/limen/${g.component}" },
         g.component == "control-plane" ? { LIMEN_CA_EXPORT_DIR = "/var/lib/limen/ca-public" } : {},
         g.component != "control-plane" && var.internal_ca != null ? { LIMEN_CA_FILE = "/etc/limen/internal-ca.pem" } : {},
-        # Drain inside the stop timeout (docs/runbooks/scale-out.md): a copy that
+        # Drain inside the stop timeout (docs/guides/scale-out.md): a copy that
         # outlives it is killed mid-drain.
         g.component == "worker" ? { LIMEN_DRAIN_TIMEOUT_SECS = tostring(max(g.stop_timeout - 30, 1)) } : {},
         g.component == "proxy" ? { LIMEN_DRAIN_TIMEOUT_SECS = tostring(min(20, max(g.stop_timeout - 10, 1))) } : {},

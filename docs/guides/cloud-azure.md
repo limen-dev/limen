@@ -1,8 +1,8 @@
 # Azure
 
-How Limen works with Azure. The [other clouds](cloud.md) have the same sections. General behaviour, such as what is audited, is in each service's own guide.
+How Limen works with each Azure service, and how to run it there.
 
-> **Unverified against real Azure**: tested against local stand-ins only.
+> **Unverified:** tested with local stand-ins, not real Azure.
 
 ## Connect an account
 
@@ -32,7 +32,7 @@ spec:
     - type: event_hubs
 ```
 
-The other fields are in [discovering resources](discovery.md#the-document). Upgrade the control plane and every worker before you add the document: older versions don't know this provider and reject the policy.
+Every field is in [discover resources](discovery.md#the-document).
 
 ### Permissions
 
@@ -52,15 +52,11 @@ In the Helm chart, set `discovery: true` on the worker group, the annotation `az
 
 ## Virtual machines
 
-`type: azure_vm` finds running machines, as `ssh` resources at their primary private address (`ssh.port` changes the port), named `<resource group>/<name>` unless `name_template` says otherwise.
-
-A machine whose host key isn't known [can't be accepted](discovery.md#ssh-hosts-need-a-host-key). Turn on boot diagnostics, on an image whose cloud-init prints the host keys (most Linux images): the worker reads them from the serial log. That log can hold whatever the machine printed; the worker reads at most 4 MB, keeps only the key, and logs nothing else. Keys are read for the first 100 machines of each scan.
+`type: azure_vm` finds running machines. Turn on boot diagnostics, so that the worker can read the SSH host key from the serial log. Without the key a machine [can't be accepted](discovery.md#ssh-hosts-need-a-host-key). Each scan reads the keys of the first 100 machines.
 
 ## Kubernetes
 
-AKS works like [any cluster](kubernetes.md#as-an-operator): the worker runs inside it and needs no Azure identity for access. Limen's groups are bound with Kubernetes RBAC; permissions given through Azure RBAC don't apply to them. Private clusters need nothing more.
-
-`type: aks` finds clusters. **The cluster name is the full one**, `<subscription>/<resource group>/<name>` with the group in lower case, because AKS names are unique only within a resource group. Start the cluster's worker with exactly that `--kube-cluster`.
+AKS works like [any cluster](kubernetes.md#add-a-cluster). The worker runs inside it and needs no Azure identity for access. `type: aks` finds clusters, and names each `<subscription>/<resource group>/<name>`, with the group in lower case: start its worker with exactly that as `--kube-cluster`.
 
 ## Databases
 
@@ -84,11 +80,9 @@ spec:
 | Database user | the role's own name, such as `limen_read` |
 | Who creates the user | role bootstrap, signed in as an Entra administrator (`admin_user` and `admin_identity`) |
 
-Role bootstrap also grants and repairs privileges. A role that exists but belongs to another identity is reported, not changed. A token is never sent without verified TLS.
+**The MySQL bootstrap has never run.** The PostgreSQL one ran only against a local server.
 
-Bootstrap is tested against a local PostgreSQL with Azure's two functions stubbed. **The MySQL statements have not run anywhere.**
-
-**Discovery.** The cloud can't say which identity each role uses or which CA to trust, so the matcher does, for everything it finds. Until both are set, a database shows up with the reason and can't be accepted:
+**With discovery,** say which identities and CA to use for everything it finds. Until you do, a database can't be accepted:
 
 ```yaml
   match:
@@ -98,8 +92,6 @@ Bootstrap is tested against a local PostgreSQL with Azure's two functions stubbe
         identities:
           limen_read: { client_id: 0a1b..., object_id: 9f8e... }
 ```
-
-With Entra sign-in off on the server, the resource uses passwords.
 
 ## Redis and Valkey
 
@@ -116,10 +108,9 @@ spec:
 ```
 
 - Give the managed identity's object id an access policy on the cache, and assign the identity to the worker.
-- Tokens expire, so the worker logs in again at least three minutes before.
 - `tls` must be on, and `--redis-ca-file` must hold the CA that signs the server's certificate.
 
-`type: azure_redis` finds both; set `login.identities` as for databases. A cache in cluster mode can't be accepted, and that is Azure Managed Redis' default policy. Nor can one with authorization off, or with identity sign-in but no TLS.
+`type: azure_redis` finds both; set `login.identities` as for databases. **Cluster mode isn't supported, and it is the default for Azure Managed Redis.**
 
 ## Kafka
 
@@ -135,13 +126,13 @@ spec:
       consumer: { client_id: 0a1b2c3d-0000-1111-2222-333344445555, object_id: 0a1b2c3d-0000-1111-2222-333344445556 }
 ```
 
-Give the managed identity `Azure Event Hubs Data Receiver` or `Data Sender` on the namespace, and assign it to the worker. The `endpoint` must be a namespace's own address. Leave `sasl` out, since setting it turns identity sign-in off, and keep `tls` on. The rest is in the [Kafka guide](messaging.md#kafka).
+Give the managed identity `Azure Event Hubs Data Receiver` or `Data Sender` on the namespace, and assign it to the worker. The `endpoint` must be a namespace's own address. Leave `sasl` out, since setting it turns identity sign-in off, and keep `tls` on. The rest is in the [Kafka guide](messaging.md#add-a-broker).
 
 `type: event_hubs` finds namespaces, except in the Basic tier, which has no Kafka endpoint.
 
 ## CA keys
 
-`--ca-backend azure-key-vault`:
+With `--ca-backend azure-key-vault`:
 
 ```sh
 for ca in internal user ssh-user ssh-host; do
@@ -149,23 +140,23 @@ for ca in internal user ssh-user ssh-host; do
 done
 ```
 
-The command prints each key's URL with its version. Use a vault for Limen alone, with purge protection on and Azure RBAC, and give the control plane's managed identity a custom role with only `Microsoft.KeyVault/vaults/keys/read` and `Microsoft.KeyVault/vaults/keys/sign/action`. The built-in `Key Vault Crypto User` role works too, but allows more.
+This prints each key's URL for its [setting](ca-keys.md). Use a vault for Limen alone, with purge protection on and Azure RBAC, and give the control plane's managed identity a custom role with only `Microsoft.KeyVault/vaults/keys/read` and `Microsoft.KeyVault/vaults/keys/sign/action`.
 
 On AKS, the control plane needs the annotation `azure.workload.identity/client-id` on its service account and `podLabels: { azure.workload.identity/use: "true" }`, or it has no identity.
 
 ## Audit storage
 
-`--audit-azure-container`, as `<storage account>/<container>`:
+For `--audit-azure-container`, as `<storage account>/<container>`:
 
 1. Create a storage account used for nothing else, with public access and shared-key access off, and a container with a **container-level** time-based retention policy. Lock it once you are sure of the period.
-2. Give the control plane's managed identity `Storage Blob Data Contributor` on that container, or a custom role with only blob read, write and list. The retention policy is what stops changes.
+2. Give the control plane's managed identity `Storage Blob Data Contributor` on that container, or a custom role with only blob read, write and list.
 3. Set up read access for [`limen audit verify`](../runbooks/audit-verify.md).
 
-What is stored is in [audit storage](audit-storage.md); the dashboards use [Synapse serverless SQL](../../deploy/grafana/README.md#production-on-azure-synapse-serverless-sql).
+To chart it, use the Grafana dashboards on [Synapse serverless SQL](../../deploy/grafana/README.md#production-on-azure-synapse-serverless-sql).
 
 ## Deploy Limen
 
-Read [deploying Limen](deploy.md) first. The Terraform modules were planned against a mocked provider, never applied:
+Read [deploy](deploy.md) first. The Terraform modules have never been applied to a real subscription:
 
 | Module | Creates |
 |---|---|
