@@ -98,13 +98,16 @@ Then replay your session at `https://localhost:3443/console/`. Your browser warn
 
 ## How it works
 
-[![How Limen works: people and bots sign in through your identity provider, connect through one public load balancer to proxies, and reach targets through workers that only dial out; every session is audited](docs/diagrams/architecture.png)](docs/diagrams/README.md)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/how-it-works.dark.svg">
+  <img src="docs/diagrams/how-it-works.light.svg" alt="You connect to the proxy, the one public address. A worker in your private network dials out to the proxy, signs in to your server for you and records the session. The control plane signs people in, holds policy, issues certificates and keeps the audit trail.">
+</picture>
 
 - **The control plane** signs people in, issues certificates, holds the policy and keeps the audit trail. It needs PostgreSQL.
 - **The proxy** is the one public address. It checks each connection and passes it to a worker.
 - **The worker** runs in your network, signs in to the target and records the session. It only connects outward, so your servers need no open inbound port.
 
-Policy is YAML that you keep in Git, and nothing is allowed until a rule says so. If Limen can't record a session, it refuses it. [More on how it works](https://limen-dev.github.io/limen/docs/concepts/).
+Policy is YAML that you keep in Git, and nothing is allowed until a rule says so. If Limen can't record a session, it refuses it. [More on how it works](https://limen-dev.github.io/limen/docs/concepts/), or see it [in detail on AWS](docs/diagrams/README.md#1-how-limen-works).
 
 ## What is not verified yet
 
