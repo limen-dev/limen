@@ -2,12 +2,16 @@
 title: How it works
 description: Certificates, the three programs, policy and the audit trail, on one page.
 ---
+import HowItWorks from '../../../components/HowItWorks.astro';
+
 When you run `limen ssh web-1`, four things happen:
 
 1. **You are signed in.** `limen login` sent you to your identity provider and gave you a certificate that lasts an hour. Its key never leaves your machine.
 2. **Policy decides.** Your groups give you roles, and your roles say what you can reach. Without a rule that allows it, the answer is no.
 3. **A worker connects you.** It runs next to the server and signs in for you. You never see the server's credentials.
 4. **It is written down.** The session is recorded. If it can't be, it doesn't start.
+
+<HowItWorks />
 
 ## The three programs
 

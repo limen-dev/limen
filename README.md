@@ -240,7 +240,7 @@ Every phase is a [GitHub milestone](https://github.com/limen-dev/limen/milestone
 Read it at **<https://limen-dev.github.io/limen/docs/>**. Good places to start:
 
 - [Quickstart](website/src/content/docs/docs/quickstart.md): run it on your laptop
-- [How it works](website/src/content/docs/docs/concepts.md): the whole idea on one page
+- [How it works](website/src/content/docs/docs/concepts.mdx): the whole idea on one page
 - [The CLI](docs/guides/cli.md): connect to things
 - [Roll out Limen](docs/guides/rollout.md): set it up for your team
 - [Policy reference](docs/policy.md) and [CLI reference](docs/cli-reference.md)
