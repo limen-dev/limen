@@ -7,20 +7,23 @@ One command upgrades everything in the right order: control planes, then proxies
 ## Before you start
 
 1. **Read the [release notes](https://github.com/limen-dev/limen/releases).** Before 1.0, a minor release may break things.
-2. **Back up the database.** Upgrades change it, and a backup is the only way back.
+2. **Back up the database** (on Aurora, take a cluster snapshot). Upgrades change it, and a backup is the only way back.
 3. **[Verify the audit trail](audit-verify.md)**, so you know it was intact before.
 
 ## With Helm
 
 ```sh
-NEW=v0.1.0
+OLD=v0.0.9        # what you run now
+NEW=v0.1.0        # image tags start with v; the chart version doesn't
 CHART=oci://ghcr.io/limen-dev/charts/limen
 helm upgrade limen "$CHART" --version "${NEW#v}" -n limen -f limen-values.yaml -f my-values.yaml \
   --wait --timeout 40m
 ```
 
 - **Don't use `--atomic` or `helm rollback`.** They put the old version back on a changed database, and it won't start.
-- `--timeout` must cover the slowest group. Three workers can take 17 minutes.
+- `--timeout` must cover the slowest group: its number of copies times its grace period. Three workers at the default 330 seconds take about 17 minutes.
+
+The `kubernetes` Terraform example creates only what Limen depends on, so upgrade Limen itself this way too.
 
 ## With Terraform on ECS and EC2
 
@@ -58,7 +61,7 @@ An older CLI keeps working within the same minor version. To update it:
 brew update && brew upgrade limen-dev/tap/limen
 ```
 
-Homebrew gets a new release within about an hour.
+Homebrew gets a new release within about an hour. Without Homebrew, download it from the [release](https://github.com/limen-dev/limen/releases) and check it against `SHA256SUMS`.
 
 ## One component at a time
 
@@ -77,6 +80,16 @@ terraform apply -var-file=my.tfvars -var 'image_tags={control-plane="'$NEW'"}'
 |---|---|
 | The first new control plane never became ready, and the database wasn't changed | Put the old image back |
 | Only proxies or workers | Put that component back, with the override above |
-| Anything after the database was changed | Restore the backup, and move **everything** back together. You lose what was written since |
+| Anything after the database was changed | Restore the backup, and move **everything** back together. You lose the sessions, requests and other records written since; audit events already in your bucket stay |
 
 A fix in a newer version is usually better than going back.
+
+## When something is wrong
+
+| Symptom | What to do |
+|---|---|
+| `helm upgrade --wait` times out | The upgrade carries on. Run `kubectl -n limen get pods`: a pod isn't ready, or `--timeout` was too short |
+| A proxy or worker keeps waiting | The control planes haven't finished. Look at their pods or tasks |
+| A control plane stops with a migration or version error | It is older than the database. Upgrade it, or restore the backup |
+| Worker replacement stays below 100% | Workers are waiting for sessions to end, up to 330 seconds each by default |
+| Sessions ended (`worker_drain` in the audit trail) | They outlasted the [grace period](../guides/scale-out.md#grace-periods). Raise `terminationGracePeriodSeconds` (Helm) or `stop_timeout` (Terraform) |

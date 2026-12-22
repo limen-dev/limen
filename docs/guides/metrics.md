@@ -4,7 +4,7 @@ Every component serves Prometheus metrics, writes logs to stdout, and can send t
 
 ## Metrics
 
-Scrape `/metrics` on each component's admin port: 3081 for the control plane, 3444 for the proxy, 3090 for the worker. `/healthz` and `/readyz` are there too.
+Scrape `/metrics` on each component's admin port: 3081 for the control plane, 3444 for the proxy, 3090 for the worker (`--admin-listen` changes it). `/healthz` and `/readyz` are there too.
 
 **The admin port has no authentication.** Expose it only to your monitoring network. Metrics never contain user names, resource names or statements.
 

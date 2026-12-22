@@ -63,13 +63,13 @@ Database role names must start with `limen_`. Limen never touches any other role
 | `cloud`, `region`, `identities` | Cloud sign-in: see [AWS](cloud-aws.md#databases), [Google Cloud](cloud-google.md#databases), [Azure](cloud-azure.md#databases) |
 | `cluster_identifier`, `workgroup` | Redshift with IAM: the cluster, or the serverless workgroup |
 | `normalize_literals` | `true` (default) hides values in the audited SQL |
-| `insecure_dev` | Local development only: no TLS to the database |
+| `insecure_dev` | Local development only: no TLS to the database. The worker also needs `--allow-insecure-db-targets` |
 
 ## What Limen controls
 
 Policy decides **who may use which role on which database**. Inside the session, the database's own grants for that role decide. Limen doesn't block individual statements: a role that can `DROP TABLE` lets people do it, on the record. Keep roles narrow.
 
-Limen also refuses replication, switching user, switching to a database that wasn't granted, and MySQL's `LOCAL INFILE`.
+Limen also refuses replication, switching user, MySQL's `LOCAL INFILE`, PostgreSQL startup `options` (use `SET` after connecting), and switching to a database that wasn't granted.
 
 People who share a database role can cancel each other's queries. Use separate roles where that matters.
 
@@ -80,6 +80,8 @@ Every statement is written down **before** it runs. If it can't be recorded, it 
 - **Recorded:** the statement, who ran it, the database and role, how long it took, the row count and any error code.
 - **Hidden by default:** values in the SQL. `email = 'a@b.c'` is stored as `email = ?`.
 - **Never recorded:** result rows, bound parameters, `COPY` data and passwords.
+
+Statements over 256 KiB are cut short, with a hash of the whole. A statement can still hold a secret in a place Limen doesn't hide, so protect the audit store.
 
 The database's own logs carry the session too: `application_name` is `limen:<session id>` on PostgreSQL, and `limen_session` is a connection attribute on MySQL.
 

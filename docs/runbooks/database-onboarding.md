@@ -34,9 +34,9 @@ Give the worker the password as a file, mode `0400`.
 
 ## 3. Describe the database
 
-Write the resource as in [add a database](../guides/databases.md#add-a-database), with `admin_user`, `admin_password_file` and the `bootstrap` roles. Then run `limen admin apply`.
+Write the resource as in [add a database](../guides/databases.md#add-a-database), with `admin_user`, `admin_password_file` and the `bootstrap` roles. Add a role that lets people use them, then run `limen admin apply`.
 
-`access: read` gives `SELECT`. `write` adds `INSERT`, `UPDATE` and `DELETE`. Both cover every table in `schemas` (default `public`), including tables created later.
+`access: read` gives `SELECT`. `write` adds `INSERT`, `UPDATE` and `DELETE`. Both cover every table in `schemas` (default `public`), including tables that `limen_admin` creates later. For tables another role creates, run the bootstrap again. On MySQL, they cover the whole database.
 
 ## 4. Create the roles <a id="bootstrap"></a>
 
@@ -45,9 +45,9 @@ limen-worker --db-bootstrap-once --db-bootstrap-check <the worker's usual flags>
 limen-worker --db-bootstrap-once <the worker's usual flags>                        # do it
 ```
 
-The check exits 0 for no changes, 2 for some, 1 for a failure. Run this as a separate task, so the admin password stays out of the long-running worker. To have the worker do it on a schedule instead, set `--db-bootstrap-interval 10m`.
+The check exits 0 for no changes, 2 for some, 1 for a failure. Run this as a separate task, with its own secret, so the admin password stays out of the long-running worker. To have the worker do it on a schedule instead, set `--db-bootstrap-interval 10m`.
 
-It creates missing roles and passwords, grants exactly what you declared, and **removes anything extra**. It only touches roles whose name starts with `limen_`. You can run it again at any time to repair changes someone made by hand.
+It creates missing roles and passwords, grants exactly what you declared, and **removes anything extra**. It only touches roles whose name starts with `limen_`. You can run it again at any time to repair changes someone made by hand. Each change is audited first, as `db.bootstrap`; if that fails, nothing changes.
 
 ## 5. Check it
 
@@ -69,14 +69,14 @@ On RDS and Aurora, set `iam_auth: true` and `region`, and allow the worker's rol
 }
 ```
 
-- **Redshift clusters:** `redshift:GetClusterCredentials` on `dbuser:<cluster>/IAM:limen_*` and `dbname:<cluster>/<database>`.
-- **Redshift Serverless:** `redshift-serverless:GetCredentials` on the workgroup.
+- **Redshift clusters:** `redshift:GetClusterCredentials` on `dbuser:<cluster>/IAM:limen_*` and `dbname:<cluster>/<database>`. Set `cluster_identifier` on the resource.
+- **Redshift Serverless:** `redshift-serverless:GetCredentials` on the workgroup. Set `workgroup` on the resource.
 
 **Unverified** against the real services.
 
 ## Change a password
 
-Delete `password_dir/limen_read` and run the bootstrap. Open sessions carry on.
+Delete `password_dir/limen_read` and run the bootstrap: it makes a new password, saves it and sets it on the database. If you edited the file yourself, just run the bootstrap. Open sessions carry on.
 
 ## When something is wrong
 
@@ -87,4 +87,5 @@ Delete `password_dir/limen_read` and run the bootstrap. Open sessions carry on.
 | `the worker has no credential for this database role` | Run the bootstrap, or mount the password files |
 | `this session is for the database role …` | Connect with the user that `limen db connect` printed |
 | `Limen can't record this session right now` | See [audit spool full](audit-spool-full.md) |
+| `tls_ca_file is required` | Set it. For local development only: `insecure_dev: true`, and `--allow-insecure-db-targets` on the worker |
 | `permission denied`, in a session | The role lacks the grant. Change `bootstrap` and run it again |

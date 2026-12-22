@@ -23,7 +23,7 @@ The address is `https://limen.example.com/scim/v2`. Okta needs a [publicly trust
 3. **Assign only the people who should have Limen.** Okta pushes nobody else.
 4. Push the groups that your `role_mapping` names.
 
-`userName` must match the name in the person's ID token.
+`userName` must match the name in the person's ID token (the control plane's `--username-claim`).
 
 ## What happens
 
