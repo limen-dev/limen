@@ -162,6 +162,12 @@ function transform(srcPath, page) {
   const kept = [];
   const rewrite = (line) =>
     line
+      // A console screenshot: the document names the light one, and the site shows the one that fits the theme.
+      // The dark copy is the same picture, so its alt is empty.
+      .replace(/!\[([^\]]*)\]\([^)]*website\/public\/(console\/[\w-]+)-light\.jpg\)/g, (_, alt, shot) =>
+        ['light', 'dark']
+          .map((theme) => `<img class="shot shot-${theme}" src="${'../'.repeat(fromRoute.split('/').length)}${shot}-${theme}.jpg" alt="${theme === 'light' ? alt.replace(/"/g, '&quot;') : ''}" width="2016" height="1232" loading="lazy">`)
+          .join(''))
       // A diagram wrapped in a link to itself: the image is bundled beside the page, the
       // link opens the full-size copy in public/diagrams (it is unreadable at column width).
       .replace(/\[(!\[[^\]]*\]\([^)]*\.svg\))\]\(([^)]*\.svg)\)/g, (_, img, t) => `[${img}](${'../'.repeat(fromRoute.split('/').length)}diagrams/${posix.basename(t)})`)

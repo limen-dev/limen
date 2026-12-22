@@ -4,6 +4,8 @@ The console is Limen in your browser: see what you can reach, replay sessions, a
 
 Your roles decide which pages you see. Everything you change is audited as you. To turn the console on, see [set up the console](../runbooks/console.md).
 
+![The console's Overview page: what needs you, where you left off, and the resources you can reach](../../website/public/console/overview-light.jpg)
+
 ## For everyone
 
 | Page | Use it to |
@@ -38,6 +40,8 @@ Your roles decide which pages you see. Everything you change is audited as you. 
 ## Add a resource
 
 **Resources → Add resource** walks an admin through it: the target, which workers serve it, commands to prepare it, and who gets access. The last step shows the YAML and who would gain access. Nothing is saved before that.
+
+![The first step of adding a resource: choosing what kind it is](../../website/public/console/add-light.jpg)
 
 - **Save and test connection** stores it in Limen.
 - **Copy for Git** stores nothing: commit the YAML and run `limen admin apply`.
