@@ -10,7 +10,7 @@ limen connect orders-staging             # open it, whatever its type
 limen logout
 ```
 
-You give `--server` once; later commands remember it. Your login is a certificate in `~/.limen/` that lasts an hour by default. When it expires, run `limen login` again.
+You give `--server` once; later commands remember it. Your login is a certificate in `~/.limen/` that lasts an hour by default. When it expires, run `limen login` again. `limen logout` also ends the sessions that login opened.
 
 ## Everyday commands
 
@@ -82,9 +82,11 @@ A refused connection tells you which role to ask for, who approves it, and the c
 
 The CLI trusts what your operating system trusts. If your server uses a private CA, pass it once with `limen login --ca-file internal-ca.pem`; it stays pinned, even after `limen logout`. If the server later gets a public certificate, run `limen login --system-roots` once.
 
+`limen audit verify` always needs Limen's own CA. Once you use a public certificate, pass it with `--ca-file`.
+
 ## Scripts and settings
 
-- `--json` gives stable output, and `limen ls -q` prints only names.
+- `limen ls --json` gives stable output for scripts, and `limen ls -q` prints only names.
 - `LIMEN_SERVER` sets the server and `LIMEN_HOME` moves `~/.limen`.
 - `NO_COLOR=1` turns colour off. `limen config animations --off` stops the animations.
 - `limen config completions zsh > ~/.zfunc/_limen` installs shell completions.

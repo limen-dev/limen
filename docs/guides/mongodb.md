@@ -36,7 +36,7 @@ spec:
 |---|---|
 | `credentials_dir` | One file per role on the worker: `<role>` holds the password, or `<role>.pem` the certificate and key |
 | `flavor` | `atlas` or `documentdb` for those services |
-| `hosts` | Other hosts the worker may follow to find the primary, such as `["*.db.example.com"]`. By default, only the same domain as `endpoint` |
+| `hosts` | Other hosts the worker may follow to find the primary, such as `["*.db.example.com"]`. By default, only the same domain as `endpoint`. Needed when that domain is shared by many customers, such as `amazonaws.com` |
 | `tls_server_name` | The name in the certificate, if it isn't the one in `endpoint` |
 | `full_commands` | `true` keeps values in the audit trail |
 | `max_commands_per_second` | Slows a session down past this rate. Default 500; 0 for no limit |
@@ -63,7 +63,7 @@ Each command is recorded before it runs, and its outcome after. **Values are hid
 find orders.customers  {"filter":{"email":"?","age":{"$gt":"?"}},"limit":10}
 ```
 
-Results are never recorded. On the server, each connection shows as `limen:<session id>`.
+Field names are shown, so a collection that uses data as field names will reveal it. Results are never recorded. On the server, each connection shows as `limen:<session id>`.
 
 ## Limits
 

@@ -57,13 +57,13 @@ user read on >... ~* +@read +@connection +command
 
 - **Refused unless you allow them:** commands that administer the server or wipe data (`FLUSHALL`, `CONFIG`, `SHUTDOWN`, `ACL`, `MIGRATE` and similar), and scripting (`EVAL`, `FCALL`).
 - **Never allowed:** `MONITOR`, `SYNC`, `PSYNC`, `REPLCONF`, `RESET`, `CLIENT REPLY`, `CLIENT PAUSE`.
-- **With `keys` set,** commands that see every key (`KEYS`, `SCAN`, `FLUSHALL`, scripts) are refused even if you allow them.
+- **With `keys` set,** commands that see every key (`KEYS`, `SCAN`, `FLUSHALL`, scripts) are refused even if you allow them. **`keys` doesn't limit Pub/Sub channels**: a role that can subscribe can subscribe to any of them, except the ones that announce key changes.
 
 The server's own ACL still applies underneath.
 
 ## What is audited
 
-Each command, its key names and its outcome, before it runs. **Values are not recorded.** On the resource, `audit: { redact_keys: true }` hashes key names and `audit: { log_values: true }` records arguments.
+Each command, its key names and its outcome, before it runs. **Values are not recorded.** On the resource, `audit: { redact_keys: true }` hashes key names and `audit: { log_values: true }` records arguments. An event lists at most 100 keys, with the total.
 
 Limen doesn't record the server's reply, so a command that the server's ACL rejects still shows as allowed.
 

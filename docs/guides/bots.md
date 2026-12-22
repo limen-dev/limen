@@ -15,14 +15,14 @@ spec:
     method: github_actions          # github_actions | gitlab | oidc
     match:                          # exact values only, no wildcards
       repository: acme/infra
-      repository_id: "123456"       # survives a deleted and re-created repository
+      repository_id: "123456"       # so a new repository with the same name can't sign in
       ref: refs/heads/main
       environment: staging
   roles: [deployer]
   max_ttl: 15m                      # at most 1h
 ```
 
-Apply it with `limen admin apply`. Rules that are too broad are refused: see the [policy reference](../policy.md#bot).
+Apply it with `limen admin apply`. On GitLab, match `project_id` for the same reason. Rules that are too broad are refused: see the [policy reference](../policy.md#bot).
 
 ## 2. Sign in from the job
 

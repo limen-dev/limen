@@ -58,4 +58,4 @@ Each request, with its status, size and duration. Query values, bodies and cooki
 ## Limits
 
 - [Bots](bots.md) can't open web apps.
-- WebSockets work over HTTP/1.1. `CONNECT` isn't supported.
+- WebSockets work over HTTP/1.1, only from the app's own pages: another app on the same domain is refused. They close when the sign-in expires. `CONNECT` isn't supported.

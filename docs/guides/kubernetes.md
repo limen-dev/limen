@@ -47,7 +47,7 @@ kubectl --context limen-eks-staging get pods
 
    `--kube-cluster` must equal `cluster_name`. Outside the cluster, also pass `--kube-api-server`, `--kube-ca-file` and `--kube-token-file`.
 
-Group names can't start with `system:`. Cloud IAM permissions don't apply to Limen's groups: use the cluster's own RBAC. For managed clusters, see [EKS](cloud-aws.md#kubernetes), [GKE](cloud-google.md#kubernetes) and [AKS](cloud-azure.md#kubernetes).
+Group and user names can't start with `system:`. A person gets every group that their roles grant on the cluster. Cloud IAM permissions don't apply to Limen's groups: use the cluster's own RBAC. For managed clusters, see [EKS](cloud-aws.md#kubernetes), [GKE](cloud-google.md#kubernetes) and [AKS](cloud-azure.md#kubernetes).
 
 ## What is audited
 
