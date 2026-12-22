@@ -1,64 +1,29 @@
-# Databases: PostgreSQL, MySQL, Aurora, and Redshift
+# SQL databases
 
-`limen db connect` gives `psql`, `mysql` and any driver a local address that needs no password. Limen checks your identity and policy, logs in as a `limen_*` role it manages, and audits every statement. You never see a database credential. Design: [ADR-0033](../adr/0033-sql-database-access.md), [ADR-0015](../adr/0015-database-credentials.md).
+`limen db connect` gives `psql`, `mysql` and any driver a local address that needs no password. It works with PostgreSQL, MySQL, Aurora and Redshift.
 
-> **Verification.** PostgreSQL 18 and MySQL 8.4 are tested end to end. RDS and Aurora IAM authentication and everything Redshift-specific (credential APIs, a real cluster) are **unverified** against the real services. The Status page lists every gap.
+> **Unverified:** tested with PostgreSQL 18 and MySQL 8.4. RDS and Aurora IAM sign-in, and Redshift, have not met the real services.
 
 ## Connect
 
 ```sh
-limen ls                                   # orders-staging (postgres) with your DB roles
-limen db connect orders-staging            # picks your role if policy allows only one
+limen db connect orders-staging
 # Limen is ready for orders-staging as limen_read. In another terminal:
-#   psql "host=127.0.0.1 port=54623 user=limen_read dbname=orders sslmode=disable"
+psql "host=127.0.0.1 port=54623 user=limen_read dbname=orders sslmode=disable"
 ```
 
 | Option | Meaning |
 |---|---|
-| `--db-role ROLE` | Database role to use. Required when policy allows several. |
-| `--database NAME` | Database. Defaults to the resource's `default_database`. |
-| `--listen ADDR` | Listen address (default `127.0.0.1`, free port). A non-loopback address prints a warning: anyone who can reach it rides your session. |
-| `--socket PATH` | Unix socket (mode `0600`) instead of TCP. Prefer it on shared machines. |
+| `--db-role ROLE` | Who to be in the database. Needed when you may use several |
+| `--database NAME` | Another database than the default |
+| `--listen 127.0.0.1:5433` | A fixed port, for tools such as DBeaver or DataGrip |
+| `--socket PATH` | A Unix socket instead of a port. Prefer it on shared machines |
 
-Each connection to the listener is one Limen session, authorized, audited and capped by your certificate's lifetime. The listener stops after an hour with no connections. Your tool talks to it in plain text on your own machine (`sslmode=disable` for PostgreSQL, `--ssl-mode=DISABLED` for MySQL); the hop to the proxy is mutual TLS and the hop to the database is verified TLS.
+Turn TLS off in your client (`sslmode=disable`, or `--ssl-mode=DISABLED` for MySQL). That covers only the hop on your own machine: everything after it is encrypted. More in [local addresses](cli.md#local-addresses).
 
-## What gets audited
+## Add a database
 
-Each statement produces two events, written by the worker next to the database:
-
-- **`db.query`**, written *before* the statement is forwarded. If it can't be written (sink down, spool full), the statement is refused and the session ends. Fields: statement text, `statement_type` (`select`, `insert`, … or `other`/`unknown`), `phase` (`simple`, `parse`, `execute`, `function_call`, `cancel`, `refused`), user, `db_role`, `database`, resource.
-- **`db.query.end`**, with `query_id` (the first event's id), `status` (`ok`, `error`, `not_completed`), `duration_ms`, `rows` (returned for `SELECT`, affected otherwise), and the database's error code and message. On MySQL the error number is `error_number` and the SQLSTATE is `error_code`.
-
-The proxy adds `session.start` and `session.end` (with `database`). Refused logins are `auth.denied` with `action: db`; role changes are `db.bootstrap`.
-
-- Text is logged as written, one event per statement in a multi-statement message. Statements over 256 KiB are truncated; `statement_sha256` hashes the whole.
-- Prepared statements: the text is logged at `Parse`/`COM_STMT_PREPARE`; each `Execute` logs the statement name and `parse_query_id`. **Parameter values are never logged.**
-- Never logged: result rows, `COPY` data, passwords.
-- Literals are replaced with `?` in logged statement text by default (`email = 'a@b.c'` becomes `email = ?`), so the trail shows what was run but not the values in it. Comments are replaced too (`-- ?`, `/* ? */`), except a MySQL `/*! ... */` comment, which the server runs and so stays visible as SQL. Text that can't be tokenized is withheld. Set `normalize_literals: false` on a resource to log the full text; do that only where the audit sinks are as tightly held as the database.
-- The console session page lists the statements ([command lists](console.md)); text is kept up to 16 KiB.
-- Statement text can still contain secrets a user typed. Treat the audit store accordingly ([threat model](../threat-model.md)).
-
-To join the database's own logs to Limen, use `application_name` (PostgreSQL, Redshift) or the `limen_session` connection attribute (MySQL): both carry the session id (`limen:<session id>` for `application_name`).
-
-## What Limen enforces
-
-Limen decides **who may use which role on which database**. Policy grants (`db: { roles, databases }`) are checked at the proxy and again at the worker. Everything inside the session is limited by **the database's own grants for that role**. Limen doesn't parse statements to allow or deny them (ADR-0012), so a role that can `DROP TABLE` lets its users do it, audited. Keep roles narrow and let [bootstrap](../runbooks/database-onboarding.md#bootstrap) manage the grants.
-
-The worker adds guards the wire protocol makes cheap:
-
-| Guard | PostgreSQL / Redshift | MySQL |
-|---|---|---|
-| One user, one database | Startup `user` must be the granted role; `database` the granted one (or absent). | Same, from the handshake. `USE` and `COM_INIT_DB` to another database are refused. |
-| No identity switch | | `COM_CHANGE_USER` refused. |
-| No replication | `replication=...` startup refused. | `COM_BINLOG_DUMP` and other replication commands refused. |
-| No startup options | `options=...` refused (use `SET` after connecting). | |
-| No file access | | `LOCAL INFILE` not offered. |
-| Role escalation | `SET ROLE` isn't blocked, but bootstrap keeps the role a member of nothing and reports drift. | Bootstrap revokes role grants the same way. |
-| Cancel / kill | `CancelRequest` works through a per-session key only that user can use. | `KILL [QUERY\|CONNECTION] <id>` works with the id the client was shown; other `KILL`s are refused. |
-
-**Known limit:** sessions sharing a database role share its powers. A role can cancel or terminate its own other sessions (`pg_cancel_backend`, `pg_terminate_backend`, `KILL` via prepared statement), so two people on one role can disturb each other. Use separate roles where that matters.
-
-## Resources
+Prepare the database first with the [onboarding runbook](../runbooks/database-onboarding.md), then describe it:
 
 ```yaml
 kind: resource
@@ -68,60 +33,60 @@ spec:
   postgres:                        # or mysql, or redshift
     endpoint: "orders.internal:5432"
     default_database: orders
-    tls_ca_file: /etc/limen/rds-ca-bundle.pem   # required; certificate is verified
-    iam_auth: false                # secret mode: one password file per role
+    tls_ca_file: /etc/limen/db-ca.pem
+    iam_auth: false                # sign in with a password file per role
     password_dir: /run/limen/db-secrets
-    admin_user: limen_admin        # role bootstrap: see the runbook
+    admin_user: limen_admin
     admin_password_file: /run/limen/db-secrets/.admin
-    bootstrap:
+    bootstrap:                     # the roles Limen creates
       - role: limen_read
         grants: [{ database: orders, access: read }]
-      - role: limen_write
-        grants: [{ database: orders, access: write }]
   worker_selector: { pool: staging-vpc }
 ```
 
-| Field | Meaning |
-|---|---|
-| `endpoint` | `host:port` the **worker** can reach. |
-| `default_database` | Used when the user names none. |
-| `iam_auth` | `true` (default) to log in with a cloud identity; `false` for secret mode. |
-| `cloud` | `aws` (default), `gcp` or `azure`: whose identities `iam_auth` uses. |
-| `identities`, `admin_identity` | Google Cloud and Azure: see [Google Cloud](cloud-google.md#databases) and [Azure](cloud-azure.md#databases). |
-| `region` | AWS region (IAM only). |
-| `password_dir` | Secret mode: a worker directory with one file per role, named for the role. |
-| `tls_ca_file` | PEM bundle that signs the database's certificate. **Required**: certificate and name are verified. |
-| `tls_server_name` | Certificate name, when it differs from the host in `endpoint`. |
-| `insecure_dev` | Plain text to the database. Refused unless the worker runs with `--allow-insecure-db-targets` (local compose only). |
-| `normalize_literals` | Replace literals in logged text with `?`. On by default; `false` logs the full text. |
-| `cluster_identifier` / `workgroup` | Redshift IAM: provisioned cluster or serverless workgroup. |
-| `admin_user`, `admin_password_file`, `bootstrap` | Role bootstrap. `admin_secret_arn` (Secrets Manager) is not supported yet; use the password file. |
-
-Grant it in a role:
+Then let a role use it:
 
 ```yaml
 allow:
-  - resources: { kind: [postgres, mysql], labels: { env: [staging] } }
+  - resources: { kind: [postgres], labels: { env: [staging] } }
     db: { roles: [limen_read], databases: [orders] }   # "*" for any database
 ```
 
-Role names must be `limen_` plus lowercase letters, digits or underscores. The prefix is reserved: Limen never creates or changes any other role.
+Database role names must start with `limen_`. Limen never touches any other role.
 
-## Managed databases
-
-**Unverified against the real services**: the relay is tested against real PostgreSQL and MySQL servers, and each cloud's sign-in against a local stand-in. How the worker signs in, and who creates the users, differ:
-
-| | |
+| Field | Meaning |
 |---|---|
-| AWS | [RDS, Aurora, Redshift](cloud-aws.md#databases) |
-| Google Cloud | [Cloud SQL, AlloyDB](cloud-google.md#databases) |
-| Azure | [Azure Database for PostgreSQL and MySQL](cloud-azure.md#databases) |
+| `endpoint` | `host:port`, as the **worker** reaches it |
+| `tls_ca_file` | **Required.** The CA that signed the database's certificate |
+| `tls_server_name` | The name in the certificate, if it isn't the one in `endpoint` |
+| `iam_auth` | `true` (default) signs in with a cloud identity; `false` uses `password_dir` |
+| `cloud`, `region`, `identities` | Cloud sign-in: see [AWS](cloud-aws.md#databases), [Google Cloud](cloud-google.md#databases), [Azure](cloud-azure.md#databases) |
+| `cluster_identifier`, `workgroup` | Redshift with IAM: the cluster, or the serverless workgroup |
+| `normalize_literals` | `true` (default) hides values in the audited SQL |
+| `insecure_dev` | Local development only: no TLS to the database. The worker also needs `--allow-insecure-db-targets` |
+
+## What Limen controls
+
+Policy decides **who may use which role on which database**. Inside the session, the database's own grants for that role decide. Limen doesn't block individual statements: a role that can `DROP TABLE` lets people do it, on the record. Keep roles narrow.
+
+Limen also refuses replication, switching user, MySQL's `LOCAL INFILE`, PostgreSQL startup `options` (use `SET` after connecting), and switching to a database that wasn't granted.
+
+People who share a database role can cancel each other's queries. Use separate roles where that matters.
+
+## What is audited
+
+Every statement is written down **before** it runs. If it can't be recorded, it doesn't run.
+
+- **Recorded:** the statement, who ran it, the database and role, how long it took, the row count and any error code.
+- **Hidden by default:** values in the SQL. `email = 'a@b.c'` is stored as `email = ?`.
+- **Never recorded:** result rows, bound parameters, `COPY` data and passwords.
+
+Statements over 256 KiB are cut short, with a hash of the whole. A statement can still hold a secret in a place Limen doesn't hide, so protect the audit store.
+
+The database's own logs carry the session too: `application_name` is `limen:<session id>` on PostgreSQL, and `limen_session` is a connection attribute on MySQL.
 
 ## Limits
 
-- No Secrets Manager for the bootstrap admin (`admin_secret_arn`); use `admin_password_file`.
-- No parameter logging (`audit.log_parameters`); values are always omitted.
-- No statement-level policy (such as "deny `DROP`"); use the database's grants.
-- Not supported: MySQL cursors (`COM_STMT_FETCH`), compression and `LOCAL INFILE`; PostgreSQL GSSAPI encryption and protocol versions other than 3.0.
-- Athena/Trino tables and Grafana panels don't list the `db.*` fields yet. The events are complete in S3 and Datadog.
-- No per-resource idle timeout: sessions end after an hour of silence and at `max_session_ttl`.
+- Not supported: MySQL cursors and compression, and PostgreSQL GSSAPI encryption.
+- Sessions end after an hour of silence, or at the role's `max_session_ttl`.
+- The bootstrap admin's password comes from a file; Secrets Manager isn't supported.

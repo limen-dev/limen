@@ -1,33 +1,50 @@
-# Verifying the audit hash chain
+# Verify the audit trail
 
-Each control plane writes its audit batches (S3, Cloud Storage or Azure Blob Storage) with a signed manifest that names the previous manifest's hash (ADR-0009). `limen audit verify` walks every writer's chain and reports a missing, reordered, modified, or unsigned batch.
+Prove that no audit record was removed, reordered or changed. Limen signs each batch it writes and links it to the one before, and this command checks every link.
 
 ```sh
-limen login                  # as an auditor or admin
+limen login          # as an admin or auditor
 limen audit verify
 ```
 
-**Who can run it.** Admins and auditors (`limen:admin` or `limen:auditor`), signed in. Limen checks your role, records an `audit.verify_access` event, and lends your session short-lived, read-only access to the audit bucket. The check itself runs on your machine against the CA pinned at login, so it does not rest on Limen's word. A developer gets `permission denied`. There is no bucket flag: the control plane decides which bucket, and your own AWS credentials are never used.
+The check runs on your own machine, against Limen's CA, so it doesn't rest on Limen's word. If you sign in through a public certificate, no CA is pinned: add `--ca-file internal-ca.pem`.
 
-**Setting it up.** In the audit Terraform module, set `verifier_trusted_principal_arns` to the control plane's role. That creates the verifier role with the read-only policy (`verifier_policy_json`: read on the bucket, `kms:Decrypt`). Give the control plane's own role the `assume_verifier_policy_json` output, and set `LIMEN_AUDIT_VERIFIER_ROLE_ARN` to `verifier_role_arn`. Optional: `LIMEN_AUDIT_VERIFIER_TTL` (default 15 minutes) and `LIMEN_AUDIT_VERIFIER_S3_ENDPOINT` if people reach S3 by a different endpoint than the control plane does. Without a verifier role the command fails with "verification access is not set up". Verified only against local stand-ins, not real STS.
+- **Exit code 0** and `OK: every batch is present, unmodified, signed, and chained`: the trail is intact.
+- **Exit code 2:** one `PROBLEM:` line for each finding.
 
-**On Google Cloud.** Create a service account that can only read the audit bucket (`roles/storage.objectViewer` on that bucket), let the control plane's own service account impersonate it (`roles/iam.serviceAccountTokenCreator` on it), and set `LIMEN_AUDIT_VERIFIER_SERVICE_ACCOUNT` to its email. The caller gets a read-only token that lasts `LIMEN_AUDIT_VERIFIER_TTL`, between 5 minutes and an hour.
-
-**On Azure.** Create a user-assigned managed identity with `Storage Blob Data Reader` on the audit container only, make it available to the control plane (a federated credential for its Kubernetes service account, or assigned to its VM), and set `LIMEN_AUDIT_VERIFIER_AZURE_CLIENT_ID` to its client id. **Azure decides how long the token lasts**, often an hour or more, whatever `LIMEN_AUDIT_VERIFIER_TTL` says. Verified only against a local stand-in, not real Google Cloud or Azure.
-
-**Without a login.** Packs from `limen admin evidence` check offline with `limen audit verify --evidence <file> --ca-file internal-ca.pem`. No access to Limen or the cloud is needed, so this is how someone outside the organization checks.
-
-Exit code 0 and `OK: every batch is present, unmodified, signed, and chained` means the trail is intact. Exit code 2 prints one `PROBLEM:` line per finding.
+## What a problem means
 
 | Problem | Likely cause |
 |---|---|
-| `was modified (hash mismatch)` | Someone replaced a batch. With bucket versioning, list the object's versions to see the original. |
-| `sequence N found where M was expected` | A batch or manifest was deleted. |
-| `chain broken` | A manifest was changed or removed. |
-| `signature` | The manifest isn't signed by a control plane certificate from this CA (wrong CA, or a forged manifest). |
-| `GAP` (a producer's sequence numbers are missing) | Events that were acknowledged and never shipped: an `ephemeral` control plane replica killed without warning, a spool lost with its disk (a proxy on an `emptyDir`), or events dropped in `degrade` failure mode. A gap names the producer and the missing numbers. It is part of the history, so **every later run reports it again**: record it in your incident notes rather than trying to clear it. A producer whose first number is not 0 has lost its first events. |
-| `CONFLICT` (one sequence number on two different events) | Two producers sharing an instance id, or a tampered event. Treat as a security incident. |
+| `was modified (hash mismatch)` | Someone replaced a batch. With versioning on the bucket, you can still see the original |
+| `sequence N found where M was expected` | A batch was deleted |
+| `chain broken` | A manifest was changed or removed |
+| `signature` | Not signed by this CA: you are checking with the wrong CA, or it is forged |
+| `CONFLICT` | Two events have the same number: a tampered event, or two components that share an id |
+| `GAP` | Events were lost before they reached the bucket, such as when an `ephemeral` control plane or a proxy lost its disk |
 
-A recovered original from a prior version restores the chain. Otherwise treat it as a security incident: the Datadog copy and the control plane's local spool may still hold the events.
+**Treat everything except `GAP` as a security incident**, unless you restore the original and it verifies. The Datadog copy may still have the events. A `GAP` stays in the history, so every later run shows it: write it in your incident notes.
 
-**What it can't show:** events after the last manifest haven't been chained yet (they appear with the next batch), and the chain can't prove a control plane never wrote a false event.
+It can't show events from the last minute or so, which aren't in a batch yet (`LIMEN_AUDIT_S3_FLUSH`, 60 seconds by default). It also can't show that a control plane wrote something false in the first place.
+
+## Set it up
+
+Limen lends you short, read-only access to the bucket. Give the control plane an identity it can lend:
+
+| Cloud | Create | Set on the control plane |
+|---|---|---|
+| AWS | In the `audit` Terraform module, set `verifier_trusted_principal_arns` to the control plane's role, and give that role the `assume_verifier_policy_json` output | `LIMEN_AUDIT_VERIFIER_ROLE_ARN`, from the `verifier_role_arn` output |
+| Google Cloud | A service account with `roles/storage.objectViewer` on the bucket. Let the control plane impersonate it (`roles/iam.serviceAccountTokenCreator`) | `LIMEN_AUDIT_VERIFIER_SERVICE_ACCOUNT`, its email |
+| Azure | A managed identity with `Storage Blob Data Reader` on the container, usable by the control plane | `LIMEN_AUDIT_VERIFIER_AZURE_CLIENT_ID`, its client id |
+
+Access lasts 15 minutes (`LIMEN_AUDIT_VERIFIER_TTL`). On Azure, Azure decides, and it is often an hour or more. If people reach S3 at another address than the control plane does, set `LIMEN_AUDIT_VERIFIER_S3_ENDPOINT`.
+
+**Unverified:** tested with local stand-ins, not a real cloud.
+
+## Without access to Limen
+
+An outside auditor can check a signed [evidence pack](../guides/access-reviews.md#evidence-packs) offline:
+
+```sh
+limen audit verify --evidence q3.json --ca-file internal-ca.pem
+```

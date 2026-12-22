@@ -1,8 +1,8 @@
 # Google Cloud
 
-How Limen works with Google Cloud. The [other clouds](cloud.md) have the same sections. General behaviour, such as what is audited, is in each service's own guide.
+How Limen works with each Google Cloud service, and how to run it there.
 
-> **Unverified against real Google Cloud**: tested against local stand-ins only.
+> **Unverified:** tested with local stand-ins, not real Google Cloud.
 
 ## Connect an account
 
@@ -34,7 +34,7 @@ spec:
     - type: managed_kafka
 ```
 
-The other fields are in [discovering resources](discovery.md#the-document). Upgrade the control plane and every worker before you add the document: older versions don't know this provider and reject the policy.
+Every field is in [discover resources](discovery.md#the-document).
 
 ### Permissions
 
@@ -49,21 +49,17 @@ The worker uses the identity it runs as, from the metadata server: Compute Engin
 | `memorystore` | `memorystore.instances.list`, `redis.instances.list` |
 | `managed_kafka` | `managedkafka.clusters.list`, `managedkafka.locations.list` |
 
-`roles/container.clusterViewer` has the GKE one too, but also lets the holder connect to clusters. With `service_account`, grant the role to that account, and give the worker's identity `roles/iam.serviceAccountTokenCreator` on that account only. If the worker may not use it, the scan fails; it never falls back to its own identity.
+With `service_account`, grant that role to the account, and give the worker `roles/iam.serviceAccountTokenCreator` on it.
 
 In the Helm chart, set `discovery: true` on the worker group and the annotation `iam.gke.io/gcp-service-account: <account>` on its `serviceAccount`.
 
 ## Virtual machines
 
-`type: gce` finds running instances, as `ssh` resources at their primary private address (`ssh.port` changes the port), named `<zone>/<name>` unless `name_template` says otherwise.
-
-A machine whose host key isn't known [can't be accepted](discovery.md#ssh-hosts-need-a-host-key). Set the metadata `enable-guest-attributes=TRUE` before the machine boots, and the guest agent publishes the key as a guest attribute. Keys are read for the first 100 machines of each scan.
+`type: gce` finds running instances. Set the metadata `enable-guest-attributes=TRUE` **before** a machine boots, so that it publishes its SSH host key. Without the key it [can't be accepted](discovery.md#ssh-hosts-need-a-host-key). Each scan reads the keys of the first 100 machines.
 
 ## Kubernetes
 
-GKE works like [any cluster](kubernetes.md#as-an-operator): the worker runs inside it and needs no Google identity for access. Limen's groups are bound with Kubernetes RBAC; permissions given through Google IAM don't apply to them. Private clusters need nothing more.
-
-`type: gke` finds clusters. **The cluster name is the full one**, `<project>/<location>/<name>`, because GKE names are unique only within a location. Start the cluster's worker with exactly that `--kube-cluster`.
+GKE works like [any cluster](kubernetes.md#add-a-cluster). The worker runs inside it and needs no Google identity for access. `type: gke` finds clusters, and names each `<project>/<location>/<name>`: start its worker with exactly that as `--kube-cluster`.
 
 ## Databases
 
@@ -87,11 +83,11 @@ spec:
 | Database user | the account's email without `.gserviceaccount.com`; on MySQL the part before `@`. The name must start with `limen-` |
 | Who creates the user | you, with Terraform or `gcloud sql users create --type=cloud_iam_service_account`: only Google's API can |
 
-Role bootstrap then grants and repairs privileges as on AWS. The admin can be a password login or `admin_identity`.
+[Role bootstrap](../runbooks/database-onboarding.md) then manages the privileges. Its admin can be a password login or `admin_identity`.
 
-**The server's certificate must carry its host name.** Cloud SQL's default per-instance CA doesn't do that; use a shared or customer-managed CA (`serverCaMode`). A token is never sent without verified TLS.
+**The server's certificate must carry its host name.** Cloud SQL's default per-instance CA doesn't do that; use a shared or customer-managed CA (`serverCaMode`).
 
-**Discovery.** The cloud can't say which identity each role uses or which CA to trust, so the matcher does, for everything it finds. Until both are set, a database shows up with the reason and can't be accepted:
+**With discovery,** say which identities and CA to use for everything it finds. Until you do, a database can't be accepted:
 
 ```yaml
   match:
@@ -101,8 +97,6 @@ Role bootstrap then grants and repairs privileges as on AWS. The admin can be a 
         identities:
           limen_read: { service_account: limen-read@acme-prod.iam.gserviceaccount.com }
 ```
-
-With identity sign-in off on the server, the resource uses passwords.
 
 ## Redis and Valkey
 
@@ -121,7 +115,7 @@ spec:
 - **Every identity logs in as the same Redis user**, so the server can't tell a reader from a writer. Limen's `deny_commands` and `keys` are the only limits.
 - `tls` must be on, and `--redis-ca-file` must hold the CA that signs the server's certificate.
 
-`type: memorystore` finds both; set `login.identities` as for databases. A cache in cluster mode, with authorization off, or with identity sign-in but no TLS can't be accepted. Memorystore for Redis Cluster is not read, since only cluster mode exists there.
+`type: memorystore` finds both; set `login.identities` as for databases. Cluster mode isn't supported.
 
 ## Kafka
 
@@ -137,13 +131,13 @@ spec:
       consumer: { service_account: events-app@acme-prod.iam.gserviceaccount.com }
 ```
 
-Copy the endpoint from the Google Cloud console. Grant the account `roles/managedkafka.client`, and the worker `roles/iam.serviceAccountTokenCreator` on it. Managed Kafka's own ACLs still apply. Leave `sasl` out, since setting it turns identity sign-in off, and keep `tls` on. The rest is in the [Kafka guide](messaging.md#kafka).
+Copy the endpoint from the Google Cloud console. Grant the account `roles/managedkafka.client`, and the worker `roles/iam.serviceAccountTokenCreator` on it. Leave `sasl` out, since setting it turns identity sign-in off, and keep `tls` on. The rest is in the [Kafka guide](messaging.md#add-a-broker).
 
-`type: managed_kafka` finds clusters, but one whose answer has no bootstrap address can't be accepted. Google's reference doesn't list that field, so this may be every cluster: write the resource by hand.
+`type: managed_kafka` finds clusters, but may not learn their address. If so, write the resource by hand.
 
 ## CA keys
 
-`--ca-backend gcp-kms`:
+With `--ca-backend gcp-kms`:
 
 ```sh
 gcloud kms keyrings create limen --location europe-west1
@@ -155,21 +149,21 @@ for ca in internal user ssh-user ssh-host; do
 done
 ```
 
-Use version `1` of each key. Data access audit logs for Cloud KMS are off by default; turn them on to record every signature.
+Put version `1` of each key in its [setting](ca-keys.md). Data access audit logs for Cloud KMS are off by default; turn them on to record every signature.
 
 ## Audit storage
 
-`--audit-gcs-bucket`:
+For `--audit-gcs-bucket`:
 
 1. Create a bucket with uniform bucket-level access and a retention policy. Lock the policy once you are sure of the period: a locked policy can't be shortened.
 2. Give the control plane's service account `roles/storage.objectCreator` and `roles/storage.objectViewer` on that bucket. It needs no right to delete or replace objects.
 3. Set up read access for [`limen audit verify`](../runbooks/audit-verify.md).
 
-What is stored is in [audit storage](audit-storage.md); the dashboards use [BigQuery](../../deploy/grafana/README.md#production-on-google-cloud-bigquery).
+To chart it, use the Grafana dashboards on [BigQuery](../../deploy/grafana/README.md#production-on-google-cloud-bigquery).
 
 ## Deploy Limen
 
-Read [deploying Limen](deploy.md) first. The Terraform modules were planned against a mocked provider, never applied:
+Read [deploy](deploy.md) first. The Terraform modules have never been applied to a real project:
 
 | Module | Creates |
 |---|---|

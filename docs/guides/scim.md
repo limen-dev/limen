@@ -1,49 +1,41 @@
-# Pre-provisioning with SCIM
+# SCIM
 
-*Built against Okta's published SCIM 2.0 requests; **not verified against a real Okta** (#64). Design: ADR-0048.*
+With SCIM, people appear in Limen before they first sign in, and deactivating them locks them within seconds. It is optional.
 
-With SCIM on, a person assigned to the Limen app in your IdP appears on Limen's **Users** page before they ever sign in, with the access their groups will give. Deactivating them locks them within seconds, and removing them from a group that gave a role ends the logins that relied on it.
+> **Unverified:** built from Okta's published requests, never run against a real Okta.
 
-**SCIM grants nothing by itself.** Roles still come from the ID token when the person signs in. SCIM tells Limen who exists, who is disabled, and which pushed groups they are in; a group counts only if a `role_mapping` names it.
+SCIM grants nothing by itself. Roles still come from the person's groups when they sign in.
 
 ## Turn it on
 
 ```sh
-LIMEN_SCIM_TOKEN=$(openssl rand -base64 36)    # at least 32 characters; keep it in your secret store
+LIMEN_SCIM_TOKEN=$(openssl rand -base64 36)     # on the control plane; at least 32 characters
 ```
 
-Start the control plane with `--scim-token` (`LIMEN_SCIM_TOKEN`). Without it `/scim/v2` answers `404`. Proxies relay `/scim/` as they relay `/console/`, so the base URL is `https://<your proxy>/scim/v2`. **Okta needs a publicly trusted certificate on that name**; the development stack's internal CA will not do.
+The address is `https://limen.example.com/scim/v2`. Okta needs a [publicly trusted certificate](deploy.md#the-proxys-public-certificate) on it.
 
-## Set up Okta (only engineering gets in)
+**Protect the token.** Whoever holds it can create, lock and delete people, though not give them roles. Alert on `limen_scim_requests_total{outcome="unauthorized"}`: someone is trying a wrong one.
 
-1. Add a **SCIM 2.0** app integration (an app with provisioning enabled) with base URL `https://<proxy>/scim/v2`, unique identifier field `userName`, and *HTTP Header* authentication with the token as `Bearer <token>`. Enable **Push New Users**, **Push Profile Updates** and **Push Groups** (Create Users, Update User Attributes, Deactivate Users).
-2. **Assign only the engineering group** to the app. Okta pushes the people assigned to it, nobody else. This is the filter that keeps non-engineers out.
-3. **Push the group(s)** a `role_mapping` names (for example `limen-engineering`). Push Groups sends members by id; Limen records them as the person's IdP groups.
-4. Map the group to a role in policy:
+## Set up Okta
 
-```yaml
-kind: role_mapping
-version: v1
-metadata: { name: okta }
-spec:
-  - { idp_group: limen-engineering, roles: [engineer] }
-```
+1. Add a **SCIM 2.0** app with that address, unique field `userName`, and HTTP Header authentication with the token.
+2. Enable Create Users, Update User Attributes, Deactivate Users and Push Groups.
+3. **Assign only the people who should have Limen.** Okta pushes nobody else.
+4. Push the groups that your `role_mapping` names.
 
-## What it does
+`userName` must match the name in the person's ID token (the control plane's `--username-claim`).
 
-| Okta | Limen |
+## What happens
+
+| In Okta | In Limen |
 |---|---|
-| A person is assigned to the app | A user appears with source **SCIM**, "never signed in" (`user.provision`). If they had signed in before SCIM was on, nothing changes except that SCIM now knows them |
-| They are added to a pushed group | Their groups update; the Users page shows the access they will have ("next sign-in: +engineer"). Roles apply at their sign-in |
-| They are removed from a pushed group | Logins that relied on a role the group gave end at once (`user.groups_change`, `idp.offboard`). They are not locked |
-| They are deactivated in the app (Okta's Deactivate Users) | They are disabled as `system:scim` (`user.lock`) and their logins end. Reactivating them in Okta lifts it, and so does a successful sign-in (the IdP vouching for them, as for the IdP check's lock). An admin's lock is never lifted by either |
-| A user is deleted | The record is deleted through the audited path the console's Delete uses (`user.delete`). Okta does not send this for users, so a deactivated person stays on the Users page, disabled, until an admin deletes them or the 90-day purge (`--idp-purge-after`; it runs with the IdP check, so it needs `--idp-token-key`) does |
+| Someone is assigned | They appear on the **Users** page |
+| They join a pushed group | The page shows what they will get at their next sign-in |
+| They leave a pushed group | Logins that relied on it end at once. Needs [offboarding](offboarding.md) turned on |
+| They are deactivated | They are locked and their logins end. Reactivating them lifts it, but never an admin's lock |
 
-Groups are judged against the groups of the person's last token, with the pushed groups taken from SCIM: a group you do not push (an `Everyone` baseline, an admin group) keeps counting for them, and adding someone to a group never ends a login. Ending logins for a group removal needs the IdP check's stored logins (`--idp-token-key`); without it a deactivation still locks, but a group removal waits for the person's next sign-in. A lock stops everything immediately either way.
+Okta doesn't send deletions, so a deactivated person stays listed until you delete them or the [90-day clean-up](offboarding.md#deleting-the-record) does, if offboarding is on.
 
 ## Limits
 
-- **The token is a powerful secret.** Anyone holding it can create, lock, unlock and delete people (not grant roles). Rotate it like a database password; a wrong token is counted in `limen_scim_requests_total{outcome="unauthorized"}`.
-- A SCIM `userName` must match the name in the person's ID token (your `--username-claim`), ignoring case; it cannot be changed through SCIM.
-- Only what Okta sends is built: no bulk, sorting, `/Schemas` or `/ResourceTypes`, and only `userName eq` / `displayName eq` filters. Other IdPs differ in their PATCH shapes.
-- Bots are not provisioned through SCIM.
+Built for what Okta sends: no bulk operations, sorting or schema endpoints. Other providers may not work.

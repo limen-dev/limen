@@ -155,6 +155,11 @@ header.header {
 :root[data-theme='dark'] .sl-markdown-content a:has(> img[src*='mermaid-'][src*='.light.']),
 :root:not([data-theme='dark']) .sl-markdown-content a:has(> img[src*='mermaid-'][src*='.dark.']) { display: none; }
 
+/* Console screenshots: sync-docs.mjs writes a light and a dark copy, and only the one for the theme shows. */
+.sl-markdown-content img.shot { width: 100%; height: auto; border: 1px solid var(--lm-line-strong); border-radius: 12px; box-shadow: var(--lm-shadow); }
+:root[data-theme='dark'] .sl-markdown-content img.shot-light,
+:root:not([data-theme='dark']) .sl-markdown-content img.shot-dark { display: none; }
+
 /* Diagram frames */
 .diagram { background: #fff; border: 1px solid var(--lm-line); border-radius: 14px; padding: 1rem; box-shadow: var(--lm-shadow); }
 .diagram img { width: 100%; height: auto; display: block; }

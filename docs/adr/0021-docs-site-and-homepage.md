@@ -32,6 +32,7 @@ GitHub Pages is a reasonable place to **start**: free, deploys from the Actions 
 - **Tolerant URLs and a Limen 404.** `trailingSlash` is `ignore`, so `/docs` and `/docs/` both load in dev and preview (built pages keep the slash). `404.html` is the site's own page, which sends a missing-slash address to the right page and suggests the closest pages otherwise (#143).
 - **Fonts and scripts are self-hosted.** No analytics, no third-party requests.
 - **Update (2026-11-03): the repository is public and the site is live** at <https://limen-dev.github.io/limen> (`PUBLISH_SITE` is `true`, #138). The "private today" and "not published yet" lines above describe the position when they were written.
+- **Update (2026-12-22): the site is for people who use and run Limen.** The design, decision records, threat model, pentest plan and maintainer runbooks are no longer published there: they stay in the repository, and a short [Security page](../../website/src/content/docs/docs/security.md) links to them. Old addresses redirect. Guides say what a thing is for, how to use it and what to watch out for; the reasons behind it belong in the decision records.
 - **Still open (2026-11-03):** deploy guides after Phase 15 (#134), domain and redirects (#136). The quickstart in CI (#135) and the generated CLI reference (#133) are done.
 
 ## Consequences

@@ -50,10 +50,10 @@ pass "homepage console screenshots, under the Pages path"
 has "" "not yet been verified against real AWS, Google Cloud, Azure" || fail "homepage honesty statement"
 pass "homepage says what is unverified"
 for p in docs/ docs/quickstart/ docs/concepts/ docs/status/ docs/guides/databases/ docs/guides/access-requests/ docs/guides/console/ docs/guides/scim/ \
-         docs/runbooks/audit-verify/ docs/architecture/threat-model/ docs/architecture/adr/ docs/reference/policy/ pagefind/pagefind.js; do
+         docs/runbooks/audit-verify/ docs/security/ docs/architecture/adr/ docs/reference/policy/ pagefind/pagefind.js; do
   page "$p" >/dev/null || fail "$p"
 done
-pass "docs pages, guides, ADRs and the search index"
+pass "docs pages, guides, a redirect and the search index"
 has docs/guides/databases/ -i "unverified" || fail "the databases guide lost its unverified note"
 pass "guides keep their unverified labels"
 

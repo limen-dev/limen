@@ -1056,7 +1056,7 @@ async fn cloud_accounts_in_the_console(r: &Rig, admin: &mut Browser, dev: &mut B
     let detail = admin.get("/console/resources/orders-db").await.body;
     assert!(detail.contains("AWS · RDS"), "{detail}");
 
-    // To look at them in a browser (docs/runbooks/console.md).
+    // To look at them in a browser (docs/runbooks/console-testing.md).
     if let Ok(dir) = std::env::var("LIMEN_SAVE_CONSOLE_PAGES") {
         let connect = "/console/clouds/connect?cloud=azure&account=0a1b2c3d-0000-1111-2222-333344445999&worker=0a1b2c3d-0000-1111-2222-333344445556&labels=pool%3Dprod";
         for (page, path) in [

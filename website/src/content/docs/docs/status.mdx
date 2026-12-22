@@ -1,5 +1,5 @@
 ---
-title: What is built and what is verified
+title: What is verified
 description: The honest state of every capability, including what has not been tried against real cloud services.
 ---
 Limen is tested thoroughly against **local stand-ins**: Dex for the identity provider, containers for databases and brokers, a local S3 and KMS, a fake Datadog intake. **Nothing has been verified against real AWS, Okta, or Datadog yet.** Each gap below has a "Verify" issue in the [Real-environment verification milestone](https://github.com/limen-dev/limen/milestone/21).
@@ -27,7 +27,7 @@ Limen is tested thoroughly against **local stand-ins**: Dex for the identity pro
 | Offboarding from your IdP: deactivate someone and Limen ends their logins and sessions | <span class="chip ok">built</span> with Dex and a stand-in IdP | <span class="chip warn">unverified</span> with Okta, Entra or any hosted IdP ([guide](../guides/offboarding/)) |
 | SCIM pre-provisioning: people appear before their first sign-in | <span class="chip warn">unverified</span> | built against Okta's published SCIM 2.0 requests, never run against a real Okta ([guide](../guides/scim/)) |
 | AI agents working with a person's, a CI job's or a workload's login | <span class="chip ok">built</span>, workload tokens with a stand-in issuer | never run with a real agent runtime ([guide](../guides/ai-agents/)) |
-| Sessions marked with the agent that ran them, less access for agents, approval per action, MCP tools that connect | <span class="chip plan">planned</span> | [ADR-0032](../architecture/adr/0032-ai-agents-as-principals/) |
+| Sessions marked with the agent that ran them, less access for agents, approval per action, MCP tools that connect | <span class="chip plan">planned</span> | [ADR-0032](https://github.com/limen-dev/limen/blob/main/docs/adr/0032-ai-agents-as-principals.md) |
 | Bots: GitHub Actions, GitLab CI, any OIDC | <span class="chip ok">built</span> with a stand-in issuer | real CI tokens |
 | AWS IAM join for components and bots | <span class="chip plan">planned</span> | Phase 15 |
 | Access requests, approvals, break-glass | <span class="chip ok">built</span> | Slack and webhook notifiers against real endpoints |
@@ -67,4 +67,4 @@ Limen is tested thoroughly against **local stand-ins**: Dex for the identity pro
 - Compliance outcomes. Evidence packs help an audit; they are not a certification.
 - Anything on the roadmap. The roadmap says what is planned, and so does every page that mentions it.
 
-The source of truth is [design §14](../architecture/design/#14-assumptions-and-open-items) and the [roadmap milestones](https://github.com/limen-dev/limen/milestones).
+The source of truth is [design §14](https://github.com/limen-dev/limen/blob/main/docs/design.md#14-assumptions-and-open-items) and the [roadmap milestones](https://github.com/limen-dev/limen/milestones).

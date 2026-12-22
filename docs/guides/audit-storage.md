@@ -1,25 +1,19 @@
-# Audit storage: S3, Cloud Storage, Azure Blob Storage
+# Audit storage
 
-The control plane ships the audit trail and session recordings to one bucket. Where that is depends on your cloud ([ADR-0057](../adr/0057-google-cloud-and-azure.md)). The objects, the signed manifests and `limen audit verify` are the same everywhere.
+Limen sends its audit trail and session recordings to one bucket of yours. Set exactly one of these on the control plane:
 
-| Store | Flag (environment) | Signs in as |
-|---|---|---|
-| Amazon S3 | `--audit-s3-bucket` (`LIMEN_AUDIT_S3_BUCKET`) | the control plane's AWS role |
-| Google Cloud Storage | `--audit-gcs-bucket` (`LIMEN_AUDIT_GCS_BUCKET`) | its service account (Workload Identity) |
-| Azure Blob Storage | `--audit-azure-container` (`LIMEN_AUDIT_AZURE_CONTAINER`), as `<storage account>/<container>` | its managed identity (workload identity on AKS) |
-
-Set exactly one. `--audit-s3-prefix` and `--audit-s3-flush` apply to every store, despite their names. `--audit-s3-kms-key` is for S3 only and is refused with the others: give the bucket or the storage account a default customer-managed key instead.
-
-**Google Cloud and Azure are unverified:** they are tested against a local stand-in, not the real services.
-
-## Create the store
-
-| | |
+| Store | Flag |
 |---|---|
-| AWS | [S3](cloud-aws.md#audit-storage) |
-| Google Cloud | [Cloud Storage](cloud-google.md#audit-storage) |
-| Azure | [Blob Storage](cloud-azure.md#audit-storage) |
+| [Amazon S3](cloud-aws.md#audit-storage) | `--audit-s3-bucket` |
+| [Google Cloud Storage](cloud-google.md#audit-storage) | `--audit-gcs-bucket` |
+| [Azure Blob Storage](cloud-azure.md#audit-storage) | `--audit-azure-container`, as `<storage account>/<container>` |
 
-## Nothing is ever replaced
+The control plane signs in with its own cloud identity. The links show how to create the store and give it access.
 
-On Cloud Storage and Azure, Limen only creates objects and never replaces one, so a retention policy can't block it. If an upload's answer is lost, the retry finds the name taken and the batch goes under a name with its content hash, which its manifest records. The first object stays in the bucket without a manifest. That is expected, and the verifier does not count it.
+- `--audit-s3-prefix` and `--audit-s3-flush` apply to every store, despite their names.
+- `--audit-s3-kms-key` is for S3 only. Elsewhere, set a default key on the bucket.
+- **Use a retention policy.** Limen never deletes from the bucket, and on Google Cloud and Azure it never replaces an object either.
+
+Next: [verify the trail](../runbooks/audit-verify.md), and [choose how long to keep it](retention.md).
+
+**Unverified:** Google Cloud and Azure are tested with a local stand-in only.

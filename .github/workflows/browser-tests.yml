@@ -7,7 +7,7 @@ name: browser-tests
 # - Console: needs no running stack. The pages are fixtures captured from a dev stack
 #   (crates/limen-control-plane/tests/console-pages) and the CSS and scripts are the repository's
 #   own, so it runs on a pull request or push that touches them (Chromium and WebKit, quick).
-#   Regenerate the fixtures after changing a template: docs/runbooks/console.md.
+#   Regenerate the fixtures after changing a template: docs/runbooks/console-testing.md.
 # - Website: builds the site and serves it. Slow, so never on a pull request.
 # Weekly and by hand (gh workflow run browser-tests.yml) both run, with Firefox. Run from ci.yml
 # (github.workflow is then "ci") it is always the quick console run.

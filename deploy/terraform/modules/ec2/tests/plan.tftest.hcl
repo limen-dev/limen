@@ -55,7 +55,7 @@ run "plans_every_component" {
 }
 
 # Drain finishes inside the stop timeout and control planes keep an ephemeral spool
-# (docs/runbooks/scale-out.md); anything the caller sets in `environment` wins.
+# (docs/guides/scale-out.md); anything the caller sets in `environment` wins.
 run "drain_and_spool_defaults" {
   command = plan
 
