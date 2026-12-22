@@ -10,6 +10,8 @@ What still works when every control plane is down, and what to do.
 | Logins, the console, locks, approvals, policy changes | Unavailable | Unavailable |
 | Audit events | Queued on disk | Queued, until the [spool is full](audit-spool-full.md) |
 
+**Anyone whose login expires during the outage is out** until a control plane is back. Logins last an hour by default.
+
 The 5 minutes are a grace period: `LIMEN_POLICY_GRACE_SECS` on proxies, `LIMEN_POLICY_GRACE` on workers.
 
 ## Notice it
@@ -26,4 +28,4 @@ The 5 minutes are a grace period: `LIMEN_POLICY_GRACE_SECS` on proxies, `LIMEN_P
 
 **Must you stop someone during the outage?** You can't lock them. Stop the proxy or worker they connect through.
 
-**Will it last longer than the grace period?** You can raise the grace settings and restart. Locks and removed access then stay unnoticed for longer, so put it back afterwards.
+**Will it last longer than the grace period?** You can raise the grace settings and restart the proxies and workers, which ends their open sessions. Locks and removed access then stay unnoticed for longer, so put it back afterwards.

@@ -33,7 +33,7 @@ Point the name at the proxy's load balancer. **The load balancer must pass TCP t
 |---|---|---|
 | **A public certificate** (best) | Nothing | You can get one for the name |
 | **Your company's certificate** | Nothing | Your company CA is already on every laptop |
-| **Limen's own certificate** | `limen login --ca-file internal-ca.pem`, once | You can't get one yet |
+| **Limen's own certificate** | `limen login --ca-file internal-ca.pem`, once. The file isn't secret: send them the one from the [install](deploy.md#on-kubernetes), or on ECS from the `internal-ca` secret | You can't get one yet |
 
 To install the first two, see [the proxy's public certificate](deploy.md#the-proxys-public-certificate).
 

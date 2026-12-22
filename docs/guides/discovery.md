@@ -52,12 +52,16 @@ spec:
 
 | Field | Default | Meaning |
 |---|---|---|
-| `interval` | `5m` | How often to scan |
+| `interval` | `5m` | How often to scan, at least `1m` |
 | `auto_accept` | none | Label keys that may change without an admin |
 | `stale_after_cycles` | 3 | Refuse new sessions after this many scans without it |
 | `remove_after` | `7d` | Then remove it after this long |
 
 `accounts` differs by cloud: see [AWS](cloud-aws.md#connect-an-account), [Google Cloud](cloud-google.md#connect-an-account) and [Azure](cloud-azure.md#connect-an-account), which also list the permissions.
+
+**Deleting the document removes everything it found from your policy at once.** Nobody can reach those resources until you put it back.
+
+Before you add a Google Cloud or Azure document, upgrade the control plane and every worker. Versions that don't know the provider refuse the whole policy.
 
 ## What it finds
 

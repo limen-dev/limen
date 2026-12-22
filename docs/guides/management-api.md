@@ -7,13 +7,13 @@ It is a gRPC service, `limen.manage.v1.ManagementService`, on the proxy's addres
 ## Who can call it
 
 - **A person with `limen:admin`** can write anything.
-- **A bot with a `policy_writer` grant** can write only what the grant names, in its own namespace. It never needs to be an admin. See the [policy reference](../policy.md#delegated-writes-resource_profile-and-policy_writer).
+- **A bot with a `policy_writer` grant** can write only what the grant names, in its own namespace. It never needs to be an admin. Bots can't write `bot`, `discovery`, `resource_profile` or `policy_writer` documents. See the [policy reference](../policy.md#delegated-writes-resource_profile-and-policy_writer).
 
 ## Connect
 
 1. Open TLS to the proxy (TLS 1.2 or later, ALPN `h2`).
 2. Sign in as the bot, without a client certificate:
-   - `limen.v1.Auth/GetAuthConfig` returns the audience your token needs.
+   - `limen.v1.Auth/GetAuthConfig` returns the audience your token needs. The token must be under 15 minutes old, and works once.
    - Create an ECDSA P-256 key and a certificate request for it.
    - `limen.v1.Auth/BotLogin` takes the CI token and the request (DER), and returns a certificate that lasts up to an hour.
 3. Call the API on a new connection, with that certificate as the TLS client certificate.
@@ -36,7 +36,7 @@ It is a gRPC service, `limen.manage.v1.ManagementService`, on the proxy's addres
 - **`ownership.source`** names your writer, such as `terraform/payments-prod`. A document that another source owns can't be written.
 - **`etag`** stops you overwriting someone else's change. If it is stale, read again.
 - **`request_id`** makes retries safe. Send a new UUID for each write, and the same one when you retry it.
-- For a resource built from a profile, `effective_spec_json` holds the full result.
+- **`profile`** is required when a bot writes a resource. `spec_json` then holds only what the profile lets you set, and `effective_spec_json` returns the full result.
 
 ## Changes held for approval
 

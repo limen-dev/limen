@@ -56,7 +56,7 @@ limen ssh ubuntu@web-1 -- hostname
 | Message | What to do |
 |---|---|
 | `resource has no pinned host_key` | Add `host_key` |
-| `the target rejected the session certificate` | Check `TrustedUserCAKeys`, and that the login exists on the host |
+| `the target rejected the session certificate` | Check `TrustedUserCAKeys`, and that the login exists on the host. Some systems refuse an account disabled with `!` in `/etc/shadow`; use `*` |
 | `target host key doesn't match the pinned key` | The host changed, or the address points elsewhere. **Find out why** before you update the key |
 | `no worker is connected that can reach web-1` | No worker's labels match `worker_selector` |
 | `access denied to root@web-1` | Policy doesn't grant that login |

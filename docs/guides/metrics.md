@@ -19,7 +19,10 @@ Start with the rules in [`deploy/prometheus/alerts.yml`](../../deploy/prometheus
 | `limen_worker_sessions_active` / `limen_worker_sessions_max` | Over about 60%. [Add workers](scale-out.md) |
 | `limen_proxy_public_cert_expiry_timestamp_seconds` | Less than 14 days away |
 | `limen_ca_sign_errors_total` | Rising. Logins and SSH fail |
+| `limen_proxy_public_cert_reload_failures_total` | Rising. The proxy can't use the renewed certificate |
 | `limen_logins_total{outcome="denied"}` | A spike |
+| `limen_policy_shadow_days_left` | Close to 0. After that, [policy changes are refused](../policy.md#shadow-mode) |
+| `limen_console_projection_skipped_total` | Any. The console and search miss those events; the audit trail has them |
 | `limen_idp_checks_total{outcome="failed"}` | Rising. [Offboarding](offboarding.md) has stopped |
 | `limen_selftest_last_run_ok` | 0. A [control failed](controls-report.md) |
 
@@ -32,16 +35,14 @@ Start with the rules in [`deploy/prometheus/alerts.yml`](../../deploy/prometheus
 | `limen_proxy_tunnels` | | proxy |
 | `limen_worker_draining` | | worker |
 | `limen_worker_sessions_refused_total`, `limen_proxy_sessions_refused_total` | `reason` | worker, proxy |
-| `limen_proxy_public_cert_reload_failures_total` | | proxy |
 | `limen_audit_spool_bytes` | | all |
 | `limen_audit_shipped_total` | `consumer` | all |
 | `limen_audit_ocsf_events_total`, `limen_audit_ocsf_skipped_total` | | control plane |
 | `limen_audit_handoff_records_total` | `direction` | control plane |
-| `limen_console_projection_skipped_total` | | control plane |
 | `limen_retention_deleted_total` | `table` | control plane |
 | `limen_ca_sign_seconds` | `kind` | control plane |
 | `limen_api_request_seconds` | `service` | control plane |
-| `limen_policy_shadow_rules`, `limen_policy_shadow_days_left` | | control plane |
+| `limen_policy_shadow_rules` | | control plane |
 | `limen_policy_shadow_denies_total` | `role`, `rule` | proxy |
 | `limen_policy_shadow_events_dropped_total` | | proxy |
 | `limen_policy_replays_total` | | control plane |

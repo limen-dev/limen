@@ -35,13 +35,13 @@ That is `terminationGracePeriodSeconds` on Kubernetes and `stopTimeout` on ECS. 
 
 ## Control planes
 
-**Add one.** Give it its own id (`LIMEN_ID`, or the host name) and the same database, keys and audit settings. Check that `limen_control_plane_replicas` goes up by one. It gets traffic within about 5 minutes.
+**Add one.** Give it its own id (`LIMEN_ID`, or the host name) and the same database, keys and audit settings. Check that `limen_control_plane_replicas` goes up by one. It gets traffic within about 5 minutes (`--max-connection-age-secs`), as proxies and workers reconnect.
 
 **Remove one.** Send SIGTERM, and wait for `limen_control_plane_replicas` to recover before the next.
 
 **One was killed.** Restart it with the same id and volume. If it was `ephemeral`, [verify the audit trail](../runbooks/audit-verify.md) to see what was lost.
 
-**One is gone for good, but its volume is left.** Send its events through another:
+**One is gone for good, but its volume is left.** Mount the volume where nothing else uses it, with the control plane's environment, and send its events through another:
 
 ```sh
 limen-spool-adopt --dir /path/to/spool --expect-id control-plane-3
@@ -59,7 +59,7 @@ Give a proxy a volume if you can't accept losing audit events it hasn't sent.
 
 **Add one** with a [join token](../runbooks/worker-enrollment.md). Sessions go to the less loaded workers that can serve the resource.
 
-**Remove one** with SIGTERM. It takes no new sessions and waits for the open ones, up to its drain time. To end none, first wait for `limen_worker_sessions_active` to reach 0.
+**Remove one** with SIGTERM. It takes no new sessions and waits for the open ones, up to its drain time. **Then it ends the rest.** To end none, first wait for `limen_worker_sessions_active` to reach 0.
 
 A worker takes 200 sessions by default (`--max-sessions`). Add workers when `limen_worker_sessions_active / limen_worker_sessions_max` passes about 60%.
 

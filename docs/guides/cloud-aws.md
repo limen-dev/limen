@@ -106,7 +106,7 @@ For MSK, set `sasl: aws-msk-iam` to sign in with the worker's IAM role, or use S
 
 **Amazon MQ** works as in the [RabbitMQ guide](messaging.md#add-a-broker), with a password and the Amazon bundle as `--broker-ca-file`.
 
-**DocumentDB** works as in the [MongoDB guide](mongodb.md#add-a-server). Set `flavor: documentdb`, use the cluster endpoint and the AWS global bundle, and choose `auth: scram` (5.0), `scram_sha1` (4.0) or `aws` (5.0, IAM). Some `mongosh` helpers fail, because DocumentDB doesn't have every command.
+**DocumentDB** works as in the [MongoDB guide](mongodb.md#add-a-server). Set `flavor: documentdb`, use the cluster endpoint and the AWS global bundle, and choose `auth: scram` (5.0), `scram_sha1` (4.0) or `aws` (5.0, IAM, not for the primary user). DocumentDB has no certificate sign-in. Some `mongosh` helpers fail, because DocumentDB doesn't have every command.
 
 **OpenSearch Service** works as in the [search guide](search.md#add-a-cluster), with IAM instead of a login:
 
@@ -119,7 +119,7 @@ spec:
     # serverless: true        # for OpenSearch Serverless
 ```
 
-With fine-grained access control, map the worker's IAM role to an OpenSearch role. Everyone shares that one identity, so Limen's `classes` and `indices` are what separate people.
+With fine-grained access control, map the worker's IAM role to an OpenSearch role. Pass the [Amazon CA bundle](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/encryption-at-rest.html) as `--search-ca-file`. Everyone shares that one identity, so Limen's `classes` and `indices` are what separate people.
 
 ## CA keys
 
