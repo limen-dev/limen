@@ -17,18 +17,16 @@ const walk = (dir) =>
   });
 const pages = walk(dist).filter((f) => f.endsWith('.html'));
 
-// 1. Every guide and runbook in docs/ is published.
-for (const [src, out] of [['docs/guides', 'docs/guides'], ['docs/runbooks', 'docs/runbooks']]) {
-  for (const f of readdirSync(join(repo, src)).filter((f) => f.endsWith('.md') && f !== 'README.md')) {
-    if (!existsSync(join(dist, out, f.slice(0, -3), 'index.html'))) fail(`${src}/${f} is not on the site`);
-  }
-}
-
-// 1b. Every guide is in the sidebar. Publishing a page nobody can navigate to is how the SCIM guide went unlisted.
-// (Runbooks and decision records are generated into the sidebar, so only the guides are listed by hand.)
+// 1. Every guide and operator runbook in docs/ is published and in the sidebar. Publishing a page nobody can navigate
+// to is how the SCIM guide went unlisted. Runbooks for people working on Limen itself stay in the repository.
+const maintainers = ['README.md', 'ci-runners.md', 'console-testing.md', 'releasing.md', 'website-publishing.md'];
 const sidebar = readFileSync(join(site, 'astro.config.mjs'), 'utf8');
-for (const f of readdirSync(join(repo, 'docs/guides')).filter((f) => f.endsWith('.md') && f !== 'README.md')) {
-  if (!sidebar.includes(`'docs/guides/${f.slice(0, -3)}'`)) fail(`docs/guides/${f} is not in the sidebar (website/astro.config.mjs)`);
+for (const dir of ['docs/guides', 'docs/runbooks']) {
+  for (const f of readdirSync(join(repo, dir)).filter((f) => f.endsWith('.md') && !maintainers.includes(f))) {
+    const page = `${dir}/${f.slice(0, -3)}`;
+    if (!existsSync(join(dist, page, 'index.html'))) fail(`${page}.md is not on the site`);
+    if (!sidebar.includes(`'${page}'`)) fail(`${page}.md is not in the sidebar (website/astro.config.mjs)`);
+  }
 }
 
 // 2. No page loads anything from another origin (fonts, scripts, styles, images, frames).

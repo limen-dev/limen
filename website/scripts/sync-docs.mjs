@@ -14,30 +14,23 @@ const out = resolve(root, 'website', 'src', 'content', 'docs', 'docs');
 const GITHUB = 'https://github.com/limen-dev/limen';
 
 // Generated sections. Hand-written pages live beside them and are never touched.
+// 'architecture' is no longer published, and stays here so an old copy is removed.
 const generated = ['guides', 'runbooks', 'architecture', 'reference'];
 
-/** Short sidebar labels for pages whose H1 is too long for the sidebar. The page keeps its own title. */
+/** Sidebar labels for pages whose H1 is too long, or repeats its section. The page keeps its own title. */
 const SHORT = {
-  'guides/cli': 'The CLI',
-  'guides/databases': 'SQL databases',
-  'guides/mongodb': 'MongoDB',
-  'guides/search': 'OpenSearch and Elastic',
-  'guides/kubernetes': 'Kubernetes',
-  'guides/tcp': 'Raw TCP',
-  'guides/bots': 'CI bots',
-  'guides/ai-agents': 'AI agents',
-  'guides/management-api': 'Management API',
-  'guides/rollout': 'Roll out to your organisation',
   'guides/cloud': 'Overview',
-  'guides/cloud-aws': 'AWS',
-  'guides/cloud-google': 'Google Cloud',
-  'guides/cloud-azure': 'Azure',
-  'guides/deploy': 'Deploy Limen',
-  'guides/terraform': 'Terraform and OpenTofu',
-  'guides/policy-tooling': 'Policy tests and explain',
-  'runbooks/audit-verify': 'Verify the audit chain',
-  'architecture/components': 'Server programs',
+  'guides/databases': 'SQL databases',
+  'guides/search': 'OpenSearch, Elasticsearch',
+  'guides/okta': 'Identity provider',
+  'guides/rollout': 'Roll out Limen',
+  'guides/policy-tooling': 'Test and explain policy',
+  'guides/controls-report': 'Self-test',
+  'guides/retention': 'Retention',
 };
+
+/** Documents for people working on Limen itself. They stay in the repository, and links to them go to GitHub. */
+const MAINTAINERS = ['README.md', 'ci-runners.md', 'console-testing.md', 'releasing.md', 'website-publishing.md'];
 
 /** @type {Map<string, {slug: string, label?: string}>} repo-relative source -> page */
 const pages = new Map();
@@ -50,18 +43,10 @@ const listMd = (dir) => readdirSync(join(root, dir)).filter((f) => f.endsWith('.
 
 for (const f of listMd('docs/guides')) add(`docs/guides/${f}`, `guides/${f.slice(0, -3)}`);
 for (const f of listMd('docs/runbooks')) {
-  add(`docs/runbooks/${f}`, f === 'README.md' ? 'runbooks/index' : `runbooks/${f.slice(0, -3)}`);
+  if (!MAINTAINERS.includes(f)) add(`docs/runbooks/${f}`, `runbooks/${f.slice(0, -3)}`);
 }
-for (const f of listMd('docs/adr')) {
-  add(`docs/adr/${f}`, f === 'README.md' ? 'architecture/adr/index' : `architecture/adr/${f.slice(0, -3)}`);
-}
-add('docs/design.md', 'architecture/design');
-add('docs/components.md', 'architecture/components');
-add('docs/threat-model.md', 'architecture/threat-model');
-add('docs/pentest-plan.md', 'architecture/pentest-plan');
 add('docs/policy.md', 'reference/policy');
 add('docs/cli-reference.md', 'reference/cli', 'CLI reference');
-add('docs/diagrams/README.md', 'architecture/diagrams', 'Diagrams');
 add('deploy/compose/README.md', 'reference/compose-stack', 'Local stack (Compose)');
 // The deployment references: the chart README (values table from helm-docs) and each Terraform
 // module's and example's README (inputs and outputs from terraform-docs).
@@ -74,8 +59,11 @@ for (const e of ['complete', 'kubernetes']) {
   add(`deploy/terraform/examples/${e}/README.md`, `reference/deploy/terraform-example-${e}`, `Example: ${e}`);
 }
 
-// Pages written by hand (none are link targets yet).
-const handwritten = {};
+// Pages written by hand, as link targets for the documents in docs/.
+const handwritten = {
+  'website/src/content/docs/docs/status.mdx': 'status',
+  'website/src/content/docs/docs/security.md': 'security',
+};
 
 const routeOf = (slug) => `docs/${slug}`.replace(/\/index$/, '');
 
@@ -231,13 +219,11 @@ function transform(srcPath, page) {
 for (const dir of generated) rmSync(join(out, dir), { recursive: true, force: true });
 for (const [src, page] of pages) transform(src, page);
 
-// The diagrams page shows the SVGs, so they sit beside it and Astro bundles them. A second
-// copy in public/ is the full-size one the images link to.
+// The homepage and the mermaid pictures link to full-size copies in public/.
 const full = resolve(root, 'website', 'public', 'diagrams');
 rmSync(full, { recursive: true, force: true });
 mkdirSync(full, { recursive: true });
 for (const f of readdirSync(join(root, 'docs/diagrams')).filter((f) => f.endsWith('.svg'))) {
-  cpSync(join(root, 'docs/diagrams', f), join(out, 'architecture', f));
   cpSync(join(root, 'docs/diagrams', f), join(full, f));
 }
 // The full-size copies the mermaid pictures link to.

@@ -22,11 +22,19 @@ npm run preview              # serve dist/ (SITE_BASE=/limen/ npm run build to t
 | `src/styles/landing.css`, `src/scripts/landing.ts` | Styles for these pages, and the homepage-only interactions (hero, terminal replay, hash-chain demo, ⌘K palette) |
 | `src/styles/tokens.css` | The palette shared by the homepage and the docs |
 | `src/styles/docs.css` | Starlight restyled with those tokens |
-| `src/content/docs/docs/*.md(x)` | Pages written by hand: introduction, quickstart, concepts, status |
-| `scripts/sync-docs.mjs` | Publishes `docs/` and `deploy/compose/README.md` into the site at build time. The generated pages are git-ignored. Edit the source documents, not the copies |
+| `src/content/docs/docs/*.md(x)` | Pages written by hand: introduction, quickstart, how it works, security, status |
+| `scripts/sync-docs.mjs` | Publishes the guides, operator runbooks, references and `deploy/` READMEs into the site at build time. Design documents and maintainer runbooks stay in the repository. The generated pages are git-ignored. Edit the source documents, not the copies |
 | `scripts/check-links.mjs`, `scripts/check-site.mjs` | Fail the build on a broken link or anchor, a guide that is missing or not in the sidebar, a homepage screenshot with no file or no twin in the other theme, a third-party request, or a claim ADR-0031 forbids |
 | `scripts/console-shots.mjs`, `public/console/` | Retakes the console screenshots on the homepage (see below). The pictures are named `<tab id>-dark.jpg` and `-light.jpg`, and the tabs are `consolePages` in `src/pages/index.astro` |
-| `astro.config.mjs` | Sidebar and site settings. A new guide must be added to the sidebar |
+| `astro.config.mjs` | Sidebar, redirects and site settings. A new guide or runbook must be added to the sidebar; one that moves needs a redirect |
+
+## How to write a page
+
+- Open with one or two sentences: what this is for. Then the command or the YAML, then the rest.
+- One page, one task. Use the reader's words in headings: "Add a database", not "Resources".
+- Short sentences. Tables for choices and errors. Bold for what can hurt.
+- Leave out why it was built that way (that is for `docs/adr/`), how it was tested, and what a reader can't act on.
+- Say **Unverified** once, in one line near the top, and keep the detail on the status page.
 
 ## Rules for the copy
 
