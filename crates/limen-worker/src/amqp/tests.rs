@@ -560,6 +560,57 @@ async fn a_server_named_queue_belongs_to_the_session_that_declared_it() {
 }
 
 #[tokio::test]
+async fn a_passive_declare_does_not_make_another_sessions_queue_ours() {
+    // Read on everything, configure only on orders.*.
+    let mut rig = rig(vec![
+        grant(&[], &[MqClass::Read], &[]),
+        grant(&[], &[MqClass::Configure], &["orders.*"]),
+    ])
+    .await;
+    rig.client.open_channel(1).await;
+    // A passive declare needs any permission on the name: read will do.
+    let passive = Out::new()
+        .u16(0)
+        .shortstr("amq.gen-someone-else")
+        .u8(1)
+        .u32(0)
+        .finish();
+    rig.client.send(&Frame::method(1, 50, 10, &passive)).await;
+    let (_, c, m, args) = rig.client.recv_method().await;
+    assert_eq!((c, m), (50, 11));
+    assert_eq!(
+        Args::new(&args).shortstr().expect("name"),
+        "amq.gen-someone-else"
+    );
+    // Deleting it needs configure, which the role has only on orders.*.
+    let delete = Out::new()
+        .u16(0)
+        .shortstr("amq.gen-someone-else")
+        .u8(0)
+        .finish();
+    rig.client.send(&Frame::method(1, 50, 40, &delete)).await;
+    let (ch, c, m, _) = rig.client.recv_method().await;
+    assert_eq!(
+        (ch, c, m),
+        (1, 20, 40),
+        "the delete is refused: a passive declare doesn't make the queue ours"
+    );
+    settle().await;
+    assert!(!rig.broker.methods().contains(&(1, 50, 40)));
+
+    // A queue the server names for this session is still its own.
+    rig.client.open_channel(2).await;
+    let declare = Out::new().u16(0).shortstr("").u8(0).u32(0).finish();
+    rig.client.send(&Frame::method(2, 50, 10, &declare)).await;
+    let (_, c, m, _) = rig.client.recv_method().await;
+    assert_eq!((c, m), (50, 11));
+    let delete = Out::new().u16(0).shortstr("amq.gen-fake").u8(0).finish();
+    rig.client.send(&Frame::method(2, 50, 40, &delete)).await;
+    settle().await;
+    assert!(rig.broker.methods().contains(&(2, 50, 40)));
+}
+
+#[tokio::test]
 async fn a_method_the_worker_does_not_know_is_refused_not_relayed() {
     let mut rig = rig(vec![grant(&[], &[], &[])]).await;
     rig.client.open_channel(1).await;

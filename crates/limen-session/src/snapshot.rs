@@ -167,17 +167,6 @@ impl Restrictions {
         }
     }
 
-    /// The grants `username` holds right now, on any resource.
-    pub fn grants_of<'a>(
-        &'a self,
-        username: &'a str,
-        now_unix: i64,
-    ) -> impl Iterator<Item = &'a ActiveGrant> {
-        self.grants
-            .iter()
-            .filter(move |g| g.username == username && g.expires_at_unix > now_unix)
-    }
-
     /// Whether any of the grants a session was started under has ended
     /// (revoked, or past its deadline). The snapshot a session started from
     /// held every one of them, so a grant that is missing now has ended.
@@ -250,8 +239,12 @@ pub fn verify_snapshot(
         PolicySnapshot::decode(payload).map_err(|e| SessionError::Malformed(e.to_string()))?;
     let docs: Vec<limen_policy::Document> = serde_json::from_str(&snapshot.documents_json)
         .map_err(|e| SessionError::Malformed(e.to_string()))?;
+    // Built as the control plane built it: from stored documents. Checks
+    // added after a rule was applied (a bot rule now refused) are for the next
+    // apply; running them here refused every snapshot of such a policy, and
+    // proxies and workers went stale and denied everything.
     let policy =
-        Policy::from_documents(docs).map_err(|e| SessionError::Malformed(e.to_string()))?;
+        Policy::from_stored_documents(docs).map_err(|e| SessionError::Malformed(e.to_string()))?;
     let issued_at = OffsetDateTime::from_unix_timestamp(snapshot.issued_at_unix)
         .map_err(|e| SessionError::Malformed(e.to_string()))?;
     Ok(Snapshot {
@@ -659,6 +652,63 @@ mod tests {
         }
     }
 
+    /// The future-skew checks hold to the second, like the grant's: a snapshot
+    /// issued exactly `CLOCK_SKEW_SECS` ahead is accepted and held as fresh,
+    /// one second more is refused on arrival, and once held is never fresh.
+    #[tokio::test]
+    async fn the_future_skew_limit_holds_to_the_second() {
+        let (ca, cp, _) = setup().await;
+        let now = OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp())
+            .expect("whole seconds");
+        assert_eq!(CLOCK_SKEW_SECS, 120, "the skew this test pins");
+        let skew = time::Duration::seconds(CLOCK_SKEW_SECS);
+        let one = time::Duration::seconds(1);
+        let signed_at = |version, at| {
+            sign(
+                &cp,
+                version,
+                &Policy::default(),
+                &Restrictions::default(),
+                at,
+            )
+            .expect("sign")
+        };
+
+        let cache = PolicyCache::new(DEFAULT_GRACE, None);
+        match cache.update_at(&signed_at(1, now + skew + one), ca.cert_der(), now) {
+            Err(SessionError::Malformed(why)) => {
+                assert!(why.contains("121s in the future"), "{why}");
+            }
+            other => panic!("one second past the skew must be refused, got {other:?}"),
+        }
+        assert!(cache.latest().is_none(), "a refused snapshot is not held");
+
+        let edge = cache
+            .update_at(&signed_at(1, now + skew), ca.cert_der(), now)
+            .expect("exactly the skew is accepted");
+        assert_eq!(edge.version, 1);
+        assert_eq!(cache.fresh(now).expect("fresh at the skew").version, 1);
+
+        // Held (persisted by an older build, or the local clock moved back):
+        // its age is unknown, so one second beyond the skew is stale.
+        let ahead = verify_snapshot(&signed_at(2, now + skew + one), ca.cert_der()).expect("ok");
+        cache.set(ahead);
+        match cache.fresh(now) {
+            Err(SessionError::Stale {
+                age_secs,
+                grace_secs,
+            }) => assert_eq!((age_secs, grace_secs), (-121, 300)),
+            other => panic!("a held snapshot past the skew must be stale, got {other:?}"),
+        }
+        assert_eq!(
+            cache
+                .fresh(now + one)
+                .expect("back inside the skew")
+                .version,
+            2
+        );
+    }
+
     /// A persisted snapshot is only a cache: one that was tampered with on
     /// disk, signed by a component that may not sign policy, or signed under
     /// another CA is ignored. With nothing else held, the cache then has no
@@ -998,5 +1048,150 @@ mod tests {
         assert!(Restrictions::default().grant_ended(&ids, 1_000));
         // A session that used no grant never ends this way.
         assert!(!Restrictions::default().grant_ended(&[], 1_000));
+    }
+
+    /// A snapshot payload signed by a control plane, as the control plane
+    /// would build it, after `edit` has changed it.
+    fn signed_payload(cp: &EnvelopeSigner, edit: impl FnOnce(&mut PolicySnapshot)) -> Signed {
+        let mut snapshot = PolicySnapshot {
+            version: 2,
+            issued_at_unix: OffsetDateTime::now_utc().unix_timestamp(),
+            documents_json: "[]".into(),
+            locked_users: vec!["mallory@example.com".into()],
+            ..PolicySnapshot::default()
+        };
+        edit(&mut snapshot);
+        cp.sign(Purpose::PolicySnapshot, snapshot.encode_to_vec())
+            .expect("sign")
+    }
+
+    /// A correctly signed snapshot that doesn't hold a usable policy is
+    /// refused, not read as an empty one (which would allow nothing but also
+    /// carry no locks), and the cache keeps deciding from what it held:
+    /// a lock already received stays in force, on disk too.
+    #[tokio::test]
+    async fn a_policy_the_control_plane_loads_from_storage_verifies_too() {
+        let (ca, cp, _) = setup().await;
+        // A gitlab `environment` rule without `environment_protected`: applied
+        // before that was refused, so stored, and still loaded by the control
+        // plane (with a warning).
+        let docs = Policy::parse_yaml_documents([(
+            "b.yaml",
+            "kind: role\nversion: v1\nmetadata: { name: r }\nspec:\n  allow:\n    - resources: { kind: [ssh], labels: { \"*\": [\"*\"] } }\n      ssh: { logins: [ubuntu] }\n---\nkind: bot\nversion: v1\nmetadata: { name: b }\nspec:\n  roles: [r]\n  join:\n    method: gitlab\n    match: { project_path: acme/infra, environment: prod }\n",
+        )])
+        .expect("parses");
+        assert!(
+            Policy::from_documents(docs.clone()).is_err(),
+            "refused on apply"
+        );
+        let stored = Policy::from_stored_documents(docs).expect("loads from storage");
+        let now = OffsetDateTime::now_utc();
+        let signed = sign(&cp, 7, &stored, &Restrictions::default(), now).expect("sign");
+        let snapshot = verify_snapshot(&signed, ca.cert_der()).expect("proxies take it too");
+        assert_eq!(snapshot.version, 7);
+        assert!(snapshot.policy.role("r").is_some());
+    }
+
+    #[tokio::test]
+    async fn a_signed_snapshot_without_a_usable_policy_is_refused_and_changes_nothing() {
+        let (ca, cp, _) = setup().await;
+        let dir = std::env::temp_dir().join(format!("limen-snap-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("policy.snapshot");
+        let cache = PolicyCache::new(DEFAULT_GRACE, Some(path.clone()));
+        let held = signed_payload(&cp, |_| {});
+        cache.update(&held, ca.cert_der()).expect("a good snapshot");
+        let on_disk = std::fs::read(&path).expect("persisted");
+
+        // Two copies of one valid role: each parses, together they don't compile.
+        let role = Policy::parse_yaml([(
+            "r.yaml",
+            "kind: role\nversion: v1\nmetadata: {name: dev}\nspec:\n  allow:\n    - resources: { kind: [ssh] }\n      ssh: { logins: [ubuntu] }\n",
+        )])
+        .expect("a valid role");
+        let one = role.snapshot_documents();
+        let twice: Vec<_> = one.iter().chain(one.iter()).cloned().collect();
+        let duplicated = serde_json::to_string(&twice).expect("json");
+
+        let bad = [
+            (
+                "not a snapshot",
+                cp.sign(Purpose::PolicySnapshot, vec![0xff; 8])
+                    .expect("sign"),
+            ),
+            (
+                "documents that aren't JSON",
+                signed_payload(&cp, |s| {
+                    s.version = 3;
+                    s.documents_json = "not json".into();
+                }),
+            ),
+            (
+                "documents that aren't a list",
+                signed_payload(&cp, |s| {
+                    s.version = 3;
+                    s.documents_json = "{}".into();
+                }),
+            ),
+            (
+                "an unknown kind of document",
+                signed_payload(&cp, |s| {
+                    s.version = 3;
+                    s.documents_json =
+                        r#"[{"kind":"user","version":"v1","metadata":{"name":"a"},"spec":{}}]"#
+                            .into();
+                }),
+            ),
+            (
+                "documents that don't compile",
+                signed_payload(&cp, |s| {
+                    s.version = 3;
+                    s.documents_json = duplicated.clone();
+                }),
+            ),
+            (
+                "an issue time no clock can hold",
+                signed_payload(&cp, |s| {
+                    s.version = 3;
+                    s.issued_at_unix = i64::MAX;
+                }),
+            ),
+        ];
+        for (what, signed) in &bad {
+            assert!(
+                matches!(
+                    verify_snapshot(signed, ca.cert_der()),
+                    Err(SessionError::Malformed(_))
+                ),
+                "{what}: verify_snapshot must refuse it as malformed"
+            );
+            assert!(
+                matches!(
+                    cache.update(signed, ca.cert_der()),
+                    Err(SessionError::Malformed(_))
+                ),
+                "{what}: the cache must refuse it"
+            );
+            let latest = cache.latest().expect("still held");
+            assert_eq!(latest.version, 2, "{what}");
+            assert_eq!(
+                latest.restrictions.blocks("mallory@example.com", "l", "s"),
+                Some("user locked"),
+                "{what}: the lock stays"
+            );
+            assert_eq!(
+                std::fs::read(&path).expect("persisted"),
+                on_disk,
+                "{what}: the persisted snapshot is not replaced"
+            );
+        }
+        // The same documents once compile, so the case above fails for the
+        // duplicate and not for the role.
+        let single = signed_payload(&cp, |s| {
+            s.version = 3;
+            s.documents_json = serde_json::to_string(&one).expect("json");
+        });
+        assert_eq!(cache.update(&single, ca.cert_der()).expect("v3").version, 3);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -224,6 +224,7 @@ async fn serve_fake(mut stream: TcpStream, broker: FakeBroker, cluster: Cluster)
                 else {
                     return;
                 };
+                let big = vec![0u8; 1 << 20];
                 let mut w = Writer::new()
                     .i32(0)
                     .i16(0)
@@ -242,7 +243,7 @@ async fn serve_fake(mut stream: TcpStream, broker: FakeBroker, cluster: Cluster)
                             .i64(0)
                             .i32(-1)
                             .i32(-1)
-                            .bytes(b"");
+                            .bytes(if t.name.starts_with("big") { &big } else { b"" });
                     }
                 }
                 Some(w.finish())
@@ -693,6 +694,28 @@ async fn automatic_topic_creation_is_switched_off_unless_the_role_can_create_top
         *seen.last().expect("seen").body.last().expect("flag"),
         1,
         "an admin may auto-create"
+    );
+    // Admin on some topics is not admin on every topic: a topic the role
+    // only reads is not created as a side effect of asking about it.
+    let mut scoped = self::rig(vec![
+        grant(&[KafkaClass::Read], &[], &[]),
+        grant(&[KafkaClass::Admin], &["sandbox.*"], &[]),
+    ])
+    .await;
+    scoped.client.call(wire::api::METADATA, 4, &body).await;
+    let seen = scoped.brokers[0].seen(wire::api::METADATA);
+    assert_eq!(
+        *seen.last().expect("seen").body.last().expect("flag"),
+        0,
+        "admin on sandbox.* does not create orders.new"
+    );
+    let sandbox = Writer::new().i32(1).string("sandbox.new").i8(1).finish();
+    scoped.client.call(wire::api::METADATA, 4, &sandbox).await;
+    let seen = scoped.brokers[0].seen(wire::api::METADATA);
+    assert_eq!(
+        *seen.last().expect("seen").body.last().expect("flag"),
+        1,
+        "but it does create sandbox.new"
     );
 }
 
@@ -1203,4 +1226,60 @@ fn a_client_varying_names_cannot_grow_the_audit_window_state_without_bound() {
     );
     // A name already tracked keeps its own entry.
     assert!(d.touch(0, "topic-0", 1, now).is_none());
+}
+
+#[test]
+fn a_user_without_a_cloud_identity_is_refused_before_connecting() {
+    let target: BrokerTarget = serde_json::from_value(json!({
+        "endpoint": "acme.servicebus.windows.net:9093", "cloud": "azure",
+        "identities": { "app": { "client_id": "a", "object_id": "b" } },
+    }))
+    .expect("target");
+    let config = |user: &str| {
+        SessionConfig::new(
+            "s".into(),
+            "u".into(),
+            user.into(),
+            "events".into(),
+            target.clone(),
+            KafkaSlot::new(0, vec![1]),
+        )
+    };
+    let settings = Arc::new(Settings::default());
+    prepare(&settings, vec![], config("app")).expect("needs no password");
+    let err = prepare(&settings, vec![], config("other")).expect_err("not mapped");
+    assert!(err.to_string().contains("no cloud identity"), "{err}");
+}
+
+/// A consumer that stops reading makes the worker stop reading from the
+/// broker, instead of holding up to 512 MiB for it, and gets every response,
+/// in order, once it reads again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_stops_reading_pauses_the_broker() {
+    let mut rig = start(
+        vec![grant(&[KafkaClass::Read], &["big*"], &[])],
+        0,
+        &[41000, 41001, 41002],
+        |_| {},
+    )
+    .await;
+    let mut sent = Vec::new();
+    for _ in 0..100 {
+        sent.push(
+            rig.client
+                .send(wire::api::FETCH, 11, &fetch_body("big.topic"))
+                .await,
+        );
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let answered = rig.brokers[0].seen(wire::api::FETCH).len();
+    assert!(
+        (4..50).contains(&answered),
+        "the broker answered {answered} of 100 fetches of 1 MiB nobody read"
+    );
+    for id in sent {
+        let (got, body) = rig.client.recv().await;
+        assert_eq!(got, id);
+        assert!(body.len() > 1 << 20);
+    }
 }

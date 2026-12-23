@@ -19,7 +19,6 @@ use crate::pack::{FileEntry, Manifest, Verification, sha, verify_signed};
 
 pub const FORMAT: &str = "limen-controls/1";
 
-/// Printed in every report, inside the signature.
 /// The file name a downloaded report gets: `limen-controls-report-20261113T191502Z.json`.
 /// The time is when the run started, in UTC, with no colons so every filesystem takes it, and it
 /// sorts in the order the runs happened. The console and the CLI both use it.
@@ -39,6 +38,7 @@ pub fn report_file_name(started_at_unix: i64) -> String {
     }
 }
 
+/// Printed in every report, inside the signature.
 pub const ATTESTATION: &str = "This report is the control plane attesting to itself. The signature shows that a control plane the internal CA issued produced exactly these results; it does not show that the checks ran honestly, and it does not replace verifying the audit trail offline with `limen audit verify`.";
 
 /// Checks whose conditions are always met, so a report in which one was

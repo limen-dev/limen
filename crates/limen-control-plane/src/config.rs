@@ -1,6 +1,7 @@
 //! Control plane configuration. Every flag also reads from a `LIMEN_*`
 //! environment variable, which is how the containers are configured.
 
+use crate::store::StoreSpec;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -51,6 +52,7 @@ pub struct Config {
     #[arg(long, env = "LIMEN_DATABASE_URL", value_parser = parse_secret)]
     pub database_url: Secret<String>,
 
+    /// Where the CA keys are.
     #[arg(long, env = "LIMEN_CA_BACKEND", value_enum, default_value = "file")]
     pub ca_backend: CaBackend,
 
@@ -58,19 +60,21 @@ pub struct Config {
     #[arg(long, env = "LIMEN_CA_DIR", default_value = "/var/lib/limen/ca")]
     pub ca_dir: PathBuf,
 
-    /// KMS key ID or ARN for the internal CA (kms backend).
+    /// The internal CA's key. AWS KMS: a key ID or ARN. Google Cloud KMS: a key
+    /// version's resource name. Azure Key Vault: a key version's URL. The same
+    /// for the other three keys.
     #[arg(long, env = "LIMEN_KMS_INTERNAL_CA_KEY")]
     pub kms_internal_ca_key: Option<String>,
 
-    /// KMS key ID or ARN for the user CA (kms backend).
+    /// The user CA's key.
     #[arg(long, env = "LIMEN_KMS_USER_CA_KEY")]
     pub kms_user_ca_key: Option<String>,
 
-    /// KMS key ID or ARN for the SSH user CA, which targets trust (kms backend).
+    /// The SSH user CA's key, which targets trust.
     #[arg(long, env = "LIMEN_KMS_SSH_USER_CA_KEY")]
     pub kms_ssh_user_ca_key: Option<String>,
 
-    /// KMS key ID or ARN for the SSH host CA, which the CLI trusts (kms backend).
+    /// The SSH host CA's key, which the CLI trusts.
     #[arg(long, env = "LIMEN_KMS_SSH_HOST_CA_KEY")]
     pub kms_ssh_host_ca_key: Option<String>,
 
@@ -192,7 +196,7 @@ pub struct Config {
 
     /// How often a login is checked against the IdP (ADR-0047). `0s` turns
     /// the check off.
-    #[arg(long, env = "LIMEN_IDP_CHECK_INTERVAL", value_parser = parse_duration, default_value = "5m")]
+    #[arg(long, env = "LIMEN_IDP_CHECK_INTERVAL", value_parser = parse_duration_or_zero, default_value = "5m")]
     pub idp_check_interval: Duration,
 
     /// Delete the record of a person the IdP check disabled once they have
@@ -229,6 +233,14 @@ pub struct Config {
     #[arg(long, env = "LIMEN_IDP_CHECK_GRACE", value_parser = parse_duration, default_value = "1h")]
     pub idp_check_grace: Duration,
 
+    /// The mass-refusal brake (ADR-0061). When the IdP has just refused this
+    /// many people, out of the last four times as many checked, nobody else
+    /// is locked or logged out for it: an alert is raised and they are asked
+    /// about again, because a broken IdP client looks the same as everyone
+    /// leaving. At least 2; `0` turns the brake off.
+    #[arg(long, env = "LIMEN_IDP_MASS_REFUSAL", value_parser = parse_brake, default_value = "5")]
+    pub idp_mass_refusal: u32,
+
     /// Upper bound on user credential lifetime, whatever roles say.
     #[arg(long, env = "LIMEN_MAX_CERT_TTL", value_parser = parse_duration, default_value = "12h")]
     pub max_cert_ttl: Duration,
@@ -264,7 +276,18 @@ pub struct Config {
     #[arg(long, env = "LIMEN_AUDIT_S3_BUCKET")]
     pub audit_s3_bucket: Option<String>,
 
-    /// Key prefix inside the bucket, for example `limen/`.
+    /// Cloud Storage bucket for audit batches and session recordings, instead
+    /// of S3 (ADR-0057). Uses the identity the control plane runs as.
+    #[arg(long, env = "LIMEN_AUDIT_GCS_BUCKET")]
+    pub audit_gcs_bucket: Option<String>,
+
+    /// Azure Blob Storage container for audit batches and session recordings,
+    /// instead of S3: `<storage account>/<container>` (ADR-0057). Uses the
+    /// identity the control plane runs as.
+    #[arg(long, env = "LIMEN_AUDIT_AZURE_CONTAINER", value_parser = StoreSpec::parse_azure)]
+    pub audit_azure_container: Option<StoreSpec>,
+
+    /// Key prefix inside the bucket, for example `limen/`. Applies to every store.
     #[arg(long, env = "LIMEN_AUDIT_S3_PREFIX", default_value = "")]
     pub audit_s3_prefix: String,
 
@@ -291,6 +314,18 @@ pub struct Config {
     /// and hands the caller short-lived credentials. Needs `sts:AssumeRole`.
     #[arg(long, env = "LIMEN_AUDIT_VERIFIER_ROLE_ARN")]
     pub audit_verifier_role_arn: Option<String>,
+
+    /// Cloud Storage: the service account `limen audit verify` reads the bucket
+    /// as. The control plane impersonates it and hands the caller a short-lived
+    /// read-only token.
+    #[arg(long, env = "LIMEN_AUDIT_VERIFIER_SERVICE_ACCOUNT")]
+    pub audit_verifier_service_account: Option<String>,
+
+    /// Blob Storage: the client id of the managed identity `limen audit verify`
+    /// reads the container as. Give it read access to that container only: the
+    /// caller gets its token, and Azure, not Limen, decides how long it lasts.
+    #[arg(long, env = "LIMEN_AUDIT_VERIFIER_AZURE_CLIENT_ID")]
+    pub audit_verifier_azure_client_id: Option<String>,
 
     /// The S3 endpoint verifiers should use, if it differs from the control
     /// plane's own (a VPC endpoint for the control plane, a public one for
@@ -320,6 +355,15 @@ pub struct Config {
     /// the audit bucket's path-style setting.
     #[arg(long, env = "LIMEN_AUDIT_OCSF_S3_BUCKET")]
     pub audit_ocsf_s3_bucket: Option<String>,
+
+    /// Cloud Storage bucket for the OCSF projection, instead of S3.
+    #[arg(long, env = "LIMEN_AUDIT_OCSF_GCS_BUCKET")]
+    pub audit_ocsf_gcs_bucket: Option<String>,
+
+    /// Azure Blob Storage container for the OCSF projection, instead of S3:
+    /// `<storage account>/<container>`.
+    #[arg(long, env = "LIMEN_AUDIT_OCSF_AZURE_CONTAINER", value_parser = StoreSpec::parse_azure)]
+    pub audit_ocsf_azure_container: Option<StoreSpec>,
 
     /// S3 endpoint for the OCSF bucket, if it differs from `--audit-s3-endpoint`
     /// (another account or region, or an S3-compatible store in development).
@@ -421,8 +465,8 @@ pub struct Config {
     #[arg(long, env = "LIMEN_NOTIFY_WEBHOOK_URL", value_parser = parse_secret)]
     pub notify_webhook_url: Option<Secret<String>>,
 
-    /// Key for the `X-Limen-Signature` of the webhook:
-    /// `HMAC-SHA256(secret, timestamp "." body)`.
+    /// Key for the `X-Limen-Signature` of the webhook and of the break-glass
+    /// webhook: `HMAC-SHA256(secret, timestamp "." body)`.
     #[arg(long, env = "LIMEN_NOTIFY_WEBHOOK_SECRET", value_parser = parse_secret)]
     pub notify_webhook_secret: Option<Secret<String>>,
 
@@ -439,6 +483,30 @@ pub struct Config {
     /// Also send break-glass grants to this webhook (signed like the other).
     #[arg(long, env = "LIMEN_BREAK_GLASS_WEBHOOK_URL", value_parser = parse_secret)]
     pub break_glass_webhook_url: Option<Secret<String>>,
+
+    /// How long the database keeps what was done: recent events, SQL
+    /// statements, Kubernetes and web requests (ADR-0060). At least `1d`, at
+    /// most `--session-retention`; `0s` keeps them for ever. The audit sinks
+    /// have their own retention.
+    #[arg(long, env = "LIMEN_ACTIVITY_RETENTION", value_parser = parse_duration_or_zero, default_value = "30d")]
+    pub activity_retention: Duration,
+
+    /// How long the database keeps ended sessions, for the console, reports
+    /// and access reviews (ADR-0060). At least `90d`; `0s` keeps them for ever.
+    /// Recordings are in the audit bucket and are not touched.
+    #[arg(long, env = "LIMEN_SESSION_RETENTION", value_parser = parse_duration_or_zero, default_value = "400d")]
+    pub session_retention: Duration,
+
+    /// How long the database keeps finished access requests, grants, reviews,
+    /// overrides, lifted locks and self-test runs (ADR-0060). `0s` keeps them
+    /// for ever. An evidence pack can cover 400 days.
+    #[arg(long, env = "LIMEN_EVIDENCE_RETENTION", value_parser = parse_duration_or_zero, default_value = "400d")]
+    pub evidence_retention: Duration,
+
+    /// How long the database keeps decided policy changes (ADR-0060). `0s`
+    /// keeps them for ever.
+    #[arg(long, env = "LIMEN_POLICY_CHANGE_RETENTION", value_parser = parse_duration_or_zero, default_value = "90d")]
+    pub policy_change_retention: Duration,
 
     /// How long the console and `limen audit search` keep events and
     /// recording text searchable (ADR-0026). Older history stays in the sinks.
@@ -516,6 +584,14 @@ pub enum WideningApproval {
     All,
 }
 
+fn parse_brake(s: &str) -> Result<u32, String> {
+    match s.parse::<u32>() {
+        Ok(0) => Ok(0),
+        Ok(n @ 2..=1000) => Ok(n),
+        _ => Err("must be 2 to 1000 people, or 0 for no brake".to_owned()),
+    }
+}
+
 /// The rule when the IdP cannot be reached (ADR-0047).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum IdpCheckFailure {
@@ -525,8 +601,14 @@ pub enum IdpCheckFailure {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CaBackend {
+    /// Key files. Development only.
     File,
+    /// AWS KMS.
     Kms,
+    /// Google Cloud KMS.
+    GcpKms,
+    /// Azure Key Vault.
+    AzureKeyVault,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -547,7 +629,7 @@ pub struct StaticJoinToken {
 }
 
 #[allow(clippy::unnecessary_wraps)] // clap value parsers must return Result
-fn parse_secret(s: &str) -> Result<Secret<String>, String> {
+pub(crate) fn parse_secret(s: &str) -> Result<Secret<String>, String> {
     Ok(Secret::new(s.to_owned()))
 }
 
@@ -588,6 +670,7 @@ fn parse_static_token(s: &str) -> Result<StaticJoinToken, String> {
         }
         labels.insert(k, v).map_err(|e| e.to_string())?;
     }
+    labels.check_certifiable().map_err(|e| e.to_string())?;
     Ok(StaticJoinToken {
         kind: kind.to_owned(),
         token: Secret::new(token.to_owned()),
@@ -645,18 +728,110 @@ impl Config {
         Ok(())
     }
 
+    /// Where the audit trail and recordings go, if to a bucket.
+    #[must_use]
+    pub fn audit_store(&self) -> Option<StoreSpec> {
+        self.audit_s3_bucket
+            .clone()
+            .map(StoreSpec::S3)
+            .or_else(|| self.audit_gcs_bucket.clone().map(StoreSpec::Gcs))
+            .or_else(|| self.audit_azure_container.clone())
+    }
+
+    /// Where the OCSF projection goes, if anywhere.
+    #[must_use]
+    pub fn audit_ocsf_store(&self) -> Option<StoreSpec> {
+        self.audit_ocsf_s3_bucket
+            .clone()
+            .map(StoreSpec::S3)
+            .or_else(|| self.audit_ocsf_gcs_bucket.clone().map(StoreSpec::Gcs))
+            .or_else(|| self.audit_ocsf_azure_container.clone())
+    }
+
+    /// Refuses two stores for one trail, and S3 settings on another store:
+    /// ignoring a KMS key would store recordings without the key asked for.
+    pub fn check_stores(&self) -> Result<(), String> {
+        for (s3, gcs, azure, kms, what) in [
+            (
+                self.audit_s3_bucket.is_some(),
+                &self.audit_gcs_bucket,
+                self.audit_azure_container.is_some(),
+                self.audit_s3_kms_key.is_some(),
+                "audit",
+            ),
+            (
+                self.audit_ocsf_s3_bucket.is_some(),
+                &self.audit_ocsf_gcs_bucket,
+                self.audit_ocsf_azure_container.is_some(),
+                self.audit_ocsf_s3_kms_key.is_some(),
+                "audit-ocsf",
+            ),
+        ] {
+            if [s3, gcs.is_some(), azure]
+                .into_iter()
+                .filter(|set| *set)
+                .count()
+                > 1
+            {
+                return Err(format!(
+                    "set only one of --{what}-s3-bucket, --{what}-gcs-bucket and --{what}-azure-container"
+                ));
+            }
+            if kms && (gcs.is_some() || azure) {
+                return Err(format!(
+                    "--{what}-s3-kms-key is for S3; on Cloud Storage and Blob Storage set the bucket's default key"
+                ));
+            }
+            let name_ok = |n: &str| {
+                (3..=222).contains(&n.len())
+                    && n.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b)
+                    })
+            };
+            if let Some(bad) = gcs.as_deref().filter(|n| !name_ok(n)) {
+                return Err(format!("{bad:?} is not a Cloud Storage bucket name"));
+            }
+        }
+        let ocsf = self.audit_ocsf_store();
+        if ocsf.is_some() && !matches!(ocsf, Some(StoreSpec::S3(_))) && ocsf == self.audit_store() {
+            return Err("the OCSF bucket must not be the audit bucket: whoever reads the SIEM feed would be able to read recordings".into());
+        }
+        Ok(())
+    }
+
     /// Refuses OCSF settings that would weaken the audit bucket's protection
     /// or could never take effect (ADR-0049).
     pub fn check_ocsf(&self) -> Result<(), String> {
-        let Some(bucket) = &self.audit_ocsf_s3_bucket else {
-            if self.audit_ocsf_s3_kms_key.is_some()
+        if self.audit_ocsf_store().is_none()
+            && (self.audit_ocsf_s3_kms_key.is_some()
                 || self.audit_ocsf_s3_endpoint.is_some()
-                || !self.audit_ocsf_s3_prefix.is_empty()
-            {
-                return Err("the other --audit-ocsf-s3-* flags need --audit-ocsf-s3-bucket".into());
-            }
+                || !self.audit_ocsf_s3_prefix.is_empty())
+        {
+            return Err("the other --audit-ocsf-s3-* flags need --audit-ocsf-s3-bucket".into());
+        }
+        if let Some(bucket) = &self.audit_ocsf_s3_bucket {
+            self.check_ocsf_s3(bucket)?;
+        }
+        if self.audit_ocsf_store().is_none() {
             return Ok(());
-        };
+        }
+        let prefix = &self.audit_ocsf_s3_prefix;
+        if prefix.starts_with('/') || (!prefix.is_empty() && !prefix.ends_with('/')) {
+            return Err(
+                "--audit-ocsf-s3-prefix must be empty, or end in `/` and not start with one".into(),
+            );
+        }
+        if self.audit_ocsf_max_lag_bytes >= self.audit_spool_max_bytes {
+            return Err(format!(
+                "--audit-ocsf-max-lag-bytes ({}) must be below --audit-spool-max-bytes ({}), or the OCSF sink could still fill the spool",
+                self.audit_ocsf_max_lag_bytes, self.audit_spool_max_bytes
+            ));
+        }
+        Ok(())
+    }
+
+    /// The OCSF bucket and key must not be the audit trail's.
+    fn check_ocsf_s3(&self, bucket: &str) -> Result<(), String> {
         if bucket.trim().is_empty() {
             return Err("--audit-ocsf-s3-bucket is empty".into());
         }
@@ -702,18 +877,6 @@ impl Config {
                 "--audit-ocsf-s3-kms-key must not be the audit KMS key: it also protects recordings"
                     .into(),
             );
-        }
-        let prefix = &self.audit_ocsf_s3_prefix;
-        if prefix.starts_with('/') || (!prefix.is_empty() && !prefix.ends_with('/')) {
-            return Err(
-                "--audit-ocsf-s3-prefix must be empty, or end in `/` and not start with one".into(),
-            );
-        }
-        if self.audit_ocsf_max_lag_bytes >= self.audit_spool_max_bytes {
-            return Err(format!(
-                "--audit-ocsf-max-lag-bytes ({}) must be below --audit-spool-max-bytes ({}), or the OCSF sink could still fill the spool",
-                self.audit_ocsf_max_lag_bytes, self.audit_spool_max_bytes
-            ));
         }
         Ok(())
     }
@@ -761,8 +924,13 @@ impl Config {
                 url: url.clone(),
                 secret: self.notify_webhook_secret.clone(),
             });
-        } else if self.notify_webhook_secret.is_some() {
-            return Err("--notify-webhook-secret needs --notify-webhook-url".into());
+        } else if self.notify_webhook_secret.is_some() && self.break_glass_webhook_url.is_none() {
+            // The secret also signs the break-glass webhook, so either URL
+            // gives it a use.
+            return Err(
+                "--notify-webhook-secret needs --notify-webhook-url or --break-glass-webhook-url"
+                    .into(),
+            );
         }
         if let Some(url) = &self.notify_slack_url {
             check("--notify-slack-url", url)?;
@@ -824,6 +992,11 @@ mod tests {
         assert!(parse_static_token("worker:short").is_err());
         assert!(parse_static_token("admin:0123456789abcdef0123456789abcdef").is_err());
         assert!(parse_static_token("worker:0123456789abcdef0123456789abcdef:BAD=x").is_err());
+        // The CA cannot sign an empty label value, so the token is refused
+        // at startup rather than failing every enrollment.
+        let err = parse_static_token("worker:0123456789abcdef0123456789abcdef:pool=dev;az=")
+            .expect_err("empty value");
+        assert!(err.contains("\"az\" needs a value"), "{err}");
     }
 
     #[test]
@@ -882,6 +1055,51 @@ mod tests {
     }
 
     #[test]
+    fn webhook_secret_signs_a_break_glass_only_webhook() {
+        use crate::access::notify::Target;
+        let only_bg = parse_with(&[
+            "--break-glass-webhook-url=https://hooks.example/bg",
+            "--notify-webhook-secret=s3cret",
+        ])
+        .expect("parses");
+        let cfg = only_bg
+            .notify_config()
+            .expect("a break-glass webhook uses the secret");
+        assert!(cfg.targets.is_empty());
+        assert!(matches!(
+            cfg.break_glass_targets.as_slice(),
+            [Target::Webhook {
+                secret: Some(_),
+                ..
+            }]
+        ));
+        let orphan = parse_with(&["--notify-webhook-secret=s3cret"]).expect("parses");
+        let err = orphan.notify_config().expect_err("no webhook to sign");
+        assert!(err.contains("--notify-webhook-secret needs"), "{err}");
+    }
+
+    #[test]
+    fn idp_check_interval_zero_turns_the_check_off() {
+        // docs/guides/offboarding.md: "`0s` turns the check off".
+        let off = parse_with(&["--idp-check-interval=0s"]).expect("0s parses");
+        assert!(off.idp_check_interval.is_zero());
+        assert!(!crate::idp_check::enabled(&off));
+        let on = parse_with(&[]).expect("defaults");
+        assert_eq!(on.idp_check_interval, Duration::from_mins(5));
+        assert!(parse_with(&["--idp-check-interval=0x"]).is_err());
+    }
+
+    #[test]
+    fn the_mass_refusal_brake_is_on_by_default_and_never_one_person() {
+        assert_eq!(parse_with(&[]).expect("defaults").idp_mass_refusal, 5);
+        let off = parse_with(&["--idp-mass-refusal=0"]).expect("0 is off");
+        assert_eq!(off.idp_mass_refusal, 0);
+        for bad in ["1", "1001", "x"] {
+            assert!(parse_with(&[&format!("--idp-mass-refusal={bad}")]).is_err());
+        }
+    }
+
+    #[test]
     fn default_cert_ttl_is_an_hour_and_at_most_the_max() {
         let ok = parse_with(&[]).expect("defaults");
         assert_eq!(ok.default_cert_ttl, Duration::from_hours(1));
@@ -893,6 +1111,38 @@ mod tests {
         let over = parse_with(&["--default-cert-ttl=2h", "--max-cert-ttl=1h"]).expect("parses");
         let err = over.check_cert_ttls().expect_err("above the max");
         assert!(err.contains("--default-cert-ttl"), "{err}");
+    }
+
+    #[test]
+    fn one_store_per_trail_and_no_s3_settings_on_another() {
+        let check = |extra: &[&str]| {
+            let c = parse_with(extra).expect("parses");
+            c.check_stores().and_then(|()| c.check_ocsf())
+        };
+        let azure = "--audit-azure-container=acmeaudit/trail";
+        assert!(check(&["--audit-gcs-bucket=acme-audit"]).is_ok());
+        assert!(check(&[azure]).is_ok());
+        assert!(check(&[azure, "--audit-ocsf-azure-container=acmeaudit/siem"]).is_ok());
+        assert!(check(&["--audit-ocsf-gcs-bucket=siem", "--audit-ocsf-s3-prefix=x/"]).is_ok());
+        for (bad, why) in [
+            (vec![azure, "--audit-s3-bucket=a"], "only one"),
+            (vec![azure, "--audit-s3-kms-key=k"], "is for S3"),
+            (vec!["--audit-gcs-bucket=a/../b"], "not a Cloud Storage"),
+            (
+                vec![azure, "--audit-ocsf-azure-container=acmeaudit/trail"],
+                "must not be the audit bucket",
+            ),
+            (
+                vec!["--audit-gcs-bucket=one", "--audit-ocsf-gcs-bucket=one"],
+                "must not be the audit bucket",
+            ),
+        ] {
+            let err = check(&bad).expect_err(why);
+            assert!(err.contains(why), "{why}: {err}");
+        }
+        for bad in ["trail", "Acme/trail", "acmeaudit/a/b", "acmeaudit/"] {
+            assert!(parse_with(&[&format!("--audit-azure-container={bad}")]).is_err());
+        }
     }
 
     #[test]

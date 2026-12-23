@@ -125,7 +125,7 @@ impl WorkerTunnel for Forwarder {
                 NoWorker::Full => {
                     Status::resource_exhausted(format!("no capacity: {worker_id} is full"))
                 }
-                NoWorker::None => Status::unavailable(format!("no tunnel to {worker_id} here")),
+                NoWorker::None => limen_tunnel::refusal::no_tunnel(&worker_id),
             })?;
         // The worker verifies the grant inside the stream; this proxy only relays.
         let inbound = request.into_inner().map_while(Result::ok);
@@ -184,6 +184,15 @@ impl PeerState {
             .map(|(_, channel)| channel.clone())
     }
 
+    /// Read the registry again for the next session: a peer didn't hold a
+    /// tunnel it lists.
+    pub(crate) fn forget_tunnels(&self) {
+        *self
+            .tunnels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
     /// Drop every cached channel, so the next session to a peer dials with the
     /// current certificate. Sessions already open keep their own clone.
     pub(crate) fn forget_channels(&self) {
@@ -206,25 +215,23 @@ pub(crate) struct Remote {
 
 /// Find a worker whose labels satisfy `accept` and that is not in
 /// `exclude`, held by another proxy, chosen by [`p2c`] on the load the
-/// holding proxies last reported.
+/// holding proxies last reported. `gone` holds the (proxy, worker) pairs
+/// that turned out not to have a tunnel.
 pub(crate) async fn find(
     proxy: &Proxy,
     accept: impl Fn(&std::collections::BTreeMap<String, String>) -> bool,
     exclude: &[String],
+    gone: &[(String, String)],
 ) -> Result<Result<Remote, NoWorker>, Status> {
     let tunnels = registry(proxy).await?;
     let candidates: Vec<&PeerTunnel> = tunnels
         .iter()
         .filter(|t| {
-            !t.peer_address.is_empty()
-                && !exclude.contains(&t.worker_id)
-                && accept(
-                    &t.worker_labels
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect(),
-                )
+            !gone
+                .iter()
+                .any(|(proxy, worker)| *proxy == t.proxy_id && *worker == t.worker_id)
         })
+        .filter(|t| eligible(t, &accept, exclude, |id| is_revoked(proxy, id)))
         .collect();
     if candidates.is_empty() {
         return Ok(Err(NoWorker::None));
@@ -249,6 +256,27 @@ pub(crate) async fn find(
         proxy_id: pick.proxy_id.clone(),
         channel,
     }))
+}
+
+/// Whether a worker held by a peer may take this session. The registry list
+/// is cached for [`REGISTRY_CACHE`], so a worker revoked since then is still
+/// in it: the snapshot's revocations are checked here, before a grant is
+/// signed for it, not only by `must_end` once the session is open.
+fn eligible(
+    t: &PeerTunnel,
+    accept: impl Fn(&std::collections::BTreeMap<String, String>) -> bool,
+    exclude: &[String],
+    revoked: impl Fn(&str) -> bool,
+) -> bool {
+    !t.peer_address.is_empty()
+        && !exclude.contains(&t.worker_id)
+        && !revoked(&t.worker_id)
+        && accept(
+            &t.worker_labels
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        )
 }
 
 fn peer_load(t: &PeerTunnel) -> Load {
@@ -406,6 +434,139 @@ mod tests {
         // The peer moved: dial the new address instead of the stale one.
         assert!(PeerState::cached_channel(&channels, "p1", "10.0.0.2:3443").is_none());
         assert!(PeerState::cached_channel(&channels, "p2", "10.0.0.1:3443").is_none());
+    }
+
+    async fn ca(purpose: limen_ca::CaPurpose) -> limen_ca::CertificateAuthority {
+        limen_ca::CertificateAuthority::create_self_signed(
+            purpose,
+            Arc::new(limen_ca::FileSigner::generate().expect("key")),
+        )
+        .await
+        .expect("ca")
+    }
+
+    fn csr() -> Vec<u8> {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
+        rcgen::CertificateParams::default()
+            .serialize_request(&key)
+            .expect("csr")
+            .der()
+            .to_vec()
+    }
+
+    async fn component(
+        ca: &limen_ca::CertificateAuthority,
+        kind: ComponentKind,
+        id: &str,
+    ) -> CertificateDer<'static> {
+        ca.issue_component(limen_ca::ComponentCertRequest {
+            csr_der: csr(),
+            kind,
+            id: id.into(),
+            dns_names: vec!["localhost".into()],
+            labels: std::collections::BTreeMap::new(),
+            ttl: Duration::from_secs(600),
+        })
+        .await
+        .expect("issue")
+        .der
+    }
+
+    /// The client side of peering trusts exactly one peer: a proxy
+    /// certificate from the internal CA carrying the ID the registry named.
+    /// Anything else (another proxy, a worker, a user, a foreign CA) must
+    /// fail the handshake, whatever host name was dialled.
+    #[tokio::test]
+    async fn the_peer_verifier_accepts_only_the_expected_proxy() {
+        use limen_ca::CaPurpose;
+        let internal = ca(CaPurpose::Internal).await;
+        let rogue = ca(CaPurpose::Internal).await;
+        let users = ca(CaPurpose::UserX509).await;
+        let verifier = PeerVerifier {
+            internal_ca: internal.cert_der().clone(),
+            expected_id: "proxy-2".into(),
+            provider: limen_tunnel::tls::provider(),
+        };
+        let check = |cert: &CertificateDer<'_>| {
+            verifier.verify_server_cert(
+                cert,
+                &[],
+                &ServerName::try_from("peer.limen.invalid").expect("name"),
+                &[],
+                UnixTime::now(),
+            )
+        };
+
+        let expected = component(&internal, ComponentKind::Proxy, "proxy-2").await;
+        check(&expected).expect("the expected peer is accepted");
+
+        let refused = [
+            (
+                "another proxy",
+                component(&internal, ComponentKind::Proxy, "proxy-3").await,
+            ),
+            (
+                "a worker with the expected id",
+                component(&internal, ComponentKind::Worker, "proxy-2").await,
+            ),
+            (
+                "the control plane",
+                component(&internal, ComponentKind::ControlPlane, "proxy-2").await,
+            ),
+            (
+                "the expected id from a foreign CA",
+                component(&rogue, ComponentKind::Proxy, "proxy-2").await,
+            ),
+        ];
+        for (what, cert) in &refused {
+            assert!(check(cert).is_err(), "{what} must be refused");
+        }
+
+        let user = users
+            .issue_user(limen_ca::UserCertRequest {
+                csr_der: csr(),
+                username: "proxy-2".into(),
+                roles: vec![],
+                login_id: uuid::Uuid::now_v7(),
+                ttl: Duration::from_secs(60),
+                ci: None,
+            })
+            .await
+            .expect("issue user");
+        assert!(check(&user.der).is_err(), "a user certificate is refused");
+        assert!(
+            check(&CertificateDer::from(vec![0x30, 0x03, 0x02, 0x01, 0x01])).is_err(),
+            "garbage is refused"
+        );
+    }
+
+    #[test]
+    fn a_revoked_worker_held_by_a_peer_is_never_chosen() {
+        let tunnel = |id: &str| PeerTunnel {
+            worker_id: id.into(),
+            proxy_id: "p1".into(),
+            peer_address: "10.0.0.1:3443".into(),
+            ..PeerTunnel::default()
+        };
+        let any = |_: &std::collections::BTreeMap<String, String>| true;
+        let none_revoked = |_: &str| false;
+        let w2_revoked = |id: &str| id == "w2";
+        assert!(eligible(&tunnel("w1"), any, &[], none_revoked));
+        assert!(eligible(&tunnel("w2"), any, &[], none_revoked));
+        assert!(eligible(&tunnel("w1"), any, &[], w2_revoked));
+        assert!(!eligible(&tunnel("w2"), any, &[], w2_revoked));
+        assert!(!eligible(&tunnel("w1"), any, &["w1".into()], none_revoked));
+        assert!(!eligible(
+            &tunnel("w1"),
+            |_: &std::collections::BTreeMap<String, String>| false,
+            &[],
+            none_revoked
+        ));
+        let unreachable = PeerTunnel {
+            peer_address: String::new(),
+            ..tunnel("w1")
+        };
+        assert!(!eligible(&unreachable, any, &[], none_revoked));
     }
 
     #[tokio::test]

@@ -92,6 +92,12 @@ pub enum AdminCommand {
         #[arg(long, default_value = "limen-evidence.json")]
         out: PathBuf,
     },
+    /// Set up discovery for a whole cloud account: writes Terraform for read-only
+    /// access, and the discovery document.
+    Connect {
+        #[command(subcommand)]
+        cloud: super::connect_cloud::ConnectCommand,
+    },
     /// Resources workers found in a cloud account, waiting for you.
     Discovery {
         #[command(subcommand)]
@@ -135,7 +141,22 @@ pub enum DiscoveryCommand {
     },
     /// Make a discovered resource (or its pending change) real.
     Accept {
-        key: String,
+        /// The key, from `limen admin discovery status`.
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        key: Option<String>,
+        /// Every new resource that is waiting. Changes to accepted ones still
+        /// need a look each.
+        #[arg(long)]
+        all: bool,
+        /// With --all: only what this discovery document found.
+        #[arg(long, requires = "all")]
+        document: Option<String>,
+        /// With --all: only this source (ec2, rds, gke, ...).
+        #[arg(long, requires = "all")]
+        source: Option<String>,
+        /// With --all: don't ask.
+        #[arg(long, requires = "all")]
+        yes: bool,
         #[arg(long)]
         note: Option<String>,
     },
@@ -174,6 +195,10 @@ pub enum TokenCommand {
 
 #[allow(clippy::too_many_lines)] // one arm per command
 pub async fn run(proxy: Option<&str>, command: AdminCommand) -> anyhow::Result<()> {
+    // Only writes files, so it needs no login.
+    if let AdminCommand::Connect { cloud } = &command {
+        return super::connect_cloud::run(cloud);
+    }
     let (_, channel) = api::authenticated(proxy)?;
     let mut admin = AdminClient::new(channel);
     match command {
@@ -360,6 +385,8 @@ pub async fn run(proxy: Option<&str>, command: AdminCommand) -> anyhow::Result<(
         AdminCommand::Evidence { from, to, out } => {
             super::review::evidence(proxy, &from, &to, &out).await?;
         }
+        // Answered before signing in.
+        AdminCommand::Connect { cloud } => super::connect_cloud::run(&cloud)?,
         AdminCommand::Discovery { command } => discovery(&mut admin, command).await?,
         AdminCommand::Grants { all, json } => super::access::grants(proxy, all, json).await?,
         AdminCommand::RevokeGrant { request_id, reason } => {
@@ -374,6 +401,11 @@ pub async fn run(proxy: Option<&str>, command: AdminCommand) -> anyhow::Result<(
     Ok(())
 }
 
+/// The cloud and service a discovery source stands for.
+fn origin(source: &str) -> Option<limen_policy::origin::Origin> {
+    limen_policy::discovery::Source::parse(source).map(Into::into)
+}
+
 /// Discovered resources.
 async fn discovery(
     admin: &mut AdminClient<crate::api::Channel>,
@@ -382,19 +414,35 @@ async fn discovery(
     use limen_proto::v1::ListDiscoveredRequest;
     match command {
         DiscoveryCommand::Status { state, json } => {
-            let items = admin
+            let listed = admin
                 .list_discovered(ListDiscoveredRequest {
                     state: state.unwrap_or_default(),
                 })
                 .await
                 .map_err(|s| api::status_error(&s))?
-                .into_inner()
-                .items;
+                .into_inner();
+            let items = listed.items;
+            for scan in &listed.scans {
+                for e in &scan.errors {
+                    let at = [&e.account, &e.region, &e.source]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    ui::warn(&format!(
+                        "{} ({}): {at}: {}",
+                        scan.document, scan.worker, e.message
+                    ));
+                }
+            }
             if json {
                 let v: Vec<_> = items
                     .iter()
                     .map(|i| serde_json::json!({
                         "key": i.key, "name": i.name, "kind": i.kind, "state": i.state, "labels": i.labels,
+                        "provider": origin(&i.source).map(|o| o.provider.as_str()), "source": i.source,
+                        "account": i.account, "region": i.region,
                         "target": i.target, "change_pending": i.change_pending, "changes": i.changes,
                         "blockers": i.blockers, "document": i.document,
                     }))
@@ -406,7 +454,7 @@ async fn discovery(
                 ui::info("Nothing discovered yet.");
                 return Ok(());
             }
-            let rows: Vec<[String; 5]> = items
+            let rows: Vec<[String; 6]> = items
                 .iter()
                 .map(|i| {
                     let state = match (i.state.as_str(), i.change_pending) {
@@ -431,26 +479,131 @@ async fn discovery(
                     [
                         ui::bold(&i.name),
                         ui::kind_label(&i.kind),
+                        origin(&i.source).map_or_else(|| i.source.clone(), |o| o.to_string()),
                         state,
                         ui::dim(&i.key),
                         note,
                     ]
                 })
                 .collect();
-            ui::print_table(["name", "kind", "state", "key", "labels"], &rows);
+            ui::print_table(["name", "kind", "cloud", "state", "key", "labels"], &rows);
             for i in items.iter().filter(|i| i.change_pending) {
                 for c in &i.changes {
                     anstream::println!("  {} {}", ui::bold(&i.name), c);
                 }
             }
-            ui::hint("Accept with `limen admin discovery accept <key>`.");
+            ui::hint(
+                "Accept with `limen admin discovery accept <key>`, or everything new with `--all`.",
+            );
         }
-        DiscoveryCommand::Accept { key, note } => {
+        DiscoveryCommand::Accept {
+            key: Some(key),
+            note,
+            ..
+        } => {
             review_discovered(admin, &key, note, true).await?;
         }
+        DiscoveryCommand::Accept {
+            document,
+            source,
+            yes,
+            note,
+            ..
+        } => accept_all(admin, document, source, yes, note).await?,
         DiscoveryCommand::Reject { key, note } => {
             review_discovered(admin, &key, note, false).await?;
         }
+    }
+    Ok(())
+}
+
+/// Accept every new resource that can be. Each accept is for what was listed
+/// here: one that changes meanwhile is refused.
+async fn accept_all(
+    admin: &mut AdminClient<crate::api::Channel>,
+    document: Option<String>,
+    source: Option<String>,
+    yes: bool,
+    note: Option<String>,
+) -> anyhow::Result<()> {
+    use std::io::{IsTerminal as _, Write as _};
+    let waiting: Vec<_> = admin
+        .list_discovered(limen_proto::v1::ListDiscoveredRequest {
+            state: "pending".into(),
+        })
+        .await
+        .map_err(|s| api::status_error(&s))?
+        .into_inner()
+        .items
+        .into_iter()
+        .filter(|i| document.as_ref().is_none_or(|d| *d == i.document))
+        .filter(|i| source.as_ref().is_none_or(|s| *s == i.source))
+        .collect();
+    let (ready, blocked): (Vec<_>, Vec<_>) =
+        waiting.into_iter().partition(|i| i.blockers.is_empty());
+    for i in &blocked {
+        ui::warn(&format!("Skipping {}: {}", i.name, i.blockers.join("; ")));
+    }
+    if ready.is_empty() {
+        ui::info("Nothing to accept.");
+        return Ok(());
+    }
+    let rows: Vec<[String; 4]> = ready
+        .iter()
+        .map(|i| {
+            let mut labels: Vec<_> = i
+                .labels
+                .iter()
+                .filter(|(k, _)| !k.starts_with("limen.io/"))
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            labels.sort();
+            [
+                ui::bold(&i.name),
+                ui::kind_label(&i.kind),
+                ui::dim(&i.target),
+                labels.join(" "),
+            ]
+        })
+        .collect();
+    ui::print_table(["name", "kind", "target", "labels"], &rows);
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            bail!("nothing accepted: add --yes to accept without being asked");
+        }
+        let mut err = std::io::stderr();
+        write!(
+            err,
+            "Accept these {}? Roles that select their labels can reach them at once. [y/N] ",
+            ready.len()
+        )?;
+        err.flush()?;
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+            ui::info("Nothing accepted.");
+            return Ok(());
+        }
+    }
+    let total = ready.len();
+    let mut failed = 0;
+    for i in ready {
+        let done = admin
+            .review_discovered(limen_proto::v1::ReviewDiscoveredRequest {
+                key: i.key,
+                accept: true,
+                note: note.clone().unwrap_or_default(),
+                shown: i.shown,
+            })
+            .await;
+        if let Err(s) = done {
+            failed += 1;
+            ui::warn(&format!("{}: {}", i.name, s.message()));
+        }
+    }
+    ui::success(&format!("Accepted {} of {total}.", total - failed));
+    if failed > 0 {
+        bail!("{failed} could not be accepted");
     }
     Ok(())
 }
@@ -466,6 +619,7 @@ async fn review_discovered(
             key: key.to_owned(),
             accept,
             note: note.unwrap_or_default(),
+            shown: String::new(),
         })
         .await
         .map_err(|s| api::status_error(&s))?
@@ -589,8 +743,15 @@ async fn run_locks(
     Ok(())
 }
 
+/// A token lifetime in whole seconds. Zero is refused: the API reads a TTL
+/// of 0 as "the default", so `--ttl 0s` would make a 15-minute token.
 fn parse_ttl(s: &str) -> anyhow::Result<Duration> {
-    limen_core::duration::parse_short(s).map_err(|e| anyhow::anyhow!("invalid ttl {s:?}: {e}"))
+    let ttl = limen_core::duration::parse_short(s)
+        .map_err(|e| anyhow::anyhow!("invalid ttl {s:?}: {e}"))?;
+    if ttl.as_secs() == 0 {
+        bail!("invalid ttl {s:?}: must be at least one second");
+    }
+    Ok(ttl)
 }
 
 /// Read YAML files, recursing into directories. Sorted for stable output.
@@ -637,7 +798,7 @@ mod tests {
     fn collects_yaml_from_directories() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/policy");
         let sources = super::collect_sources(&[dir]).expect("collect");
-        assert_eq!(sources.len(), 18);
+        assert_eq!(sources.len(), 24);
         assert!(sources.iter().all(|s| {
             std::path::Path::new(&s.name)
                 .extension()
@@ -657,5 +818,9 @@ mod tests {
         assert_eq!(super::parse_ttl("15m").expect("ok").as_secs(), 900);
         assert!(super::parse_ttl("15").is_err());
         assert!(super::parse_ttl("15d").is_err());
+        // The API reads 0 as its default, so zero would mean 15 minutes.
+        assert!(super::parse_ttl("0s").is_err());
+        assert!(super::parse_ttl("0m").is_err());
+        assert_eq!(super::parse_ttl("1s").expect("ok").as_secs(), 1);
     }
 }

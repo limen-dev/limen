@@ -1,0 +1,7 @@
+# Placeholders: nothing answers at these addresses (see README.md in this folder).
+kind: resource
+version: v1
+metadata: { name: legacy-ftp, labels: { env: staging } }
+spec:
+  tcp: { address: "legacy-ftp:21" }
+  worker_selector: { pool: dev }

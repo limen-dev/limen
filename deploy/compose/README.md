@@ -258,7 +258,7 @@ It asserts that the long session outlasted all this without a stall, every new s
 
 The demo runs its own project (`limen-redis`, ports proxy 33443/33444, Dex 35556, control plane health 33081, S3 38333). The stack adds Redis 7.4 and Valkey 8.0 targets with the ACL in `config/targets/redis/users.acl`, and gives the worker the matching passwords from `config/targets/redis/credentials.json` (dev only). `demos/demo-phase7.sh` builds and starts it, seeds keys, and checks the exit criteria with `redis-cli` (or `config/targets/redis/resp-client.py` without it). Stop it with `docker compose -p limen-redis down -v`.
 
-`demos/demo-phase7.sh --scenarios` runs 26 more scenarios on the same stack plus a TLS-only Redis: RESP3, 20 MiB values, 60,000-command pipelines, refusals inside pipelines and `MULTI`, Pub/Sub, key-limit escapes, malformed input, 16 parallel sessions, a target dying mid-session, locking a user, a control plane outage with audit catching up, unix sockets, the idle timeout, and secrets in logs and audit. Name scenarios after `--scenarios` to run only those matching; `--down` removes the stack afterwards. `LIMEN_REDIS_PROJECT` and the `LIMEN_REDIS_*_PORT` variables run another copy beside it.
+`demos/demo-phase7.sh --scenarios` runs 30 more scenarios on the same stack plus a TLS-only Redis: RESP3, 20 MiB values, 60,000-command pipelines, refusals inside pipelines and `MULTI`, Pub/Sub, key-limit escapes, malformed input, 16 parallel sessions, a target dying mid-session, locking a user, a control plane outage with audit catching up, unix sockets, the idle timeout, and secrets in logs and audit. Name scenarios after `--scenarios` to run only those matching; `--down` removes the stack afterwards. `LIMEN_REDIS_PROJECT` and the `LIMEN_REDIS_*_PORT` variables run another copy beside it.
 
 ## MongoDB
 
@@ -268,7 +268,7 @@ The demo runs its own project (`limen-redis`, ports proxy 33443/33444, Dex 35556
 demos/demo-phase9.sh          # mongosh through `limen mongo connect`: SCRAM, X.509, refusals, redacted audit, console list, lock
 ```
 
-The demo needs `mongosh` on the PATH (mise installs it) and runs project `limen-mongo` on ports 37xxx. CI and the tests use the same server: `scripts/ci-db-targets.sh start` starts it beside PostgreSQL and MySQL on `127.0.0.1:17017` and exports `LIMEN_TEST_MONGO_TARGET`, `LIMEN_TEST_MONGO_CA_FILE` and `LIMEN_TEST_MONGO_CLIENT_PEM`.
+The demo needs `mongosh` on the PATH (`mise install` does not provide it: [install it](https://www.mongodb.com/docs/mongodb-shell/install/) yourself) and runs project `limen-mongo` on ports 37xxx. CI and the tests use the same server: `scripts/ci-db-targets.sh start` starts it beside PostgreSQL and MySQL on `127.0.0.1:17017` and exports `LIMEN_TEST_MONGO_TARGET`, `LIMEN_TEST_MONGO_CA_FILE` and `LIMEN_TEST_MONGO_CLIENT_PEM`.
 
 ## Search
 
@@ -292,6 +292,10 @@ demos/demo-phase11.sh         # pika and librdkafka: refusals, a consumer group 
 ```
 
 The demo runs project `limen-messaging` on ports 39xxx and needs `python3` (it installs `pika` and `confluent-kafka` into a virtualenv under `.state/`). The first image build takes several minutes, and it isn't run in CI. Amazon MQ, Amazon MSK and `AWS_MSK_IAM` are **unverified**.
+
+## Cloud accounts to connect
+
+`deploy/compose/setup.sh --stacks ssh,clouds` (`stacks/clouds.yml`) adds three cloud accounts that are stand-ins, already connected: a made-up AWS account in Moto, and a Google Cloud project and an Azure subscription in `fake-clouds` from `limen-testkit`, which answers the documented calls and refuses the rest. Each has a discovery worker of its own (`pool=cloud-aws`, `pool=clouds`), since a worker points discovery at one endpoint. The documents are in `examples/policy/stacks/clouds`, as `limen admin connect` writes them; what the stand-ins hold is in `config/fake-clouds`. `setup.sh` accepts two resources from each account, so **Resources** shows all three clouds; the rest wait for you under **Administration → Cloud accounts** in the console, or in `limen admin discovery status`. Nobody can connect to any of them. Only started when named: `--yes` does not enable it. Nothing here calls a real cloud. `demos/demo-cloud-accounts.sh` runs it on its own ports and checks what each account finds.
 
 ## A public certificate on the proxy
 

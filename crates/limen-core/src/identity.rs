@@ -66,10 +66,21 @@ pub fn is_reserved(username: &str) -> bool {
 /// `lower()` (locks, approvals), which folds more than ASCII, so this folds
 /// Unicode case too. Use it where a match takes access away (a lock, a deny,
 /// separation of duties): there, matching too little fails open.
+///
+/// `lower()` maps one character at a time, but `str::to_lowercase` looks at
+/// context: a word-final `Σ` becomes `ς`, so `ΣΑΣ` and `σασ` differ there
+/// while the database calls them one name. Both folds are tried, and either
+/// one matching is a match, because matching more fails closed.
 #[must_use]
 pub fn same_username(a: &str, b: &str) -> bool {
-    a.eq_ignore_ascii_case(b)
-        || (!(a.is_ascii() && b.is_ascii()) && a.to_lowercase() == b.to_lowercase())
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    if a.is_ascii() && b.is_ascii() {
+        return false;
+    }
+    let per_char = |s: &str| s.chars().flat_map(char::to_lowercase).collect::<String>();
+    a.to_lowercase() == b.to_lowercase() || per_char(a) == per_char(b)
 }
 
 /// `user` or `bot`: the `actor_type` audit events carry, so people and
@@ -249,6 +260,15 @@ mod tests {
         assert!(!super::same_username("alice@x.com", "alice@x.co"));
     }
 
+    #[test]
+    fn same_username_matches_the_database_on_a_final_sigma() {
+        // Postgres: lower('ΣΑΣ') = 'σασ'. Rust's context-aware fold gives 'σας'.
+        assert!(super::same_username("ΣΑΣ@x.gr", "σασ@x.gr"));
+        assert!(super::same_username("σασ@x.gr", "ΣΑΣ@x.gr"));
+        assert!(super::same_username("ΣΑΣ@x.gr", "σας@x.gr"));
+        assert!(!super::same_username("σασ@x.gr", "σαλ@x.gr"));
+    }
+
     use super::*;
 
     #[test]
@@ -281,6 +301,50 @@ mod tests {
             "é",
         ] {
             assert!(!is_selftest(name), "{name}");
+        }
+    }
+
+    /// Audit events mark automation by `actor_type`. A bot name in any case is
+    /// a bot (the database folds case), and nothing else is.
+    #[test]
+    fn audit_actor_type_follows_the_bot_namespace_in_any_case() {
+        for name in ["bot:deploy", "BOT:deploy", "Bot:x", &bot_username("ci")] {
+            assert_eq!(actor_type(name), "bot", "{name}");
+        }
+        for name in [
+            "alice@example.com",
+            "",
+            "bot",
+            "robot:a",
+            "xbot:a",
+            "selftest:probe",
+        ] {
+            assert_eq!(actor_type(name), "user", "{name}");
+        }
+    }
+
+    /// Only the exact built-in names are built in. A near miss is an ordinary
+    /// (and here undefined) role, so it can't slip past the policy's
+    /// unknown-role check and never stands in for `limen:admin`.
+    #[test]
+    fn only_the_exact_built_in_role_names_are_built_in() {
+        assert!(is_builtin_role(ADMIN_ROLE) && is_builtin_role(AUDITOR_ROLE));
+        for role in [
+            "LIMEN:ADMIN",
+            "Limen:Admin",
+            "limen:Auditor",
+            "limen:admin ",
+            " limen:admin",
+            "limen:admin\0",
+            "limen:",
+            "limen",
+            "admin",
+            "auditor",
+            "limen:root",
+            "limen:admin:extra",
+            "",
+        ] {
+            assert!(!is_builtin_role(role), "{role:?}");
         }
     }
 
@@ -338,5 +402,77 @@ mod tests {
         ] {
             assert_eq!(IdentityUri::parse(bad), None, "{bad}");
         }
+    }
+
+    /// Escapes must be complete and decode to UTF-8; every segment must be
+    /// non-empty; and the scheme, kinds and component kinds are matched
+    /// exactly. A lenient parser here would let a certificate the issuer
+    /// never produced carry an identity.
+    #[test]
+    fn rejects_truncated_escapes_bad_utf8_empty_segments_and_case_variants() {
+        for bad in [
+            // Truncated or incomplete escapes.
+            "limen://user/a%",
+            "limen://user/a%4",
+            "limen://role/%",
+            "limen://component/proxy/p%2",
+            "limen://label/pool/v%",
+            "limen://ci/repository/acme%2",
+            // Decodes to bytes that are not UTF-8.
+            "limen://user/%FF",
+            "limen://user/%C3",
+            "limen://user/%C3%28",
+            "limen://login/%80",
+            "limen://component/worker/%FE",
+            "limen://label/%FFkey/v",
+            "limen://ci/repository/%E2%82",
+            // Empty segments.
+            "limen://component/proxy/",
+            "limen://component//p-1",
+            "limen://label/pool/",
+            "limen://label//v",
+            "limen://ci//acme",
+            "limen://ci/repository/",
+            "limen://actor/",
+            // Extra segments.
+            "limen://role/a/b",
+            "limen://login/a/b",
+            "limen://component/proxy/p-1/x",
+            "limen://label/k/v/x",
+            "limen://ci/k/v/x",
+            // Case and kind variants.
+            "LIMEN://user/a",
+            "Limen://user/a",
+            "limen://User/a",
+            "limen://ROLE/a",
+            "limen://component/Proxy/p-1",
+            "limen://component/control-plane/cp-1",
+            "limen://actor/Bot",
+            "limen:/user/a",
+            "limen:user/a",
+            "",
+        ] {
+            assert_eq!(IdentityUri::parse(bad), None, "{bad:?}");
+        }
+    }
+
+    /// Escapes may use either case, and a decoded `/` stays inside its segment.
+    #[test]
+    fn escapes_decode_in_either_case_and_stay_in_their_segment() {
+        assert_eq!(
+            IdentityUri::parse("limen://user/a%2fb%2Fc"),
+            Some(IdentityUri::User("a/b/c".into()))
+        );
+        assert_eq!(
+            IdentityUri::parse("limen://user/j%C3%B6rg"),
+            Some(IdentityUri::User("jörg".into()))
+        );
+        assert_eq!(
+            IdentityUri::parse("limen://component/proxy/p%2F1"),
+            Some(IdentityUri::Component {
+                kind: ComponentKind::Proxy,
+                id: "p/1".into(),
+            })
+        );
     }
 }

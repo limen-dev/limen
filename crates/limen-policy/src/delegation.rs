@@ -624,7 +624,8 @@ pub fn host_allowed(host: &str, patterns: &[String]) -> bool {
 /// address in the same /16 (IPv4) or /48 (IPv6). A bootstrap name of two
 /// labels (`kafka.corp`) has no such domain, and neither does one whose
 /// parent is a cloud domain shared by every customer (see
-/// [`broad_wildcard`]): only `allowed` lets those follow.
+/// [`broad_wildcard`]): only `allowed` lets those follow. Nor is `localhost`
+/// (or a name below it) ever nearby.
 #[must_use]
 pub fn may_follow(bootstrap: &str, reported: &str, allowed: &[String]) -> bool {
     let host_of = |endpoint: &str| -> String {
@@ -640,6 +641,18 @@ pub fn may_follow(bootstrap: &str, reported: &str, allowed: &[String]) -> bool {
     }
     if !allowed.is_empty() {
         return allowed.iter().any(|a| a.eq_ignore_ascii_case(&to)) || host_allowed(&to, allowed);
+    }
+    // The worker's own loopback is never "nearby": a bare-name bootstrap
+    // (`kafka-1`) would otherwise let a server send it, credential and all,
+    // to `localhost`. Only `allowed` (or the bootstrap itself) reaches it.
+    if to == "localhost" || to.ends_with(".localhost") {
+        return false;
+    }
+    // Nor is a name that is really a number: `2130706433`, `0x7f000001` and
+    // `0` are not IP literals here, and have no dot to fail the bare-name
+    // rule, but the system resolver reads them as `127.0.0.1` and `0.0.0.0`.
+    if to.parse::<IpAddr>().is_err() && numeric_looking(&to) {
+        return false;
     }
     match (from.parse::<IpAddr>(), to.parse::<IpAddr>()) {
         (Ok(a), Ok(b)) => match (canonical(a), canonical(b)) {

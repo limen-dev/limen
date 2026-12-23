@@ -129,19 +129,33 @@ fn user_from_row(r: &sqlx::postgres::PgRow) -> Result<UserRow, sqlx::Error> {
 /// person (no check yet, never touched by SCIM).
 macro_rules! effective_groups {
     () => {
-        "CASE WHEN u.idp_groups IS NULL AND u.source <> 'scim'
+        concat!(
+            "CASE WHEN u.idp_groups IS NULL AND u.source <> 'scim'
                AND NOT EXISTS (SELECT 1 FROM scim_group_members m WHERE m.user_scim_id = u.scim_id)
               THEN NULL
-         ELSE COALESCE((SELECT array_agg(g ORDER BY g) FROM (
+         ELSE ",
+            $crate::console::store::scim_effective_groups!(),
+            " END"
+        )
+    };
+}
+
+/// The groups of `effective_groups`, without its "nothing to say" NULL: for a
+/// person SCIM has just changed. After SCIM removes someone from their only
+/// pushed group, they have no memberships left, so the NULL test would read
+/// them as never touched by SCIM and skip them.
+macro_rules! scim_effective_groups {
+    () => {
+        "COALESCE((SELECT array_agg(g ORDER BY g) FROM (
               (SELECT unnest(COALESCE(u.idp_groups, u.groups)) AS g
                EXCEPT SELECT display_name FROM scim_groups)
               UNION
               SELECT sg.display_name FROM scim_group_members m
                 JOIN scim_groups sg ON sg.id = m.group_id
-               WHERE m.user_scim_id = u.scim_id) x), '{}'::text[]) END"
+               WHERE m.user_scim_id = u.scim_id) x), '{}'::text[])"
     };
 }
-pub(crate) use effective_groups;
+pub(crate) use scim_effective_groups;
 
 macro_rules! user_select {
     () => {
@@ -220,14 +234,46 @@ pub struct SessionRow {
     pub connections: i64,
 }
 
+/// A `web_requests` row `w` still being answered, or a WebSocket still open.
+/// None lives longer than a day.
+macro_rules! open_web_request {
+    () => {
+        "((w.status IS NULL OR w.outcome = 'websocket_upgrade') AND w.at > now() - interval '1 day')"
+    };
+}
+
+/// Queue a kill for the open web requests that `$filter` (on `w`) picks. The
+/// proxy knows a request by its own id, not by the console's session. `$2` is
+/// the reason and `$3` who asked.
+macro_rules! kill_web_requests {
+    ($filter:literal) => {
+        concat!(
+            "INSERT INTO session_kills (session_id, reason, killed_by)
+             SELECT w.request_id::text, $2, $3 FROM web_requests w WHERE ",
+            $crate::console::store::open_web_request!(),
+            " AND ",
+            $filter,
+            " ON CONFLICT DO NOTHING"
+        )
+    };
+}
+pub(crate) use {kill_web_requests, open_web_request};
+
 /// Whether a `sessions` row is live, with the window in hours as `$1`. A
-/// `kubectl` row (one per login and cluster) has no end event: its `ended_at`
-/// is its last request, and it is live while that is recent.
+/// `kubectl` or `web` row (one per login and cluster or app) has no end event:
+/// its `ended_at` is its last request, and it is live while that is recent, or
+/// while a web request of it is open.
 macro_rules! is_active {
     () => {
-        "(CASE WHEN kind = 'kubectl' THEN ended_at > now() - interval '5 minutes'
+        concat!(
+        "(CASE WHEN kind IN ('kubectl', 'web') THEN (ended_at > now() - interval '5 minutes'
+                      OR (kind = 'web' AND started_at > now() - interval '2 days' AND EXISTS (
+                          SELECT 1 FROM web_requests w WHERE w.web_session = sessions.session_id AND ",
+        open_web_request!(),
+        ")))
                  AND NOT EXISTS (SELECT 1 FROM login_revocations r WHERE r.login_id = sessions.login_id)
                ELSE ended_at IS NULL AND started_at IS NOT NULL AND started_at > now() - make_interval(hours => $1) END)"
+        )
     };
 }
 
@@ -374,8 +420,13 @@ pub async fn list_sessions(db: &Db, f: &SessionFilter) -> Result<Vec<SessionRow>
     .collect()
 }
 
+/// One session. The id of a web request, which is what audit events carry,
+/// finds the session the request belongs to.
 pub async fn session(db: &Db, id: Uuid) -> Result<Option<SessionRow>, sqlx::Error> {
-    sqlx::query(concat!(session_select!(), " WHERE session_id = $2"))
+    sqlx::query(concat!(
+        session_select!(),
+        " WHERE session_id = COALESCE((SELECT web_session FROM web_requests WHERE request_id = $2), $2)"
+    ))
         .bind(ACTIVE_WINDOW_HOURS)
         .bind(id)
         .fetch_optional(db)
@@ -795,7 +846,7 @@ pub async fn web_requests(
 ) -> Result<Vec<WebRequestRow>, sqlx::Error> {
     sqlx::query(
         "SELECT at, method, path, status, bytes_in, bytes_out, duration_ms, outcome
-         FROM web_requests WHERE request_id = $1 ORDER BY at LIMIT $2",
+         FROM web_requests WHERE web_session = $1 OR request_id = $1 ORDER BY at, request_id LIMIT $2",
     )
     .bind(id)
     .bind(limit)
@@ -821,7 +872,7 @@ pub async fn web_session_counts(db: &Db, id: Uuid) -> Result<(i64, i64), sqlx::E
     let row = sqlx::query(
         "SELECT count(*) AS requests,
                 count(*) FILTER (WHERE status >= 400) AS errors
-         FROM web_requests WHERE request_id = $1",
+         FROM web_requests WHERE web_session = $1 OR request_id = $1",
     )
     .bind(id)
     .fetch_one(db)
@@ -840,6 +891,41 @@ fn cut(text: &str, max: usize) -> (&str, bool) {
     (&text[..end], true)
 }
 
+/// Postgres refuses the NUL character in `text` and `jsonb`, but a client can
+/// put one in anything a protocol carries (a SQL statement, a Redis key, an
+/// SSH command), and the worker records it as it was sent. Replace it with
+/// U+FFFD so the projection stores the rest of the event; the audit trail
+/// keeps the original bytes.
+fn without_nul(e: &limen_audit::Event) -> std::borrow::Cow<'_, limen_audit::Event> {
+    fn has_nul(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::String(s) => s.contains('\0'),
+            serde_json::Value::Array(a) => a.iter().any(has_nul),
+            serde_json::Value::Object(o) => o.iter().any(|(k, v)| k.contains('\0') || has_nul(v)),
+            _ => false,
+        }
+    }
+    fn scrub(v: serde_json::Value) -> serde_json::Value {
+        match v {
+            serde_json::Value::String(s) => serde_json::Value::String(s.replace('\0', "\u{fffd}")),
+            serde_json::Value::Array(a) => a.into_iter().map(scrub).collect(),
+            serde_json::Value::Object(o) => o
+                .into_iter()
+                .map(|(k, v)| (k.replace('\0', "\u{fffd}"), scrub(v)))
+                .collect(),
+            other => other,
+        }
+    }
+    let user_has_nul = e.user.as_deref().is_some_and(|u| u.contains('\0'));
+    if !user_has_nul && !has_nul(&e.data) {
+        return std::borrow::Cow::Borrowed(e);
+    }
+    let mut clean = e.clone();
+    clean.user = clean.user.map(|u| u.replace('\0', "\u{fffd}"));
+    clean.data = scrub(std::mem::take(&mut clean.data));
+    std::borrow::Cow::Owned(clean)
+}
+
 /// Apply session events to the `sessions` table. Idempotent and
 /// order-independent: every column is filled by exactly one kind of event
 /// and never overwritten by another, so redelivery and reordering are safe.
@@ -850,6 +936,7 @@ pub async fn project_events(db: &Db, events: &[limen_audit::Event]) -> Result<()
     use limen_audit::EventKind;
     let mut tx = db.begin().await?;
     for e in events {
+        let e = &*without_nul(e);
         sqlx::query(
             "INSERT INTO audit_events (event_id, at, kind, username, session_id, summary)
              VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (event_id) DO NOTHING",
@@ -870,6 +957,26 @@ pub async fn project_events(db: &Db, events: &[limen_audit::Event]) -> Result<()
         let Some(session_id) = e.session_id else {
             continue;
         };
+        // Behind each web request is a stream with a start and an end of its
+        // own. The request and its response say the same, except for who
+        // served it and which grants allowed it (ADR-0062).
+        if matches!(e.kind, EventKind::SessionStart | EventKind::SessionEnd)
+            && e.producer.component == "proxy"
+            && text(&e.data, "kind") == Some("web")
+        {
+            if e.kind == EventKind::SessionStart {
+                let session: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT web_session FROM web_requests WHERE request_id = $1",
+                )
+                .bind(session_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .flatten();
+                let session = session.unwrap_or_else(|| web_session(e));
+                widen_web_session(&mut tx, e, session, e.time, (0, 0)).await?;
+            }
+            continue;
+        }
         // Who may speak for a session: a proxy opens every session but a
         // Kubernetes stream, which only its worker writes. So a worker's event
         // is ignored for a session a proxy declared as some other kind, and a
@@ -1059,12 +1166,21 @@ pub async fn project_events(db: &Db, events: &[limen_audit::Event]) -> Result<()
             }
             EventKind::SessionRecording => {
                 sqlx::query(
-                    "INSERT INTO sessions (session_id, username, recording_uri) VALUES ($1, $2, $3)
-                     ON CONFLICT (session_id) DO UPDATE SET recording_uri = COALESCE(sessions.recording_uri, EXCLUDED.recording_uri)",
+                    "INSERT INTO sessions (session_id, username, recording_uri, recording_sha256) VALUES ($1, $2, $3, $4)
+                     ON CONFLICT (session_id) DO UPDATE SET
+                       recording_uri = COALESCE(sessions.recording_uri, EXCLUDED.recording_uri),
+                       recording_sha256 = COALESCE(sessions.recording_sha256, EXCLUDED.recording_sha256)",
                 )
                 .bind(session_id)
                 .bind(&e.user)
                 .bind(text(&e.data, "recording_uri"))
+                // A session cut off with its worker has no hash in its
+                // `session.end`: the one of what was recovered is all there is.
+                .bind(
+                    (e.data["incomplete"] == true)
+                        .then(|| text(&e.data, "sha256"))
+                        .flatten(),
+                )
                 .execute(&mut *tx)
                 .await?;
             }
@@ -1504,34 +1620,84 @@ async fn project_search_denied(
     Ok(())
 }
 
+/// The console session a web event belongs to: one per login and app, the same
+/// for every request, derived so that any order of delivery agrees. A proxy
+/// from before ADR-0062 does not name the login; its requests are grouped by
+/// person, app and UTC day.
+fn web_session(e: &limen_audit::Event) -> Uuid {
+    let resource = text(&e.data, "resource").unwrap_or_default();
+    let user = e.user.as_deref().unwrap_or_default();
+    let login = text(&e.data, "login_id").map_or_else(
+        || format!("day {}", e.time.date()),
+        |l| format!("login {l}"),
+    );
+    // JSON, so no name can run into the next one.
+    let name = serde_json::json!(["limen/web", user, resource, login]).to_string();
+    Uuid::new_v5(&Uuid::NAMESPACE_OID, name.as_bytes())
+}
+
+/// Widen a web session to include `from..to`, and add traffic to it. Like a
+/// kubectl session it has no end event: it spans its first to its last
+/// request, which is idempotent and order-independent. What only
+/// `session.start` knows (the worker, the grants) is filled in when it comes.
+async fn widen_web_session(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    e: &limen_audit::Event,
+    session: Uuid,
+    from: time::OffsetDateTime,
+    (bytes_in, bytes_out): (i64, i64),
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO sessions (session_id, username, kind, resource, login, worker_id, proxy_id, client_addr,
+                               started_at, ended_at, duration_ms, bytes_in, bytes_out, actor_type, login_id, request_ids)
+         VALUES ($1, $2, 'web', $3, 'browser', $4, $5, $6, $7, $8,
+                 (EXTRACT(EPOCH FROM ($8::timestamptz - $7::timestamptz)) * 1000)::bigint, $9, $10, $11, $12, $13)
+         ON CONFLICT (session_id) DO UPDATE SET
+           worker_id = COALESCE(sessions.worker_id, EXCLUDED.worker_id),
+           proxy_id = COALESCE(sessions.proxy_id, EXCLUDED.proxy_id),
+           client_addr = COALESCE(sessions.client_addr, EXCLUDED.client_addr),
+           started_at = LEAST(sessions.started_at, EXCLUDED.started_at),
+           ended_at = GREATEST(sessions.ended_at, EXCLUDED.ended_at),
+           duration_ms = (EXTRACT(EPOCH FROM (GREATEST(sessions.ended_at, EXCLUDED.ended_at)
+                                              - LEAST(sessions.started_at, EXCLUDED.started_at))) * 1000)::bigint,
+           bytes_in = COALESCE(sessions.bytes_in, 0) + EXCLUDED.bytes_in,
+           bytes_out = COALESCE(sessions.bytes_out, 0) + EXCLUDED.bytes_out,
+           request_ids = CASE WHEN EXCLUDED.request_ids <@ sessions.request_ids THEN sessions.request_ids
+                              ELSE ARRAY(SELECT DISTINCT unnest(sessions.request_ids || EXCLUDED.request_ids) ORDER BY 1) END",
+    )
+    .bind(session)
+    .bind(&e.user)
+    .bind(text(&e.data, "resource"))
+    .bind(text(&e.data, "worker_id"))
+    .bind(text(&e.data, "proxy_id"))
+    .bind(text(&e.data, "client_addr"))
+    .bind(from)
+    .bind(e.time)
+    .bind(bytes_in)
+    .bind(bytes_out)
+    .bind(text(&e.data, "actor_type").unwrap_or("user"))
+    .bind(text(&e.data, "login_id"))
+    .bind(request_ids(&e.data))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 async fn project_web_request(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     e: &limen_audit::Event,
     request_id: Uuid,
 ) -> Result<(), sqlx::Error> {
-    let method = text(&e.data, "method").unwrap_or_default();
-    let path = text(&e.data, "path").unwrap_or_default();
-    sqlx::query(
-        "INSERT INTO sessions (session_id, username, kind, resource, login, started_at, actor_type)
-         VALUES ($1, $2, 'web', $3, 'browser', $4, $5)
-         ON CONFLICT (session_id) DO UPDATE SET username = EXCLUDED.username, kind = EXCLUDED.kind,
-           resource = EXCLUDED.resource, login = EXCLUDED.login,
-           started_at = LEAST(COALESCE(sessions.started_at, EXCLUDED.started_at), EXCLUDED.started_at),
-           actor_type = EXCLUDED.actor_type",
-    )
-    .bind(request_id)
-    .bind(&e.user)
-    .bind(text(&e.data, "resource"))
-    .bind(e.time)
-    .bind(text(&e.data, "actor_type").unwrap_or("user"))
-    .execute(&mut **tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO web_requests (request_id, request_event_id, at, username, resource, host, method, path)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+    // The session the first event of this request was given stands, so both
+    // of a request's events land in one even across midnight.
+    let session: Uuid = sqlx::query_scalar(
+        "INSERT INTO web_requests (request_id, request_event_id, at, username, resource, host, method, path, web_session)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (request_id) DO UPDATE SET request_event_id = EXCLUDED.request_event_id,
            at = EXCLUDED.at, username = EXCLUDED.username, resource = EXCLUDED.resource,
-           host = EXCLUDED.host, method = EXCLUDED.method, path = EXCLUDED.path",
+           host = EXCLUDED.host, method = EXCLUDED.method, path = EXCLUDED.path,
+           web_session = COALESCE(web_requests.web_session, EXCLUDED.web_session)
+         RETURNING web_session",
     )
     .bind(request_id)
     .bind(e.event_id)
@@ -1539,11 +1705,12 @@ async fn project_web_request(
     .bind(&e.user)
     .bind(text(&e.data, "resource").unwrap_or_default())
     .bind(text(&e.data, "host").unwrap_or_default())
-    .bind(method)
-    .bind(path)
-    .execute(&mut **tx)
+    .bind(text(&e.data, "method").unwrap_or_default())
+    .bind(text(&e.data, "path").unwrap_or_default())
+    .bind(web_session(e))
+    .fetch_one(&mut **tx)
     .await?;
-    Ok(())
+    widen_web_session(tx, e, session, e.time, (0, 0)).await
 }
 
 async fn project_web_response(
@@ -1552,86 +1719,83 @@ async fn project_web_response(
     request_id: Uuid,
 ) -> Result<(), sqlx::Error> {
     let duration_ms = number(&e.data, "duration_ms");
-    let at = e.time;
-    let started_at = duration_ms.map_or(at, |ms| at - time::Duration::milliseconds(ms));
+    let started_at = duration_ms.map_or(e.time, |ms| e.time - time::Duration::milliseconds(ms));
     let status = number(&e.data, "status").and_then(|value| i32::try_from(value).ok());
-    sqlx::query(
-        "INSERT INTO sessions (session_id, username, kind, resource, login, started_at, ended_at,
-                               end_reason, duration_ms, bytes_in, bytes_out, actor_type)
-         VALUES ($1, $2, 'web', $3, 'browser', $4, $5, $6, $7, $8, $9, $10)
-         ON CONFLICT (session_id) DO UPDATE SET username = COALESCE(sessions.username, EXCLUDED.username),
-           kind = COALESCE(sessions.kind, EXCLUDED.kind), resource = COALESCE(sessions.resource, EXCLUDED.resource),
-           login = COALESCE(sessions.login, EXCLUDED.login), started_at = COALESCE(sessions.started_at, EXCLUDED.started_at),
-           ended_at = EXCLUDED.ended_at, end_reason = EXCLUDED.end_reason, duration_ms = EXCLUDED.duration_ms,
-           bytes_in = EXCLUDED.bytes_in, bytes_out = EXCLUDED.bytes_out, actor_type = EXCLUDED.actor_type",
-    )
-    .bind(request_id)
-    .bind(&e.user)
-    .bind(text(&e.data, "resource"))
-    .bind(started_at)
-    .bind(at)
-    .bind(text(&e.data, "reason"))
-    .bind(duration_ms)
-    .bind(number(&e.data, "bytes_in"))
-    .bind(number(&e.data, "bytes_out"))
-    .bind(text(&e.data, "actor_type").unwrap_or("user"))
-    .execute(&mut **tx)
-    .await?;
-    sqlx::query(
+    let bytes_in = number(&e.data, "bytes_in");
+    let bytes_out = number(&e.data, "bytes_out");
+    // Applied once: a redelivery changes no row, so its traffic is not added
+    // to the session twice, nor a WebSocket's final numbers overwritten.
+    let session: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO web_requests (request_id, request_event_id, response_event_id, at, username,
-                                   resource, host, method, path, status, bytes_in, bytes_out, duration_ms, outcome)
-         VALUES ($1, $2, $2, $3, $4, $5, $6, $7, '', $8, $9, $10, $11, $12)
+                                   resource, host, method, path, status, bytes_in, bytes_out, duration_ms, outcome, web_session)
+         VALUES ($1, $2, $2, $3, $4, $5, $6, $7, '', $8, $9, $10, $11, $12, $13)
          ON CONFLICT (request_id) DO UPDATE SET response_event_id = EXCLUDED.response_event_id,
            status = EXCLUDED.status, bytes_in = EXCLUDED.bytes_in, bytes_out = EXCLUDED.bytes_out,
-           duration_ms = EXCLUDED.duration_ms, outcome = EXCLUDED.outcome",
+           duration_ms = EXCLUDED.duration_ms, outcome = EXCLUDED.outcome,
+           web_session = COALESCE(web_requests.web_session, EXCLUDED.web_session)
+         WHERE web_requests.response_event_id IS NULL
+         RETURNING web_session",
     )
     .bind(request_id)
     .bind(e.event_id)
-    .bind(at)
+    .bind(e.time)
     .bind(&e.user)
     .bind(text(&e.data, "resource").unwrap_or_default())
     .bind(text(&e.data, "host").unwrap_or_default())
     .bind(text(&e.data, "method").unwrap_or_default())
     .bind(status)
-    .bind(number(&e.data, "bytes_in"))
-    .bind(number(&e.data, "bytes_out"))
+    .bind(bytes_in)
+    .bind(bytes_out)
     .bind(duration_ms)
     .bind(text(&e.data, "reason"))
-    .execute(&mut **tx)
+    .bind(web_session(e))
+    .fetch_optional(&mut **tx)
     .await?;
-    Ok(())
+    let Some(session) = session else {
+        return Ok(());
+    };
+    let traffic = (bytes_in.unwrap_or(0), bytes_out.unwrap_or(0));
+    widen_web_session(tx, e, session, started_at, traffic).await
 }
 
+/// How a WebSocket ended, onto the request that opened it.
 async fn project_websocket(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     e: &limen_audit::Event,
     request_id: Uuid,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE sessions SET bytes_in = $2, bytes_out = $3, duration_ms = $4, end_reason = $5,
-                              ended_at = $6
-         WHERE session_id = $1",
+    // Locked, so the difference added to the session below is the right one.
+    let before: Option<(Option<Uuid>, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT web_session, bytes_in, bytes_out FROM web_requests WHERE request_id = $1 FOR UPDATE",
     )
     .bind(request_id)
-    .bind(number(&e.data, "bytes_in"))
-    .bind(number(&e.data, "bytes_out"))
-    .bind(number(&e.data, "duration_ms"))
-    .bind(text(&e.data, "reason"))
-    .bind(e.time)
-    .execute(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await?;
+    let Some((session, had_in, had_out)) = before else {
+        return Ok(());
+    };
+    let bytes_in = number(&e.data, "bytes_in");
+    let bytes_out = number(&e.data, "bytes_out");
     sqlx::query(
         "UPDATE web_requests SET bytes_in = $2, bytes_out = $3, duration_ms = $4, outcome = $5
          WHERE request_id = $1",
     )
     .bind(request_id)
-    .bind(number(&e.data, "bytes_in"))
-    .bind(number(&e.data, "bytes_out"))
+    .bind(bytes_in)
+    .bind(bytes_out)
     .bind(number(&e.data, "duration_ms"))
     .bind(text(&e.data, "reason"))
     .execute(&mut **tx)
     .await?;
-    Ok(())
+    // A request from before ADR-0062 has a session of its own, already ended.
+    let Some(session) = session else {
+        return Ok(());
+    };
+    let traffic = (
+        bytes_in.unwrap_or(0) - had_in.unwrap_or(0),
+        bytes_out.unwrap_or(0) - had_out.unwrap_or(0),
+    );
+    widen_web_session(tx, e, session, e.time, traffic).await
 }
 
 // ---- browser sessions and logins -------------------------------------------
@@ -1694,9 +1858,27 @@ pub async fn delete_console_session(db: &Db, token_hash: &[u8]) -> Result<(), sq
         .map(|_| ())
 }
 
+/// End the browser sessions of a user that hold a role outside `roles` (when
+/// the identity provider took a group away). Sessions keep the roles of their
+/// sign-in, so without this a removed admin stays one until the session ends.
+pub async fn delete_console_sessions_beyond(
+    db: &Db,
+    username: &str,
+    roles: &[String],
+) -> Result<u64, sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM console_sessions WHERE lower(username) = lower($1) AND NOT (roles <@ $2)",
+    )
+    .bind(username)
+    .bind(roles)
+    .execute(db)
+    .await
+    .map(|r| r.rows_affected())
+}
+
 /// End every browser session a user has (when they are locked).
 pub async fn delete_console_sessions_of(db: &Db, username: &str) -> Result<u64, sqlx::Error> {
-    sqlx::query("DELETE FROM console_sessions WHERE username = $1")
+    sqlx::query("DELETE FROM console_sessions WHERE lower(username) = lower($1)")
         .bind(username)
         .execute(db)
         .await

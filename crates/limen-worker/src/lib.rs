@@ -3,6 +3,7 @@
 //! (SSH in Phase 2, Redis in Phase 7; databases and Kubernetes later).
 
 pub mod amqp;
+mod backlog;
 pub mod broker;
 pub mod db;
 pub mod dial;
@@ -11,6 +12,7 @@ pub mod kafka;
 mod kube;
 pub mod live;
 pub mod mongo;
+mod probe;
 pub mod recording;
 mod recordings;
 pub mod redis;
@@ -117,6 +119,15 @@ pub struct Config {
     #[arg(long, env = "LIMEN_AUDIT_SPOOL_MAX_BYTES", default_value_t = 512 * 1024 * 1024)]
     pub audit_spool_max_bytes: u64,
 
+    /// The most one session's recording may take on disk, in bytes. A session
+    /// that reaches it is ended, and its recording is kept. Output counts at
+    /// its size in the recording: a little over 1 byte for text, up to 6 for
+    /// binary data (an `scp` download is recorded too). At most 2 GiB, what
+    /// the control plane accepts.
+    #[arg(long, env = "LIMEN_MAX_RECORDING_BYTES", default_value_t = 1024 * 1024 * 1024,
+          value_parser = clap::value_parser!(u64).range(1024 * 1024..=2047 * 1024 * 1024))]
+    pub max_recording_bytes: u64,
+
     #[arg(long, env = "LIMEN_AUDIT_FAILURE_MODE", default_value = "fail_closed")]
     pub audit_failure_mode: limen_audit::FailureMode,
 
@@ -196,12 +207,14 @@ pub struct Config {
     pub allow_insecure_web_targets: bool,
 
     /// Run the `discovery` documents that name this worker (ADR-0027): look
-    /// for EC2 instances, databases, caches, and clusters with a describe-only
-    /// AWS role and report them. Reports only ever add *pending* resources.
+    /// for EC2 instances, databases, caches, and EKS clusters with a
+    /// describe-only AWS role, or for GKE and AKS clusters with a read-only
+    /// identity (ADR-0057), and report them. Reports only ever add *pending*
+    /// resources.
     #[arg(long, env = "LIMEN_DISCOVERY")]
     pub discovery: bool,
 
-    /// Send discovery's AWS calls to this URL instead of the regional AWS
+    /// Send discovery's cloud calls to this URL instead of the provider's
     /// endpoints. For a stand-in in tests and the dev stack only.
     #[arg(long, env = "LIMEN_DISCOVERY_ENDPOINT_URL", requires = "discovery")]
     pub discovery_endpoint_url: Option<String>,
@@ -217,13 +230,17 @@ pub struct Config {
 const API_ALPN: &[&[u8]] = &[alpn::WORKER_API, alpn::H2];
 
 const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_mins(10);
+/// The longest drain timeout honoured; anything above is capped to it.
+const MAX_DRAIN_TIMEOUT: Duration = Duration::from_hours(24 * 7);
 
 impl Config {
     /// The drain timeout, and a warning to log if the deprecated
     /// `--drain-timeout` / `LIMEN_DRAIN_TIMEOUT` is set.
     #[must_use]
     pub fn drain_timeout(&self) -> (Duration, Option<String>) {
-        match (self.drain_timeout_secs, self.legacy_drain_timeout) {
+        // Capped, so the deadline (`Instant + timeout`) can't overflow and
+        // panic at shutdown.
+        let (timeout, warning) = match (self.drain_timeout_secs, self.legacy_drain_timeout) {
             (Some(secs), None) => (Duration::from_secs(secs), None),
             (Some(secs), Some(_)) => (
                 Duration::from_secs(secs),
@@ -241,7 +258,8 @@ impl Config {
                 )),
             ),
             (None, None) => (DEFAULT_DRAIN_TIMEOUT, None),
-        }
+        };
+        (timeout.min(MAX_DRAIN_TIMEOUT), warning)
     }
 }
 
@@ -274,6 +292,8 @@ pub struct Worker {
     pub(crate) broker: Arc<broker::Settings>,
     pub(crate) db_registry: Arc<db::Registry>,
     aws: Arc<tokio::sync::OnceCell<Result<db::iam::CredentialSource, String>>>,
+    /// Tokens of the roles' identities on Google Cloud and Azure.
+    pub(crate) logins: Arc<limen_cloud::Logins>,
     /// The cluster this worker serves, if it is a kube worker (ADR-0038).
     pub(crate) kube: Option<Arc<kube::Upstream>>,
     audit_spool: limen_audit::spool::Spool,
@@ -372,6 +392,7 @@ impl Worker {
                 broker: Arc::new(broker),
                 db_registry: Arc::default(),
                 aws: Arc::default(),
+                logins: Arc::default(),
                 kube,
                 audit_spool,
                 live: live::Hub::new(),
@@ -389,8 +410,13 @@ impl Worker {
             return (0, 1);
         };
         let labels = self.credentials().labels.clone();
-        let plans =
-            db::bootstrap_plans(&snapshot.policy, &labels, self.allow_insecure_db_targets()).await;
+        let plans = db::bootstrap_plans(
+            &snapshot.policy,
+            &labels,
+            self.allow_insecure_db_targets(),
+            self.logins(),
+        )
+        .await;
         let (mut changes, mut failures) = (0, 0);
         for (name, plan) in plans {
             let result = match plan {
@@ -476,6 +502,10 @@ impl Worker {
             Ok(s) => s.get().await,
             Err(e) => Err(e.clone()),
         }
+    }
+
+    pub(crate) fn logins(&self) -> &limen_cloud::Logins {
+        &self.logins
     }
 
     pub(crate) fn allow_insecure_db_targets(&self) -> bool {
@@ -965,6 +995,7 @@ pub async fn run(
         flush.clone(),
         deadline,
     ));
+    recordings::recover(&worker.recordings_dir());
     let uploads = tokio::spawn(recordings::upload_loop(worker.clone(), flush.clone()));
     {
         let w = worker.clone();
@@ -974,6 +1005,7 @@ pub async fn run(
             flush.clone(),
         ));
     }
+    tokio::spawn(probe::run(worker.clone(), flush.clone()));
     if worker.config.discovery {
         tokio::spawn(discovery::run(worker.clone(), flush.clone()));
     }
@@ -1123,6 +1155,19 @@ mod drain_flag_tests {
                 && warning.contains("LIMEN_DRAIN_TIMEOUT_SECS"),
             "{warning}"
         );
+    }
+
+    #[test]
+    fn a_huge_drain_timeout_is_capped_not_a_panic_at_shutdown() {
+        for args in [
+            &["--drain-timeout-secs=18446744073709551615"][..],
+            &["--drain-timeout=100000000000h"][..],
+        ] {
+            let config = parse(args).expect("valid");
+            let (timeout, _) = config.drain_timeout();
+            assert_eq!(timeout, MAX_DRAIN_TIMEOUT, "{args:?}");
+            assert!(tokio::time::Instant::now().checked_add(timeout).is_some());
+        }
     }
 
     #[test]

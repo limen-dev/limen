@@ -1,51 +1,37 @@
 ---
-title: Introduction
-description: What Limen is, the problem it solves, how it works, and where to start.
+title: What is Limen?
+description: Limen gives people, CI jobs and AI agents short-lived, recorded access to your servers, databases and clusters.
 ---
 import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 
-Limen decides who can reach your servers, databases and clusters, and keeps a record of what they did there.
+Limen gives people, CI jobs and AI agents short-lived access to your servers, databases and clusters, and records what they do there.
 
-Engineers, and the CI jobs that act for them, sign in through the identity provider you already run. Limen checks your policy and hands out access that **expires in an hour, or sooner**. Every session is recorded or audited, into a trail **you can verify yourself**. It works with SSH hosts, PostgreSQL and MySQL, Redis, MongoDB, OpenSearch and Elasticsearch, RabbitMQ and Kafka, Kubernetes, and internal web apps.
+You sign in with the identity provider you already have, and keep using your own tools:
 
-Limen is open source (Apache-2.0), written in Rust, and you run it on your own infrastructure.
+```sh
+limen login                          # sign in with your browser
+limen ls                             # what you can reach
+limen ssh ubuntu@web-staging-1       # a recorded session
+limen db connect orders-staging      # a local address for psql, with no password
+```
 
-## The problem
+- **No keys to hand out.** A login is a certificate that expires in an hour. No password or SSH key is shared.
+- **You decide in one place.** Policy is YAML in Git. Nothing is allowed until a rule says so.
+- **Extra access ends by itself.** People ask with a reason, someone approves, and it expires.
+- **Everything is on the record.** SSH sessions can be replayed, and queries and commands are listed. You can check that the trail wasn't changed.
+- **You run it.** It is open source (Apache-2.0), and needs PostgreSQL and a few static binaries.
 
-Most teams reach production with credentials that outlive their reason to exist: an SSH key copied to a laptop years ago, a database password shared in a vault, a CI secret nobody remembers creating. When someone leaves, or something goes wrong, two simple questions get hard to answer. **Who can get in right now? And what did they do?**
+It works with SSH, PostgreSQL, MySQL, Redis, MongoDB, OpenSearch, Elasticsearch, RabbitMQ, Kafka, Kubernetes, web apps and plain TCP.
 
-Limen answers both by never handing out a long-lived credential in the first place.
-
-## How it works
-
-1. **You sign in.** `limen login` opens your identity provider in a browser. Limen gives back a certificate that lasts an hour (less if your policy says so), tied to a key that never leaves your machine.
-2. **Policy decides.** Your identity provider's groups become roles. A policy file in Git says which roles reach which resources, chosen by label. Anything no rule allows is denied, and `limen explain` tells you why.
-3. **You connect with your usual tools.** `ssh`, `psql`, `kubectl`, `redis-cli` and the rest. A Limen worker runs next to the target and signs in to it with credentials you never see. The worker dials out to Limen, so the target needs no open inbound port.
-4. **Everything is written down.** SSH sessions are recorded and can be replayed. Databases, caches, search and brokers are audited command by command. The trail is signed and chained by hash, so `limen audit verify` finds any event that was removed, reordered or changed.
-
-When you need more than your roles allow, `limen request` asks an approver for time-limited access, with a reason. CI jobs sign in with their platform's own token, so no secret has to sit in your pipelines.
-
-## What you get
-
-- **No standing credentials.** Certificates last an hour by default, and you can make them shorter per role. Nothing long-lived sits on a laptop or in a CI secret.
-- **Policy you can test.** It is YAML in Git, deny by default. You can [test it in CI](guides/policy-tooling/), see who gains access before a change lands, [replay last month's sessions](guides/policy-tooling/#replay-recorded-sessions-adr-0051) against a change, try a new deny rule in [shadow mode](reference/policy/#shadow-mode) before it is enforced, and ask [why a request was denied](guides/policy-tooling/#who-can-reach-this-and-what-can-they-reach).
-- **Access you ask for.** [Requests with a reason, approvals and break-glass](guides/access-requests/). A grant expires on its own and ends the sessions it allowed.
-- **People managed where they already are.** [Deactivate someone in your identity provider](guides/offboarding/) and Limen ends their logins and sessions at its next check. [SCIM](guides/scim/) adds people before they sign in and ends logins when a group that gave a role is removed; new roles still apply at sign-in. SCIM is built against Okta's published requests and has not met a real Okta.
-- **A console for the browser.** See [what needs you and how to connect](guides/console/), replay sessions, approve requests, run access reviews and read the audit trail, with your roles deciding what each person sees.
-- **An audit trail you can check.** Events go to S3 as a signed hash chain, and to Datadog. [One command verifies it](runbooks/audit-verify/). If a session can't be audited, it doesn't start.
-- **Plain to run.** Static binaries, PostgreSQL as the only required store, and no paid tier: everything on this site is in the Apache-2.0 build.
-
-:::caution[Read this before you rely on it]
-Limen is tested against local stand-ins: Dex as the identity provider, databases and brokers in containers, a local S3 and KMS, and a fake Datadog intake. **Nothing has been verified against real AWS, Okta or Datadog yet.** The [status page](status/) lists what is built and what is unverified, item by item.
+:::caution[Not yet proven in a real cloud]
+Limen is tested with local stand-ins. **Nothing has been verified against real AWS, Google Cloud, Azure, Okta or Datadog, or with a real AI agent.** See [what is verified](status/).
 :::
 
-## Where to go next
+## Start here
 
 <CardGrid>
-  <LinkCard title="Quickstart" description="Run the whole stack on your laptop and open a recorded SSH session." href="quickstart/" />
-  <LinkCard title="Concepts" description="Certificates, the three programs, policy and the audit chain, on one page." href="concepts/" />
-  <LinkCard title="Connect to things" description="The CLI, and one guide per protocol: databases, Redis, MongoDB, search, brokers, Kubernetes, web apps, TCP." href="guides/cli/" />
-  <LinkCard title="The console" description="What each page of the console does: resources, sessions and replay, approvals, reviews, controls and policy." href="guides/console/" />
-  <LinkCard title="Roll it out" description="The whole sequence for your organisation, from the identity provider to developers logging in." href="guides/rollout/" />
-  <LinkCard title="Architecture" description="The design, the decision records and the threat model." href="architecture/design/" />
+  <LinkCard title="Quickstart" description="Run Limen on your laptop and replay your first session." href="quickstart/" />
+  <LinkCard title="How it works" description="The whole idea on one page." href="concepts/" />
+  <LinkCard title="Connect to something" description="You have a Limen server and want to use it." href="guides/cli/" />
+  <LinkCard title="Roll it out" description="Set Limen up for your team, step by step." href="guides/rollout/" />
 </CardGrid>

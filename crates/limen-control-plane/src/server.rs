@@ -17,6 +17,7 @@ use limen_proto::v1::audit_handoff_server::AuditHandoffServer;
 use limen_proto::v1::audit_ingest_server::AuditIngestServer;
 use limen_proto::v1::audit_search_server::AuditSearchServer;
 use limen_proto::v1::auth_server::AuthServer;
+use limen_proto::v1::connection_tests_server::ConnectionTestsServer;
 use limen_proto::v1::controls_server::ControlsServer;
 use limen_proto::v1::discovery_server::DiscoveryServer;
 use limen_proto::v1::enrollment_server::EnrollmentServer;
@@ -40,6 +41,7 @@ use crate::services::access::AccessService;
 use crate::services::admin::AdminService;
 use crate::services::audit_search::AuditSearchService;
 use crate::services::auth::AuthService;
+use crate::services::connection_tests::ConnectionTestsService;
 use crate::services::controls::ControlsService;
 use crate::services::discovery::DiscoveryService;
 use crate::services::enrollment::EnrollmentService;
@@ -56,6 +58,8 @@ use crate::state::AppState;
 
 const MAX_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long to wait after a failed accept before the next.
+const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(100);
 
 /// Issue this replica's own server certificate from the internal CA.
 pub async fn issue_server_config(state: &AppState) -> anyhow::Result<ServerConfig> {
@@ -226,6 +230,10 @@ pub async fn serve_api(
         WatchServer::new(WatchService(state.clone())).max_decoding_message_size(MAX_MESSAGE_BYTES),
     )
     .add_service(
+        ConnectionTestsServer::new(ConnectionTestsService(state.clone()))
+            .max_decoding_message_size(MAX_MESSAGE_BYTES),
+    )
+    .add_service(
         ReviewsServer::new(ReviewsService(state.clone()))
             .max_decoding_message_size(MAX_MESSAGE_BYTES),
     )
@@ -285,7 +293,11 @@ pub async fn serve_api(
             accepted = listener.accept() => match accepted {
                 Ok(pair) => pair,
                 Err(e) => {
+                    // Out of file descriptors (EMFILE) fails every accept at
+                    // once until a connection closes: pause instead of
+                    // spinning a core and flooding the log.
                     tracing::warn!(error = %e, "accept failed");
+                    tokio::time::sleep(ACCEPT_ERROR_PAUSE).await;
                     continue;
                 }
             },

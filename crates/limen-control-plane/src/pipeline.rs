@@ -9,6 +9,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use limen_audit::ship::{ConsumerConfig, ShipError, run_consumer};
 use limen_audit::spool::{Spool, SpoolConfig};
+use limen_verify::store::GetError;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 
@@ -16,6 +17,8 @@ use crate::config::Config;
 use crate::sinks::{DatadogSink, OcsfSink, S3Sink, SignerSlot};
 
 pub const JSONL: &str = "jsonl";
+/// The bucket with the trail. The name predates the other stores and stays:
+/// the spool keeps its position under it.
 pub const S3: &str = "s3";
 pub const DATADOG: &str = "datadog";
 /// The OCSF projection for SIEMs (ADR-0049).
@@ -77,31 +80,17 @@ impl RecordingStore {
                 Ok(tokio::fs::read(path).await?)
             }
             RecordingStore::S3(sink) => {
-                let rest = uri
-                    .strip_prefix("s3://")
-                    .ok_or_else(|| anyhow::anyhow!("not an S3 recording: {uri}"))?;
-                let (bucket, key) = rest
-                    .split_once('/')
-                    .ok_or_else(|| anyhow::anyhow!("malformed recording URI"))?;
-                anyhow::ensure!(
-                    bucket == sink.bucket && key.contains("recordings/"),
-                    "recording is outside the store"
-                );
-                let out = sink
-                    .client
-                    .get_object()
-                    .bucket(bucket)
-                    .key(key)
-                    .send()
+                let key = uri
+                    .strip_prefix(&format!("{}/", sink.store.root()))
+                    .filter(|k| k.contains("recordings/"))
+                    .ok_or_else(|| anyhow::anyhow!("recording is outside the store"))?;
+                sink.store
+                    .get(key, MAX_PLAYBACK_BYTES)
                     .await
-                    .map_err(|e| {
-                        anyhow::anyhow!("{}", aws_sdk_s3::error::DisplayErrorContext(&e))
-                    })?;
-                let len = out.content_length().unwrap_or(0);
-                if usize::try_from(len).map_or(true, |n| n > MAX_PLAYBACK_BYTES) {
-                    return Err(TooLarge(u64::try_from(len).unwrap_or(0)).into());
-                }
-                Ok(out.body.collect().await?.into_bytes().to_vec())
+                    .map_err(|e| match e {
+                        GetError::TooLarge(n) => TooLarge(n).into(),
+                        GetError::Failed(e) => anyhow::Error::msg(e),
+                    })
             }
         }
     }
@@ -221,13 +210,13 @@ pub fn consumer_names(config: &Config) -> Vec<&'static str> {
     if config.audit_file.is_some() {
         consumers.push(JSONL);
     }
-    if config.audit_s3_bucket.is_some() {
+    if config.audit_store().is_some() {
         consumers.push(S3);
     }
     if config.datadog_logs_url.is_some() && config.datadog_api_key.is_some() {
         consumers.push(DATADOG);
     }
-    if config.audit_ocsf_s3_bucket.is_some() {
+    if config.audit_ocsf_store().is_some() {
         consumers.push(OCSF);
     }
     consumers
@@ -235,28 +224,26 @@ pub fn consumer_names(config: &Config) -> Vec<&'static str> {
 
 /// The OCSF sink, if a bucket is configured (ADR-0049). Kept out of
 /// [`Pipeline::open`] so that function's future stays small.
-async fn open_ocsf(config: &Config) -> Option<Arc<OcsfSink>> {
-    let bucket = config.audit_ocsf_s3_bucket.as_ref()?;
+async fn open_ocsf(config: &Config) -> anyhow::Result<Option<Arc<OcsfSink>>> {
+    let Some(spec) = config.audit_ocsf_store() else {
+        return Ok(None);
+    };
     let endpoint = config
         .audit_ocsf_s3_endpoint
         .as_deref()
         .or(config.audit_s3_endpoint.as_deref());
-    let client = crate::sinks::s3_client(endpoint, config.audit_s3_path_style).await;
-    if config.audit_s3_create_bucket && client.head_bucket().bucket(bucket).send().await.is_err() {
-        match client.create_bucket().bucket(bucket).send().await {
-            Ok(_) => tracing::info!(%bucket, "created the OCSF bucket"),
-            Err(e) => {
-                tracing::warn!(%bucket, error = %aws_sdk_s3::error::DisplayErrorContext(&e), "couldn't create the OCSF bucket; will retry when shipping");
-            }
-        }
-    }
-    Some(Arc::new(OcsfSink {
-        client,
-        bucket: bucket.clone(),
+    let store = Box::pin(crate::store::open(
+        config,
+        &spec,
+        endpoint,
+        config.audit_ocsf_s3_kms_key.clone(),
+    ))
+    .await?;
+    Ok(Some(Arc::new(OcsfSink {
+        store,
         prefix: config.audit_ocsf_s3_prefix.clone(),
-        kms_key: config.audit_ocsf_s3_kms_key.clone(),
         writer: config.id.clone(),
-    }))
+    })))
 }
 
 impl Pipeline {
@@ -266,29 +253,19 @@ impl Pipeline {
         internal_ca: Vec<u8>,
     ) -> anyhow::Result<Self> {
         let consumers = consumer_names(config);
-        let s3 = match &config.audit_s3_bucket {
-            Some(bucket) => {
-                let client = crate::sinks::s3_client(
+        let s3 = match config.audit_store() {
+            Some(spec) => {
+                let store = Box::pin(crate::store::open(
+                    config,
+                    &spec,
                     config.audit_s3_endpoint.as_deref(),
-                    config.audit_s3_path_style,
-                )
-                .await;
-                if config.audit_s3_create_bucket
-                    && client.head_bucket().bucket(bucket).send().await.is_err()
-                {
-                    match client.create_bucket().bucket(bucket).send().await {
-                        Ok(_) => tracing::info!(%bucket, "created the audit bucket"),
-                        Err(e) => {
-                            tracing::warn!(%bucket, error = %aws_sdk_s3::error::DisplayErrorContext(&e), "couldn't create the audit bucket; will retry when shipping");
-                        }
-                    }
-                }
+                    config.audit_s3_kms_key.clone(),
+                ))
+                .await?;
                 Some(
-                    S3Sink::new(
-                        client,
-                        bucket.clone(),
+                    S3Sink::with_store(
+                        store,
                         config.audit_s3_prefix.clone(),
-                        config.audit_s3_kms_key.clone(),
                         config.id.clone(),
                         signer,
                     )
@@ -314,12 +291,12 @@ impl Pipeline {
             (Some(_), None) => anyhow::bail!("--datadog-logs-url needs DD_API_KEY"),
             _ => None,
         };
-        let ocsf = Box::pin(open_ocsf(config)).await;
+        let ocsf = Box::pin(open_ocsf(config)).await?;
         // The console store and the OCSF projection are not an audit trail: the
         // OCSF sink may skip a batch (ADR-0049), so something durable must hold it.
         if !consumers.iter().any(|c| matches!(*c, JSONL | S3 | DATADOG)) {
             anyhow::bail!(
-                "no audit sink is configured: set --audit-file, an S3 bucket, or Datadog"
+                "no audit sink is configured: set --audit-file, a bucket (S3, Cloud Storage, or Blob Storage), or Datadog"
             );
         }
         let mut spool_config = SpoolConfig::new(&config.audit_spool_dir, &consumers);
@@ -547,18 +524,49 @@ impl Pipeline {
 /// Project session events into the database for the console. A batch that
 /// can't be read is skipped (it's still in every other sink); a database
 /// error is retried.
+///
+/// An event the database refuses for its content (SQLSTATE class 22, data
+/// exception) would be refused on every retry, and the console consumer would
+/// hold the spool until it filled and audit failed closed. So when a batch
+/// fails that way, its events are projected one at a time and the ones refused
+/// for their content are skipped: the console misses them, the audit trail
+/// does not.
 async fn project(db: crate::db::Db, batch: Vec<(u64, Vec<u8>)>) -> Result<(), ShipError> {
-    let events: Vec<limen_audit::Event> = batch
+    let events: Vec<(u64, limen_audit::Event)> = batch
         .iter()
         .filter_map(|(seq, line)| {
             serde_json::from_slice(line)
                 .map_err(|e| tracing::warn!(seq, error = %e, "skipping an unreadable audit event"))
                 .ok()
+                .map(|e| (*seq, e))
         })
         .collect();
-    crate::console::store::project_events(&db, &events)
-        .await
-        .map_err(|e| ShipError::Retry(format!("projecting sessions: {e}")))
+    let retry = |e: sqlx::Error| ShipError::Retry(format!("projecting sessions: {e}"));
+    let all: Vec<limen_audit::Event> = events.iter().map(|(_, e)| e.clone()).collect();
+    match crate::console::store::project_events(&db, &all).await {
+        Ok(()) => return Ok(()),
+        Err(e) if !is_data_exception(&e) => return Err(retry(e)),
+        Err(e) => {
+            tracing::warn!(error = %e, "a batch of audit events was refused for its content; projecting them one at a time");
+        }
+    }
+    for (seq, event) in &events {
+        match crate::console::store::project_events(&db, std::slice::from_ref(event)).await {
+            Ok(()) => {}
+            Err(e) if is_data_exception(&e) => {
+                metrics::counter!("limen_console_projection_skipped_total").increment(1);
+                tracing::error!(seq, event_id = %event.event_id, error = %e, "the console can't store this audit event; skipping it (it is still in the audit trail)");
+            }
+            Err(e) => return Err(retry(e)),
+        }
+    }
+    Ok(())
+}
+
+/// Whether the database refused a statement for the data it was given, which
+/// no retry can change.
+fn is_data_exception(e: &sqlx::Error) -> bool {
+    matches!(e, sqlx::Error::Database(d) if d.code().is_some_and(|c| c.starts_with("22")))
 }
 
 async fn write_jsonl(path: PathBuf, batch: Vec<(u64, Vec<u8>)>) -> Result<(), ShipError> {
@@ -578,6 +586,11 @@ async fn write_jsonl(path: PathBuf, batch: Vec<(u64, Vec<u8>)>) -> Result<(), Sh
         buf.push(b'\n');
     }
     file.write_all(&buf).await.map_err(fail)?;
+    // tokio's `write_all` returns once the last chunk is handed to a blocking
+    // task; `sync_data` waits for that write but drops its error (ENOSPC,
+    // EIO). `flush` is what reports it, so the spool offset isn't committed
+    // for a batch that never reached the file.
+    file.flush().await.map_err(fail)?;
     file.sync_data().await.map_err(fail)
 }
 

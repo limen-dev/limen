@@ -10,7 +10,8 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use limen_core::names::NAME_LABEL;
-use limen_policy::Document;
+use limen_policy::origin::Origin;
+use limen_policy::{Document, discovery};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
@@ -121,19 +122,22 @@ fn access_for(policy: &limen_policy::Policy, roles: &[String]) -> Vec<ResourceVi
     policy
         .accessible(roles)
         .into_iter()
-        .map(|r| ResourceView {
-            connect: views::connect_for(r.kind.as_str(), &r.name),
-            path: path_segment(&r.name),
-            name: r.name,
-            kind: r.kind.as_str().to_owned(),
-            icon: views::kind_icon(r.kind.as_str()).0,
-            kclass: views::kind_icon(r.kind.as_str()).1,
-            labels: r
-                .labels
-                .into_iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect(),
-            principals: r.principals,
+        .map(|r| {
+            let product = policy
+                .resource(&r.name)
+                .map_or(r.kind.as_str(), |d| d.spec.product());
+            let (icon, kclass) = views::kind_icon(product);
+            ResourceView {
+                connect: views::connect_for(r.kind.as_str(), &r.name),
+                path: path_segment(&r.name),
+                name: r.name,
+                kind: r.kind.as_str().to_owned(),
+                product,
+                icon,
+                kclass,
+                labels: views::own_labels(r.labels),
+                principals: r.principals,
+            }
         })
         .collect()
 }
@@ -268,7 +272,7 @@ async fn attention_items(
     Ok(items)
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(super) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
@@ -471,7 +475,7 @@ async fn favourites_and_saved(
             continue;
         }
         let kind = spec_kind(&res.spec);
-        let (icon, kclass) = views::kind_icon(kind);
+        let (icon, kclass) = views::kind_icon(res.spec.product());
         let health = workers.as_ref().map(|(components, tunnels)| {
             views::Health::of(&matching_workers(
                 components,
@@ -482,7 +486,7 @@ async fn favourites_and_saved(
         resources.push(views::FavouriteResource {
             name: item.target.clone(),
             path: path_segment(&item.target),
-            kind: kind.to_owned(),
+            product: res.spec.product(),
             icon,
             kclass,
             connect: mine.map(|m| views::card_connect(kind, &item.target, &m.principals)),
@@ -510,7 +514,7 @@ async fn recent_resources(
             Some(views::RecentResource {
                 name: r.name.clone(),
                 path: r.path.clone(),
-                kind: r.kind.clone(),
+                product: r.product,
                 icon: r.icon,
                 kclass: r.kclass,
                 connect: views::card_connect(&r.kind, &r.name, &r.principals),
@@ -537,21 +541,25 @@ pub async fn home(
         Ok(r) => r,
         Err(r) => return r,
     };
+    let policy = state.policy.current().policy.clone();
     let resources: Vec<ResourceView> = reach
         .into_iter()
-        .map(|r| ResourceView {
-            connect: views::connect_for(r.kind.as_str(), &r.name),
-            path: path_segment(&r.name),
-            name: r.name,
-            kind: r.kind.as_str().to_owned(),
-            icon: views::kind_icon(r.kind.as_str()).0,
-            kclass: views::kind_icon(r.kind.as_str()).1,
-            labels: r
-                .labels
-                .into_iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect(),
-            principals: r.principals,
+        .map(|r| {
+            let product = policy
+                .resource(&r.name)
+                .map_or(r.kind.as_str(), |d| d.spec.product());
+            let (icon, kclass) = views::kind_icon(product);
+            ResourceView {
+                connect: views::connect_for(r.kind.as_str(), &r.name),
+                path: path_segment(&r.name),
+                name: r.name,
+                kind: r.kind.as_str().to_owned(),
+                product,
+                icon,
+                kclass,
+                labels: views::own_labels(r.labels),
+                principals: r.principals,
+            }
         })
         .collect();
     let filter = SessionFilter {
@@ -560,7 +568,11 @@ pub async fn home(
         ..SessionFilter::default()
     };
     let sessions = match store::list_sessions(&state.db, &filter).await {
-        Ok(rows) => rows.iter().take(10).map(SessionView::from).collect(),
+        Ok(rows) => rows
+            .iter()
+            .take(10)
+            .map(|s| SessionView::new(s, &policy))
+            .collect(),
         Err(e) => return db_error("listing sessions", &e),
     };
     let mut overview = Stats {
@@ -632,12 +644,12 @@ fn target_text(spec: &limen_policy::model::ResourceSpec) -> String {
     spec.target().unwrap_or_else(|| "—".into())
 }
 
-fn spec_kind(spec: &limen_policy::model::ResourceSpec) -> &'static str {
+pub(super) fn spec_kind(spec: &limen_policy::model::ResourceSpec) -> &'static str {
     spec.kinds().first().map_or("other", |k| k.as_str())
 }
 
 /// Roles that grant access to `resource`, with the principals each allows.
-fn access_roles(policy: &limen_policy::Policy, resource: &str) -> Vec<RoleAccess> {
+pub(super) fn access_roles(policy: &limen_policy::Policy, resource: &str) -> Vec<RoleAccess> {
     let mut out = Vec::new();
     for doc in policy.documents() {
         if let Document::Role(role) = doc {
@@ -660,7 +672,7 @@ fn access_roles(policy: &limen_policy::Policy, resource: &str) -> Vec<RoleAccess
 }
 
 /// Live, enrolled workers whose certificate labels satisfy `selector`.
-fn matching_workers(
+pub(super) fn matching_workers(
     components: &[db::ComponentRow],
     tunnels: &[db::TunnelRow],
     selector: &limen_core::labels::Labels,
@@ -686,6 +698,7 @@ fn matching_workers(
 
 #[derive(Deserialize)]
 pub struct ResourcesQuery {
+    cloud: Option<String>,
     kind: Option<String>,
     q: Option<String>,
     sort: Option<String>,
@@ -757,12 +770,21 @@ async fn resource_rows(state: &AppState, auth: &Auth) -> Result<Vec<ResourceRow>
             continue;
         }
         let kind = spec_kind(&r.spec);
-        let (icon, kclass) = views::kind_icon(kind);
+        let product = r.spec.product();
+        let (icon, kclass) = views::kind_icon(product);
         let seen = activity.get(&name).copied().unwrap_or_default();
         let workers = auth
             .is_admin
             .then(|| matching_workers(&components, &tunnels, &r.spec.worker_selector));
         rows.push(ResourceRow {
+            origin: Origin::of(&r),
+            region: r
+                .metadata
+                .labels
+                .get(discovery::LABEL_REGION)
+                .unwrap_or_default()
+                .to_owned(),
+            place: place_of(&r),
             roles: if auth.is_admin {
                 access_roles(&loaded.policy, &name)
             } else {
@@ -793,6 +815,7 @@ async fn resource_rows(state: &AppState, auth: &Auth) -> Result<Vec<ResourceRow>
             favourite: favourite_names.contains(&name),
             name,
             kind: kind.to_owned(),
+            product,
             icon,
             kclass,
             // Counts of everyone's sessions are admin-only; the query above is scoped otherwise.
@@ -801,6 +824,35 @@ async fn resource_rows(state: &AppState, auth: &Auth) -> Result<Vec<ResourceRow>
         });
     }
     Ok(rows)
+}
+
+/// The viewer's saved views of the resources page.
+async fn saved_views(state: &AppState, auth: &Auth) -> Result<Vec<views::SavedView>, Response> {
+    let favourites = store::list_favourites(&state.db, &auth.username)
+        .await
+        .map_err(|e| db_error("reading your saved views", &e))?;
+    Ok(favourites
+        .into_iter()
+        .filter(|p| p.kind == "view" && p.target.starts_with("/console/resources"))
+        .map(|p| {
+            let (page, icon) = favourites::view_page(&p.target);
+            views::SavedView {
+                label: p.label,
+                href: p.target,
+                page,
+                icon,
+            }
+        })
+        .collect())
+}
+
+/// Where discovery found a resource: its region and account.
+fn place_of(resource: &limen_policy::model::ResourceDoc) -> String {
+    [discovery::LABEL_REGION, discovery::LABEL_ACCOUNT]
+        .iter()
+        .filter_map(|k| resource.metadata.labels.get(k))
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 pub async fn resources(
@@ -819,6 +871,7 @@ pub async fn resources(
             .map(str::to_lowercase)
             .filter(|s| !s.is_empty());
     let kind_filter = q.kind.clone().filter(|k| !k.is_empty());
+    let cloud_filter = q.cloud.clone().filter(|c| !c.is_empty());
     let label_filter = label_filters(raw.as_deref());
     let query_text = q.q.clone().unwrap_or_default();
     let sort = ResourceSort::parse(q.sort.as_deref(), auth.is_admin);
@@ -831,13 +884,18 @@ pub async fn resources(
     let mut kinds: Vec<String> = rows.iter().map(|r| r.kind.clone()).collect();
     kinds.sort();
     kinds.dedup();
+    let origins: Vec<_> = rows.iter().map(|r| r.origin).collect();
     rows.retain(|r| {
         kind_filter.as_deref().is_none_or(|k| k == r.kind)
+            && resource_ui::in_cloud(r.origin, cloud_filter.as_deref())
             && label_filter.iter().all(|l| r.labels.contains(l))
             && (!attention || r.needs_attention())
             && (!favourites_only || r.favourite)
             && needle.as_deref().is_none_or(|n| {
                 r.name.to_lowercase().contains(n)
+                    || r.product.contains(n)
+                    || r.origin
+                        .is_some_and(|o| o.to_string().to_lowercase().contains(n))
                     || r.labels.iter().any(|l| l.to_lowercase().contains(n))
             })
     });
@@ -845,38 +903,36 @@ pub async fn resources(
     // Favourites come first whatever the sort is; the sort still orders each group (the sort above
     // is stable under this one).
     rows.sort_by_key(|r| !r.favourite);
+    let selected = resource_ui::Filters {
+        kind: kind_filter.as_deref(),
+        cloud: cloud_filter.as_deref(),
+        q: &query_text,
+        labels: &label_filter,
+        sort,
+        attention,
+        favourites: favourites_only,
+    };
     let filters = |kind: Option<&str>, labels: &[String], attention: bool| {
         resource_ui::Filters {
             kind,
-            q: &query_text,
             labels,
-            sort,
             attention,
-            favourites: favourites_only,
+            ..selected
         }
         .href()
     };
     let here = filters(kind_filter.as_deref(), &label_filter, attention);
-    let saved: Vec<views::SavedView> = match store::list_favourites(&state.db, &auth.username).await
-    {
-        Ok(p) => p
-            .into_iter()
-            .filter(|p| p.kind == "view" && p.target.starts_with("/console/resources"))
-            .map(|p| {
-                let (page, icon) = favourites::view_page(&p.target);
-                views::SavedView {
-                    label: p.label,
-                    href: p.target,
-                    page,
-                    icon,
-                }
-            })
-            .collect(),
-        Err(e) => return db_error("reading your saved views", &e),
+    let saved = match saved_views(&state, &auth).await {
+        Ok(v) => v,
+        Err(r) => return r,
     };
     html(
         ResourcesPage {
             chrome: chrome(&state, &auth, "resources"),
+            clouds: resource_ui::cloud_tabs(&origins, cloud_filter.as_deref(), |cloud| {
+                resource_ui::Filters { cloud, ..selected }.href()
+            }),
+            cloud_value: cloud_filter.clone().unwrap_or_default(),
             kinds: kinds
                 .into_iter()
                 .map(|k| {
@@ -922,12 +978,8 @@ pub async fn resources(
             attention_count,
             favourites_on: favourites_only,
             favourites_href: resource_ui::Filters {
-                kind: kind_filter.as_deref(),
-                q: &query_text,
-                labels: &label_filter,
-                sort,
-                attention,
                 favourites: !favourites_only,
+                ..selected
             }
             .href(),
             favourite_count,
@@ -937,9 +989,11 @@ pub async fn resources(
             rows: rows
                 .into_iter()
                 .map(|r| {
+                    // What Limen wrote itself is in the Cloud column; the resource's page lists it all.
                     let labels = r
                         .labels
                         .iter()
+                        .filter(|l| !l.starts_with("limen.io/"))
                         .map(|l| {
                             let mut next = label_filter.clone();
                             if !next.contains(l) {
@@ -1041,14 +1095,14 @@ async fn live_sessions(
                 since: views::Stamp::of(s.started_at?),
                 // Watching is SSH only, and a separate power from reading the record.
                 watch: can_watch && s.kind.as_deref() == Some("ssh"),
-                endable: s.kind.as_deref() != Some("kubectl"),
+                endable: !matches!(s.kind.as_deref(), Some("kubectl" | "web")),
             })
         })
         .collect())
 }
 
 /// Who can reach a resource, and how (ADR-0028).
-fn who_can_rows(policy: &limen_policy::Policy, name: &str) -> Vec<WhoRow> {
+pub(super) fn who_can_rows(policy: &limen_policy::Policy, name: &str) -> Vec<WhoRow> {
     policy
         .who_can(name)
         .into_iter()
@@ -1106,6 +1160,7 @@ async fn error_parts(state: &AppState, name: &str) -> Result<Vec<views::ErrorPar
 #[derive(Deserialize)]
 pub struct ResourceTabQuery {
     tab: Option<String>,
+    done: Option<String>,
     // The command builder's choices (all optional, all checked against what the viewer may do).
     who: Option<String>,
     database: Option<String>,
@@ -1135,6 +1190,36 @@ async fn command_builder(
     Ok(connect_builder::build(kind, name, &scopes, &picks))
 }
 
+/// Admins: the latest connection test, and whether the guided form can edit the resource because
+/// the console owns it (ADR-0059).
+async fn setup_facts(
+    state: &AppState,
+    auth: &Auth,
+    name: &str,
+) -> Result<(Option<super::connection_test::TestView>, bool), Response> {
+    if !auth.is_admin {
+        return Ok((None, false));
+    }
+    let test = crate::connection_tests::latest(&state.db, name)
+        .await
+        .map_err(|e| db_error("reading the latest connection test", &e))?;
+    let editable = crate::policy_store::heads(&state.db)
+        .await
+        .inspect_err(|e| tracing::warn!(error = %e, "reading document owners"))
+        .unwrap_or_default()
+        .get(&("resource".to_owned(), name.to_owned()))
+        .is_some_and(|h| h.owner == super::policy_edit::console_owner());
+    let kind = state
+        .policy
+        .current()
+        .policy
+        .resource(name)
+        .and_then(|r| r.spec.kinds().first().copied());
+    let test = test.map(|row| super::connection_test::TestView::new(row, kind));
+    Ok((test, editable))
+}
+
+#[allow(clippy::too_many_lines)] // gathers the facts of one page, in order
 pub async fn resource_detail(
     State(state): State<AppState>,
     auth: Auth,
@@ -1165,7 +1250,8 @@ pub async fn resource_detail(
         return not_found();
     }
     let kind = spec_kind(&r.spec);
-    let (icon, kclass) = views::kind_icon(kind);
+    let product = r.spec.product();
+    let (icon, kclass) = views::kind_icon(product);
     // The tab is a plain link, so it can be bookmarked. The access table is for people who may
     // read the record; an unknown tab, or one the viewer can't have, is the overview.
     let tab = match tab_query.tab.as_deref() {
@@ -1183,7 +1269,11 @@ pub async fn resource_detail(
         ..SessionFilter::default()
     };
     let sessions = match store::list_sessions(&state.db, &filter).await {
-        Ok(rows) => rows.iter().take(shown).map(SessionView::from).collect(),
+        Ok(rows) => rows
+            .iter()
+            .take(shown)
+            .map(|s| SessionView::new(s, &loaded.policy))
+            .collect(),
         Err(e) => return db_error("listing a resource's sessions", &e),
     };
     let last_used = match store::resource_activity(&state.db, own.as_deref()).await {
@@ -1237,8 +1327,22 @@ pub async fn resource_detail(
         .iter()
         .find(|t| t.current)
         .map_or_else(String::new, |t| t.href.clone());
+    let (test, editable) = match setup_facts(&state, &auth, &name).await {
+        Ok(facts) => facts,
+        Err(r) => return r,
+    };
     html(
         ResourcePage {
+            notice: tab_query
+                .done
+                .as_deref()
+                .filter(|_| auth.is_admin)
+                .and_then(super::policy_edit::notice),
+            test,
+            editable,
+            path: views::path_segment(&name),
+            origin: Origin::of(r),
+            place: place_of(r),
             can_request: may_ask && mine.is_none(),
             who_can,
             chrome: chrome(&state, &auth, "resources"),
@@ -1247,6 +1351,7 @@ pub async fn resource_detail(
             builder,
             name: name.clone(),
             kind: kind.to_owned(),
+            product,
             icon,
             kclass,
             labels: r
@@ -1284,6 +1389,9 @@ pub async fn resource_detail(
             audit_href: auth
                 .reads_record()
                 .then(|| format!("/console/audit?q={}", encoded(&name))),
+            history_href: auth
+                .reads_record()
+                .then(|| format!("/console/audit?kind=resource.*&q={}", encoded(&name))),
         }
         .render(),
     )
@@ -1346,7 +1454,9 @@ pub async fn sessions(
         },
         when(to, &q.to),
     );
-    let shown_user = if auth.is_admin {
+    // Whoever may filter by user (admins and auditors) keeps that filter in
+    // every link and in the form; others are filtered to themselves anyway.
+    let shown_user = if auth.reads_record() {
         user_filter.clone().unwrap_or_default()
     } else {
         String::new()
@@ -1404,14 +1514,18 @@ pub async fn sessions(
         pairs.push(("offset", offset.as_str()));
         query::href("/console/sessions", &pairs)
     };
+    let loaded = state.policy.current();
     html(
         SessionsPage {
             chrome: chrome(&state, &auth, "sessions"),
             notice: notice(q.done.as_deref()),
-            sessions: rows.iter().map(SessionView::from).collect(),
+            sessions: rows
+                .iter()
+                .map(|s| SessionView::new(s, &loaded.policy))
+                .collect(),
             has_open: rows
                 .iter()
-                .any(|s| s.active && s.kind.as_deref() != Some("kubectl")),
+                .any(|s| s.active && !matches!(s.kind.as_deref(), Some("kubectl" | "web"))),
             active_only,
             user_filter: auth.reads_record().then(|| user_filter.clone()).flatten(),
             filter: views::SessionFilterView {
@@ -1489,7 +1603,7 @@ pub async fn session_detail(
 ) -> Response {
     match visible_session(&state, &auth, &id).await {
         Ok(row) => {
-            let mut s = SessionView::from(&row);
+            let mut s = SessionView::new(&row, &state.policy.current().policy);
             // Names beside the ids, for the components that have one.
             s.proxy = with_name(&state, row.proxy_id.as_deref(), s.proxy).await;
             s.worker = with_name(&state, row.worker_id.as_deref(), s.worker).await;
@@ -1775,7 +1889,7 @@ pub async fn favourite_toggle(
 
 /// A bulk form: the CSRF token, the reason, and every `id`. A field repeated (`id=..&id=..`) is not
 /// a struct, so the pairs are read by hand.
-fn read_bulk(body: &[u8]) -> (String, String, Vec<String>) {
+pub(super) fn read_bulk(body: &[u8]) -> (String, String, Vec<String>) {
     let (mut csrf, mut reason, mut ids) = (String::new(), String::new(), Vec::new());
     for (k, v) in url::form_urlencoded::parse(body) {
         match k.as_ref() {
@@ -1970,6 +2084,7 @@ fn user_chips(query: &str, f: &views::UserFilter) -> Vec<views::FilterChip> {
         "check_failed" => "IdP not reachable",
         "groups_missing" => "IdP sent no groups",
         "offboarded" => "Ended by the IdP",
+        "refused" => "Refused, not locked",
         "locked" => "Disabled",
         other => other,
     };
@@ -2253,7 +2368,7 @@ pub async fn user_detail(
         Ok(rows) => rows
             .iter()
             .take(usize::try_from(PAGE_SIZE).unwrap_or(50))
-            .map(SessionView::from)
+            .map(|s| SessionView::new(s, &state.policy.current().policy))
             .collect(),
         Err(e) => return db_error("listing a user's sessions", &e),
     };
@@ -2291,7 +2406,7 @@ pub async fn lock_user(
     if let Err(r) = auth.check_post(console, &headers, &form.csrf) {
         return r;
     }
-    if name == auth.username {
+    if limen_core::identity::same_username(&name, &auth.username) {
         return error_page(
             StatusCode::BAD_REQUEST,
             "That would lock you out",
@@ -3065,7 +3180,7 @@ pub async fn resource_suggest(
             .map(|(k, v)| format!("{k}={v}"))
             .collect();
         if let Some(rank) = palette_rank(&needle, name, &labels) {
-            hits.push((rank, name.clone(), spec_kind(&r.spec)));
+            hits.push((rank, name.clone(), r.spec.product()));
         }
     }
     hits.sort();
@@ -3729,6 +3844,7 @@ mod label_filter_tests {
     fn href_round_trips() {
         let labels = ["note=a,b".to_owned(), "env=prod".to_owned()];
         let href = resource_ui::Filters {
+            cloud: None,
             kind: Some("ssh"),
             q: "web",
             labels: &labels,

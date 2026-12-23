@@ -24,10 +24,13 @@ running one: they build the CLI and start containers.
 | `demo-phase14.sh` | The management API (ADR-0042) |
 | `demo-shadow.sh` | Shadow mode for deny rules (ADR-0046) |
 | `demo-policy-suggest.sh` | `limen policy suggest`: removals proposed from real sessions (ADR-0050) |
+| `demo-guided-setup.sh` | Add a resource step by step in the console, test its connection, then use it (ADR-0059) |
 | `demo-replay.sh` | Replay recorded sessions against a policy change (ADR-0051) |
 | `demo-idp-offboarding.sh` | IdP-driven onboarding (groups become roles) and offboarding against a real Dex (ADR-0047) |
 | `demo-ocsf.sh` | OCSF export of the audit trail for SIEMs (ADR-0049) |
 | `demo-public-cert.sh` | A public certificate on the proxy: the CLI needs no CA file, workers are unaffected, reload on SIGHUP (ADR-0043) |
 | `demo-selftest.sh` | Scheduled self-test and signed controls report (ADR-0053) |
 | `demo-dx.sh` | First five minutes: `limen doctor`, ssh, scp, rsync, git, `limen kube config` |
+| `demo-cloud-accounts.sh` | Cloud accounts end to end, against stand-ins (Moto, `fake-clouds`): a stack with AWS, Google Cloud and Azure accounts connected, each scanned by its own worker; what each finds, pending until accepted, a host without a key refused, a rejection that stays |
+| `demo-clouds.sh` | Google Cloud and Azure (ADR-0057, ADR-0058) against a stand-in: connect an account, discovery, sign-in, keys, audit, Terraform plans |
 | `demo-website.sh` | Builds and checks the documentation site |

@@ -1,6 +1,6 @@
 # ADR-0018: Search, document, and messaging protocols
 
-- Status: Proposed (owner requested 2026-10-14; each protocol is confirmed when its phase starts)
+- Status: Accepted (owner requested 2026-10-14; each protocol was confirmed when its phase started: ADR-0033, ADR-0035, ADR-0036, ADR-0037, all built)
 - Date: 2026-10-14
 
 ## Context
@@ -37,4 +37,4 @@ Phase 12 implements the `web` and `tcp` kinds under ADR-0022: browser OIDC SSO w
 MongoDB, Atlas, and DocumentDB ship in Phase 9 on a message-aware `OP_MSG` relay: SCRAM-SHA-256 and SHA-1, X.509, and `MONGODB-AWS` toward the server; command audit with the shape of the command and every value redacted by default; the audited command list in the console in place of a recording. The resource and grant field names are confirmed ([MongoDB guide](../guides/mongodb.md)). Deferred: `mongodb+srv://` resolution, sharded clusters, and presenting the server as a replica set (so transactions and retryable writes work). Atlas, DocumentDB, and IAM are unverified against the real services.
 
 ## Amendment: Redshift as built (2026-10-17, ADR-0033)
-Redshift ships in Phase 6 on the PostgreSQL relay. Login is a password (SCRAM or the legacy MD5 exchange), or IAM through `GetClusterCredentials` (`cluster_identifier`) or Serverless `GetCredentials` (`workgroup`), logging in as the user the API returns. Unverified against a real cluster; the guide lists the compatibility notes ([databases guide](../guides/databases.md#redshift)).
+Redshift ships in Phase 6 on the PostgreSQL relay. Login is a password (SCRAM or the legacy MD5 exchange), or IAM through `GetClusterCredentials` (`cluster_identifier`) or Serverless `GetCredentials` (`workgroup`), logging in as the user the API returns. Unverified against a real cluster; the guide lists the compatibility notes ([databases guide](../guides/cloud-aws.md#databases)).

@@ -1,0 +1,10 @@
+{% if f.input == "check" %}<label class="check{% if !f.when.is_empty() %} when-{{ f.when }}{% endif %}"><input type="checkbox" name="{{ f.name }}" value="true"{% if f.value == "true" %} checked{% endif %}><span>{{ f.label }}{% if !f.hint.is_empty() %} <span class="hint">{{ f.hint }}</span>{% endif %}{% if let Some(e) = f.error %} <span class="field-problem">{{ e }}</span>{% endif %}</span></label>
+{% else if f.input == "login" %}<fieldset class="setup-choice"><legend>{{ f.label }}</legend>
+  {% for o in f.options %}<label class="check"><input type="radio" name="{{ f.name }}" value="{{ o.value }}" data-login="{{ o.login }}"{% if o.on %} checked{% endif %}><span>{{ o.label }}</span></label>
+  {% endfor %}{% if let Some(e) = f.error %}<span class="field-problem">{{ e }}</span>{% endif %}</fieldset>
+{% else %}<label{% if !f.when.is_empty() %} class="when-{{ f.when }}"{% endif %}><span>{{ f.label }}</span>
+  {% if f.input == "select" %}<select name="{{ f.name }}">{% for o in f.options %}<option value="{{ o.value }}"{% if o.on %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select>
+  {% else if f.input == "list" %}<textarea name="{{ f.name }}" rows="3" class="mono" spellcheck="false" placeholder="{{ f.placeholder }}">{{ f.value }}</textarea>
+  {% else %}<input type="text" name="{{ f.name }}" value="{{ f.value }}" placeholder="{{ f.placeholder }}" class="mono"{% if f.required %} required{% endif %} autocomplete="off" autocapitalize="off" spellcheck="false">{% endif %}
+  {% if !f.hint.is_empty() %}<span class="hint">{{ f.hint }}</span>{% endif %}
+  {% if let Some(e) = f.error %}<span class="field-problem">{{ e }}</span>{% endif %}</label>{% endif %}

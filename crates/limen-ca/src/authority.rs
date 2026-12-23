@@ -28,6 +28,8 @@ pub struct CertificateAuthority {
     signer: Arc<dyn Signer>,
     cert_der: CertificateDer<'static>,
     cert_pem: String,
+    /// The CA certificate's own expiry: nothing it signs outlives it.
+    not_after: OffsetDateTime,
 }
 
 /// A request for a short-lived user client certificate.
@@ -79,6 +81,14 @@ impl CertificateAuthority {
         purpose: CaPurpose,
         signer: Arc<dyn Signer>,
     ) -> Result<Self, CaError> {
+        Self::self_signed(purpose, signer, CA_VALIDITY).await
+    }
+
+    async fn self_signed(
+        purpose: CaPurpose,
+        signer: Arc<dyn Signer>,
+        validity: time::Duration,
+    ) -> Result<Self, CaError> {
         let mut params = CertificateParams::default();
         let mut dn = DistinguishedName::new();
         dn.push(DnType::OrganizationName, "Limen");
@@ -92,8 +102,9 @@ impl CertificateAuthority {
         ];
         let now = OffsetDateTime::now_utc();
         params.not_before = now - BACKDATE;
-        params.not_after = now + CA_VALIDITY;
+        params.not_after = now + validity;
         params.serial_number = Some(random_serial());
+        let not_after = params.not_after;
 
         let runtime = tokio::runtime::Handle::current();
         let signer_for_task = Arc::clone(&signer);
@@ -112,6 +123,7 @@ impl CertificateAuthority {
             signer,
             cert_der: cert.der().clone(),
             cert_pem: cert.pem(),
+            not_after,
         })
     }
 
@@ -130,11 +142,13 @@ impl CertificateAuthority {
                 purpose.as_str()
             )));
         }
+        let not_after = cert.validity().not_after.to_datetime();
         Ok(Self {
             purpose,
             signer,
             cert_der: CertificateDer::from(der),
             cert_pem: cert_pem.to_owned(),
+            not_after,
         })
     }
 
@@ -280,9 +294,19 @@ impl CertificateAuthority {
 
     async fn sign(
         &self,
-        params: CertificateParams,
+        mut params: CertificateParams,
         csr: CertificateSigningRequestParams,
     ) -> Result<IssuedCert, CaError> {
+        // A certificate is valid only while its issuer is, so one that claims
+        // to outlive the CA would report an expiry its chain cannot reach.
+        if self.not_after <= OffsetDateTime::now_utc() {
+            return Err(CaError::Internal(format!(
+                "the {} CA certificate expired at {}",
+                self.purpose.as_str(),
+                self.not_after
+            )));
+        }
+        params.not_after = params.not_after.min(self.not_after);
         let runtime = tokio::runtime::Handle::current();
         let signer = Arc::clone(&self.signer);
         let ca_der = self.cert_der.clone();
@@ -385,9 +409,14 @@ fn ia5(s: &str) -> Result<Ia5String, CaError> {
 }
 
 fn random_serial() -> SerialNumber {
-    // 16 random bytes with the top bit cleared keeps the serial a positive INTEGER.
-    let mut bytes = *Uuid::new_v4().as_bytes();
-    bytes[0] &= 0x7f;
+    serial_from(*Uuid::new_v4().as_bytes())
+}
+
+/// 16 random bytes as a positive INTEGER (top bit cleared) whose first byte
+/// is never zero. DER drops leading zero bytes, so a zero there would make
+/// the serial in the certificate shorter than the `serial_hex` audited for it.
+fn serial_from(mut bytes: [u8; 16]) -> SerialNumber {
+    bytes[0] = (bytes[0] & 0x7f) | 0x01;
     SerialNumber::from(bytes.to_vec())
 }
 
@@ -458,6 +487,57 @@ mod tests {
         matches!(r, Err(CaError::InvalidRequest(_)))
     }
 
+    /// A CA close to its end gives certificates that end with it, and an
+    /// expired one gives none.
+    #[tokio::test]
+    async fn no_certificate_outlives_its_ca() {
+        let signer: Arc<dyn Signer> = Arc::new(FileSigner::generate().expect("key"));
+        let short = CertificateAuthority::self_signed(
+            CaPurpose::UserX509,
+            Arc::clone(&signer),
+            time::Duration::hours(1),
+        )
+        .await
+        .expect("ca");
+        // As the control plane loads it.
+        let ca = CertificateAuthority::from_existing(CaPurpose::UserX509, signer, short.cert_pem())
+            .expect("load");
+        let ca_not_after = ca.not_after;
+        assert_eq!(
+            ca_not_after.unix_timestamp(),
+            short.not_after.unix_timestamp()
+        );
+        let issued = ca
+            .issue_user(user("alice", Duration::from_hours(12)))
+            .await
+            .expect("issue");
+        assert!(
+            issued.not_after <= ca_not_after,
+            "{} > {ca_not_after}",
+            issued.not_after
+        );
+        let (_, cert) = x509_parser::parse_x509_certificate(&issued.der).expect("parse");
+        assert_eq!(
+            cert.validity().not_after.timestamp(),
+            ca_not_after.unix_timestamp(),
+            "the certificate says what IssuedCert says"
+        );
+
+        let expired = CertificateAuthority::self_signed(
+            CaPurpose::Internal,
+            Arc::new(FileSigner::generate().expect("key")),
+            -time::Duration::minutes(5),
+        )
+        .await
+        .expect("ca");
+        assert!(matches!(
+            expired
+                .issue_component(component("p1", &["proxy.local"]))
+                .await,
+            Err(CaError::Internal(_))
+        ));
+    }
+
     #[tokio::test]
     async fn a_user_certificate_is_a_short_lived_client_leaf() {
         let ca = ca(CaPurpose::UserX509).await;
@@ -486,6 +566,31 @@ mod tests {
                 .public_key(),
         ))
         .expect("signed by the CA");
+    }
+
+    #[test]
+    fn a_serial_never_starts_with_a_zero_byte() {
+        for first in [0x00, 0x80, 0x7f, 0xff] {
+            let mut bytes = [0xab; 16];
+            bytes[0] = first;
+            let serial = serial_from(bytes);
+            let lead = serial.as_ref()[0];
+            assert!(lead != 0 && lead < 0x80, "{first:#04x} became {lead:#04x}");
+            assert_eq!(serial.as_ref().len(), 16);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_audited_serial_is_the_certificate_serial() {
+        let ca = ca(CaPurpose::UserX509).await;
+        for _ in 0..8 {
+            let issued = ca
+                .issue_user(user("alice", Duration::from_secs(600)))
+                .await
+                .expect("issue");
+            let (_, cert) = x509_parser::parse_x509_certificate(&issued.der).expect("parse");
+            assert_eq!(issued.serial_hex, hex(cert.raw_serial()));
+        }
     }
 
     #[tokio::test]
@@ -653,6 +758,99 @@ mod tests {
                 Err(CaError::InvalidCsr(_))
             ));
         }
+    }
+
+    /// The self-test's name (ADR-0053) is reserved. The verifier refuses it
+    /// too, but the user CA must never sign one in the first place, in any
+    /// letter case (the database compares user names with `lower()`).
+    #[tokio::test]
+    async fn the_selftest_prefix_is_never_given_a_user_certificate() {
+        let users = ca(CaPurpose::UserX509).await;
+        for name in [
+            "selftest:probe",
+            "SelfTest:probe",
+            "SELFTEST:x",
+            "selftest:",
+        ] {
+            let result = users.issue_user(user(name, Duration::from_secs(60))).await;
+            match result {
+                Err(CaError::InvalidRequest(why)) => {
+                    assert!(why.contains("selftest"), "{name:?}: {why}");
+                }
+                other => panic!("{name:?}: expected a refusal, got {other:?}"),
+            }
+        }
+        // A name that merely contains the word is an ordinary user.
+        assert!(
+            users
+                .issue_user(user("selftester", Duration::from_secs(60)))
+                .await
+                .is_ok()
+        );
+    }
+
+    /// Certificates are issued only for ECDSA P-256 keys: the proxy, the
+    /// verifier and the envelope code all assume that key type. A
+    /// well-formed, correctly self-signed CSR for any other key is refused.
+    #[tokio::test]
+    async fn a_csr_for_a_key_other_than_p256_is_refused() {
+        let users = ca(CaPurpose::UserX509).await;
+        let internal = ca(CaPurpose::Internal).await;
+        for (name, alg) in [
+            ("P-384", &rcgen::PKCS_ECDSA_P384_SHA384),
+            ("Ed25519", &rcgen::PKCS_ED25519),
+        ] {
+            let key = KeyPair::generate_for(alg).expect("key");
+            let der = CertificateParams::default()
+                .serialize_request(&key)
+                .expect("csr")
+                .der()
+                .to_vec();
+
+            let mut req = user("alice", Duration::from_secs(60));
+            req.csr_der.clone_from(&der);
+            match users.issue_user(req).await {
+                Err(CaError::InvalidCsr(why)) => assert!(why.contains("P-256"), "{name}: {why}"),
+                other => panic!("{name}: user CSR should be refused, got {other:?}"),
+            }
+
+            let mut req = component("p1", &[]);
+            req.csr_der = der;
+            match internal.issue_component(req).await {
+                Err(CaError::InvalidCsr(why)) => assert!(why.contains("P-256"), "{name}: {why}"),
+                other => panic!("{name}: component CSR should be refused, got {other:?}"),
+            }
+        }
+    }
+
+    /// Role names and component ids are written into the certificate and
+    /// become the identity the proxy authorizes. Each is bounded like a user
+    /// name: never empty, no control characters, at most `MAX_NAME_LEN`.
+    #[tokio::test]
+    async fn role_names_and_component_ids_are_bounded() {
+        let users = ca(CaPurpose::UserX509).await;
+        let internal = ca(CaPurpose::Internal).await;
+        let long = "a".repeat(MAX_NAME_LEN + 1);
+        let at_limit = "a".repeat(MAX_NAME_LEN);
+        for bad in ["", "de\nv", "de\u{0}v", "de\u{7f}v", long.as_str()] {
+            let mut req = user("alice", Duration::from_secs(60));
+            req.roles = vec!["dev".into(), bad.to_owned()];
+            assert!(is_invalid(&users.issue_user(req).await), "role {bad:?}");
+            assert!(
+                is_invalid(&internal.issue_component(component(bad, &[])).await),
+                "component id {bad:?}"
+            );
+        }
+        let mut req = user("alice", Duration::from_secs(60));
+        req.roles = vec![at_limit.clone()];
+        assert!(users.issue_user(req).await.is_ok(), "role at the limit");
+        assert!(
+            internal
+                .issue_component(component(&at_limit, &[]))
+                .await
+                .is_ok(),
+            "component id at the limit"
+        );
     }
 
     #[tokio::test]

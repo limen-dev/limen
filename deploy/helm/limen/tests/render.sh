@@ -69,7 +69,14 @@ doc PodDisruptionBudget control-plane-core <<<"$out" | grep -q 'minAvailable: 2'
 render "${base[@]}" --set workers.prod-db.proxy=publc >/dev/null 2>&1 && fail "a worker naming a proxy group that does not exist rendered"
 render "${base[@]}" --set proxies.public.controlPlane=cor >/dev/null 2>&1 && fail "a proxy naming a control plane group that does not exist rendered"
 render "${base[@]}" --set proxies.public.terminationGracePeriodSeconds=20 >/dev/null 2>&1 && fail "a proxy grace period at its drain time rendered"
+# The proxy flushes its audit spool for up to 10 s after the drain: 20 s of drain needs more than 30 s.
+render "${base[@]}" --set proxies.public.terminationGracePeriodSeconds=30 >/dev/null 2>&1 && fail "a proxy grace period with no room for the final audit flush rendered"
+render "${base[@]}" --set proxies.public.terminationGracePeriodSeconds=31 >/dev/null || fail "a proxy grace period past drain plus the final flush did not render"
 render "${base[@]}" --set controlPlanes.core.terminationGracePeriodSeconds=20 >/dev/null 2>&1 && fail "a control plane grace period at its drain time rendered"
+# drainTimeout takes m and h too: 1m is 60 s, past the default 45 s grace period.
+render "${base[@]}" --set controlPlanes.core.drainTimeout=1m >/dev/null 2>&1 && fail "a control plane drain of 1m over a 45 s grace period rendered"
+render "${base[@]}" --set controlPlanes.core.drainTimeout=1m --set controlPlanes.core.terminationGracePeriodSeconds=90 >/dev/null || fail "a control plane drain of 1m under a 90 s grace period did not render"
+render "${base[@]}" --set controlPlanes.core.drainTimeout=20 >/dev/null 2>&1 && fail "a control plane drainTimeout without a unit rendered"
 
 # 6. Every component runs as the nonroot uid, and the spool volume is group-writable by it.
 out="$(render "${base[@]}")"
@@ -77,6 +84,22 @@ for d in "StatefulSet control-plane-core" "Deployment proxy-public" "Deployment 
   doc ${d% *} ${d#* } <<<"$out" | grep -q 'fsGroup: 65532' || fail "${d}: no fsGroup 65532"
   doc ${d% *} ${d#* } <<<"$out" | grep -q 'allowPrivilegeEscalation: false' || fail "${d}: privilege escalation is not disabled"
 done
+
+# 7. The audit trail goes to exactly one bucket, in any of the three clouds.
+out="$(render "${base[@]}" --set controlPlanes.core.auditS3Bucket= --set controlPlanes.core.auditAzureContainer=acmeaudit/trail)"
+grep -q 'name: LIMEN_AUDIT_AZURE_CONTAINER, value: "acmeaudit/trail"' <<<"$out" || fail "auditAzureContainer was ignored"
+grep -q 'LIMEN_AUDIT_S3_BUCKET' <<<"$out" && fail "an S3 bucket was set next to the Azure container"
+render "${base[@]}" --set controlPlanes.core.auditGcsBucket=b >/dev/null 2>&1 && fail "two audit buckets rendered"
+render "${base[@]}" --set controlPlanes.core.auditS3Bucket= >/dev/null 2>&1 && fail "no audit bucket rendered"
+
+# 8. The CA backend is one of the key services; key files are for development.
+out="$(render "${base[@]}" --set controlPlanes.core.caBackend=gcp-kms)"
+grep -q 'name: LIMEN_CA_BACKEND, value: gcp-kms' <<<"$out" || fail "caBackend was ignored"
+render "${base[@]}" --set controlPlanes.core.caBackend=file >/dev/null 2>&1 && fail "the file CA backend rendered"
+
+# 9. On AKS the control plane needs a pod label to reach Key Vault and Blob Storage.
+out="$(render "${base[@]}" --set-string 'controlPlanes.core.podLabels.azure\.workload\.identity/use=true')"
+doc StatefulSet control-plane-core <<<"$out" | grep -q '^        azure.workload.identity/use: "true"' || fail "the control plane ignored podLabels"
 
 if [ "$failures" -ne 0 ]; then echo "$failures check(s) failed" >&2; exit 1; fi
 echo "chart render checks ok"

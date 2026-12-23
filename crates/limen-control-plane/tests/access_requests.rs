@@ -202,6 +202,38 @@ impl Rig {
 }
 
 #[tokio::test]
+async fn the_approval_queue_refuses_a_status_it_cannot_filter_by() {
+    let Some(r) = Rig::start().await else { return };
+    r.request(&r.dev, "web-prod", "INC-123 disk full")
+        .await
+        .expect("ask");
+    let queue = |status: &'static str| {
+        let mut access = r.access();
+        let lead = r.lead.clone();
+        async move {
+            access
+                .list_access_requests(forwarded(
+                    ListAccessRequestsRequest {
+                        scope: "approvable".into(),
+                        status: status.into(),
+                        limit: 0,
+                    },
+                    Some(&lead),
+                ))
+                .await
+        }
+    };
+    // The queue holds pending requests only. Another status used to be
+    // ignored, so `--status denied` listed this pending request.
+    let refused = queue("denied").await.expect_err("not pending");
+    assert_eq!(refused.code(), Code::InvalidArgument);
+    for status in ["", "pending"] {
+        let listed = queue(status).await.expect("queue").into_inner().requests;
+        assert_eq!(listed.len(), 1, "status {status:?}");
+    }
+}
+
+#[tokio::test]
 async fn ask_approve_use_and_expire() {
     let Some(r) = Rig::start().await else { return };
 
@@ -432,6 +464,128 @@ async fn a_role_that_needs_two_approvers_gets_two_different_ones() {
             .iter()
             .any(|(n, _)| n == "orders-prod")
     );
+}
+
+/// Someone who approved or denied a request can still open it: the console
+/// sends them back to it to show what their decision did. A person with no
+/// part in it still can't.
+#[tokio::test]
+async fn an_approver_still_sees_a_request_they_decided() {
+    fn as_user(username: &str) -> access::Who<'_> {
+        access::Who {
+            username,
+            is_admin: false,
+            is_auditor: false,
+            via: "console",
+        }
+    }
+    let Some(r) = Rig::start().await else { return };
+    let asked = r
+        .request(&r.dev, "orders-prod", "")
+        .await
+        .expect("no reason needed");
+    access::get_request(&r.h.state, &as_user(ONCALL), &asked.id)
+        .await
+        .expect("an approver sees what they may decide");
+    r.decide(&r.lead, &asked.id, true).await.expect("first");
+    let shouted = ONCALL.to_uppercase();
+    let seen = access::get_request(&r.h.state, &as_user(&shouted), &asked.id)
+        .await
+        .expect("an approver sees what they approved, under any case");
+    assert!(!seen.can_decide && seen.status == "pending");
+    let stranger = access::get_request(&r.h.state, &as_user(CONTRACTOR), &asked.id)
+        .await
+        .expect_err("not theirs");
+    assert_eq!(stranger.code(), Code::NotFound);
+
+    // A second approver denies it: both of them still see how it ended.
+    let (_, lead2) =
+        r.h.login("lead2@example.com", &["sre-leads"])
+            .await
+            .expect("second lead");
+    r.decide(&lead2, &asked.id, false).await.expect("deny");
+    for who in [ONCALL, "lead2@example.com"] {
+        let seen = access::get_request(&r.h.state, &as_user(who), &asked.id)
+            .await
+            .expect("an approver sees what they decided");
+        assert_eq!(seen.status, "denied", "{who}");
+    }
+}
+
+/// An earlier approval stops counting once its approver is locked or is no
+/// longer an approver: the grant needs approvals that still stand.
+#[tokio::test]
+async fn an_approval_from_someone_since_locked_or_removed_does_not_count() {
+    let Some(r) = Rig::start().await else { return };
+    let (_, lead2) =
+        r.h.login(CONTRACTOR, &["sre-leads"])
+            .await
+            .expect("second lead");
+    let asked = r
+        .request(&r.dev, "orders-prod", "")
+        .await
+        .expect("no reason needed");
+    r.decide(&r.lead, &asked.id, true).await.expect("first");
+    limen_control_plane::services::ops::lock_user(
+        &r.h.state,
+        limen_control_plane::services::ops::Actor {
+            username: ADMIN,
+            via: "api",
+        },
+        ONCALL,
+        "test",
+    )
+    .await
+    .expect("lock");
+    let second = r.decide(&lead2, &asked.id, true).await.expect("second");
+    assert_eq!(
+        second.status, "pending",
+        "the locked lead's approval no longer counts"
+    );
+    assert_eq!(r.listed(&r.dev).await.len(), 1, "still nothing granted");
+
+    // The same when an approver has since left the approver group: the
+    // second lead signs in again without it, and a third lead's approval
+    // is then the only one that still stands.
+    r.h.login(CONTRACTOR, &["developers"])
+        .await
+        .expect("second lead leaves sre-leads");
+    let (_, lead3) = r.h.login(AUDITOR, &["sre-leads"]).await.expect("third");
+    let third = r.decide(&lead3, &asked.id, true).await.expect("third");
+    assert_eq!(
+        third.status, "pending",
+        "the departed lead's approval no longer counts"
+    );
+    assert_eq!(r.listed(&r.dev).await.len(), 1, "still nothing granted");
+}
+
+/// A role tightened to two approvals while a request waits binds that
+/// request too: one approval, enough when it was asked, no longer grants it.
+#[tokio::test]
+async fn a_role_tightened_while_a_request_waits_needs_the_new_count() {
+    let Some(r) = Rig::start().await else { return };
+    let (_, lead2) =
+        r.h.login(CONTRACTOR, &["sre-leads"])
+            .await
+            .expect("second lead");
+    let asked = r
+        .request(&r.dev, "web-prod", "INC-7 disk full")
+        .await
+        .expect("ask");
+    assert_eq!(asked.approvals_required, 1);
+    let tightened = POLICY.replace(
+        "    approvers: [sre-leads]\n    max_duration: 2h\n",
+        "    approvers: [sre-leads]\n    approvals_required: 2\n    max_duration: 2h\n",
+    );
+    assert_ne!(tightened, POLICY, "the prod-ssh role was changed");
+    r.h.set_policy(&[("policy.yaml", &tightened)]);
+
+    let first = r.decide(&r.lead, &asked.id, true).await.expect("first");
+    assert_eq!(first.status, "pending", "today's policy wants two");
+    assert_eq!(r.listed(&r.dev).await.len(), 1, "still nothing granted");
+    let second = r.decide(&lead2, &asked.id, true).await.expect("second");
+    assert_eq!(second.status, "approved");
+    assert!(r.listed(&r.dev).await.iter().any(|(n, _)| n == "web-prod"));
 }
 
 /// The approver's queue honours `limit`, oldest first, and leaves out the

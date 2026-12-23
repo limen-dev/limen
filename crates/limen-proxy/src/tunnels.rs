@@ -36,6 +36,8 @@ pub struct Tunnel {
     pub tunnel_id: String,
     pub connected_at: OffsetDateTime,
     pub channel: TunnelChannel,
+    /// Sessions this proxy holds open on this tunnel now.
+    pub sessions: Arc<AtomicU32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -117,13 +119,18 @@ pub enum NoWorker {
 }
 
 /// A session this proxy is opening (or has open) to a worker. It counts
-/// towards the worker's load until dropped: hold it for the session's life.
+/// towards the worker's load, and keeps its tunnel up while this proxy
+/// drains, until dropped: hold it for the session's life.
 #[derive(Debug)]
-pub struct SessionSlot(Arc<AtomicU32>);
+pub struct SessionSlot {
+    worker: Arc<AtomicU32>,
+    tunnel: Arc<AtomicU32>,
+}
 
 impl Drop for SessionSlot {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.worker.fetch_sub(1, Ordering::SeqCst);
+        self.tunnel.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -154,9 +161,13 @@ impl WorkerLoad {
         }
     }
 
-    fn slot(&self) -> SessionSlot {
+    fn slot(&self, tunnel: &Tunnel) -> SessionSlot {
         self.ours.fetch_add(1, Ordering::SeqCst);
-        SessionSlot(Arc::clone(&self.ours))
+        tunnel.sessions.fetch_add(1, Ordering::SeqCst);
+        SessionSlot {
+            worker: Arc::clone(&self.ours),
+            tunnel: Arc::clone(&tunnel.sessions),
+        }
     }
 }
 
@@ -294,11 +305,10 @@ impl Tunnels {
     /// proxy forwards here. `Err(Full)` when the worker is at its cap.
     pub fn reserve(&self, worker_id: &str) -> Result<(TunnelChannel, SessionSlot), NoWorker> {
         let state = self.lock();
-        let channel = state
+        let tunnel = state
             .tunnels
             .values()
             .find(|t| t.worker_id == worker_id && !t.channel.is_closed())
-            .map(|t| t.channel.clone())
             .ok_or(NoWorker::None)?;
         let worker = state.workers.get(worker_id).ok_or(NoWorker::None)?;
         if worker.load().is_full() {
@@ -307,7 +317,7 @@ impl Tunnels {
                 .increment(1);
             return Err(NoWorker::Full);
         }
-        Ok((channel, worker.slot()))
+        Ok((tunnel.channel.clone(), worker.slot(tunnel)))
     }
 
     /// A worker whose labels satisfy `accept` and that is not in `exclude`,
@@ -320,14 +330,14 @@ impl Tunnels {
     ) -> Result<Picked, NoWorker> {
         let state = self.lock();
         // One candidate per eligible worker, whatever its tunnel count.
-        let mut candidates: Vec<(&str, Vec<&TunnelChannel>, f64)> = Vec::new();
+        let mut candidates: Vec<(&str, Vec<&Tunnel>, f64)> = Vec::new();
         let mut index: HashMap<&str, usize> = HashMap::new();
         for t in state.tunnels.values() {
             if t.channel.is_closed() || exclude.contains(&t.worker_id) || !accept(&t.labels) {
                 continue;
             }
             if let Some(&i) = index.get(t.worker_id.as_str()) {
-                candidates[i].1.push(&t.channel);
+                candidates[i].1.push(t);
                 continue;
             }
             let load = state
@@ -335,16 +345,20 @@ impl Tunnels {
                 .get(&t.worker_id)
                 .map_or(0.0, |w| w.load().ratio());
             index.insert(&t.worker_id, candidates.len());
-            candidates.push((&t.worker_id, vec![&t.channel], load));
+            candidates.push((&t.worker_id, vec![t], load));
         }
         if candidates.is_empty() {
             return Err(NoWorker::None);
         }
         let mut rng = rand::rng();
-        let (worker_id, channels, _) = p2c(&candidates, |c| c.2, &mut rng).ok_or(NoWorker::Full)?;
+        let (worker_id, tunnels, _) = p2c(&candidates, |c| c.2, &mut rng).ok_or(NoWorker::Full)?;
         // Spread a worker's sessions over its tunnels.
-        let channel = channels[rand::RngExt::random_range(&mut rng, 0..channels.len())];
-        let slot = state.workers.get(*worker_id).ok_or(NoWorker::None)?.slot();
+        let tunnel = tunnels[rand::RngExt::random_range(&mut rng, 0..tunnels.len())];
+        let slot = state
+            .workers
+            .get(*worker_id)
+            .ok_or(NoWorker::None)?
+            .slot(tunnel);
         let worker_name = state
             .tunnels
             .values()
@@ -354,7 +368,7 @@ impl Tunnels {
         Ok(Picked {
             worker_id: (*worker_id).to_owned(),
             worker_name,
-            channel: channel.clone(),
+            channel: tunnel.channel.clone(),
             slot,
         })
     }
@@ -554,6 +568,7 @@ mod tests {
             tunnel_id: tunnel.into(),
             connected_at: OffsetDateTime::now_utc(),
             channel,
+            sessions: Arc::default(),
         });
         end
     }

@@ -514,17 +514,11 @@ fn sink_problems(state: &AppState) -> Vec<String> {
 /// to find, not this check's.
 async fn manifest_tail(state: &AppState) -> Verdict {
     let Some(sink) = state.pipeline.s3_sink() else {
-        return skip("This control plane has no S3 audit store.");
+        return skip("This control plane has no audit bucket.");
     };
     let ca = state.cas.internal.cert_der();
-    match limen_verify::bucket::verify_manifest_tail(
-        &sink.client,
-        &sink.bucket,
-        &sink.prefix,
-        ca,
-        MANIFEST_TAIL,
-    )
-    .await
+    match limen_verify::bucket::verify_manifest_tail(&sink.store, &sink.prefix, ca, MANIFEST_TAIL)
+        .await
     {
         Err(e) => fail(format!("the manifests could not be read: {e}")),
         Ok(r) if r.writers == 0 => skip("The audit store has no manifests yet."),

@@ -7,6 +7,7 @@ pub mod bots;
 pub mod ca_store;
 pub mod caller;
 pub mod config;
+pub mod connection_tests;
 pub mod console;
 pub mod db;
 pub mod discovery;
@@ -21,8 +22,10 @@ pub mod pipeline;
 pub mod policy_changes;
 pub mod policy_store;
 pub mod policy_suggest;
+pub mod recovery;
 pub mod replay;
 pub mod replicas;
+pub mod retention;
 pub mod reviews;
 pub mod scim;
 pub mod search;
@@ -31,6 +34,7 @@ pub mod server;
 pub mod services;
 pub mod sinks;
 pub mod state;
+pub mod store;
 pub mod verifier_access;
 
 use std::sync::Arc;
@@ -48,7 +52,11 @@ use state::{AppState, Limits, PolicyStore};
 /// load the policy, and open the audit sink.
 pub async fn build_state(config: Config) -> anyhow::Result<AppState> {
     config.check_cert_ttls().map_err(anyhow::Error::msg)?;
+    retention::Periods::of(&config)
+        .check()
+        .map_err(anyhow::Error::msg)?;
     config.idp_token_key().map_err(anyhow::Error::msg)?;
+    config.check_stores().map_err(anyhow::Error::msg)?;
     config.check_ocsf().map_err(anyhow::Error::msg)?;
     config.check_scim_token().map_err(anyhow::Error::msg)?;
     if config.scim_token.is_some()
@@ -257,6 +265,7 @@ pub async fn run(
     tokio::spawn(jobs::discovery_sweep(state.clone(), stop.clone()));
     tokio::spawn(jobs::reviews_tick(state.clone(), stop.clone()));
     tokio::spawn(idp_check::job(state.clone(), stop.clone()));
+    tokio::spawn(recovery::job(state.clone(), stop.clone()));
     tokio::spawn(selftest::job(state.clone(), stop.clone()));
     let heartbeat = tokio::spawn(jobs::replica_heartbeat(
         state.clone(),

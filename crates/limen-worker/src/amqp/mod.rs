@@ -20,7 +20,7 @@ pub mod rules;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -396,6 +396,11 @@ struct Shared {
     refused: std::sync::Mutex<HashMap<u16, Refused>>,
     /// Server-named queues this session created.
     owned: std::sync::Mutex<HashSet<String>>,
+    /// Per channel, the `Queue.declare`s sent to the broker still waiting for
+    /// their `Declare-Ok`, in order: `true` for one that asked the server to
+    /// name a new queue. Only those answers make a queue the session's own; a
+    /// passive declare of someone else's `amq.gen-*` queue must not.
+    declares: std::sync::Mutex<HashMap<u16, VecDeque<bool>>>,
     // Totals for `mq.summary` and `session.end`.
     bytes_in: AtomicU64,
     bytes_out: AtomicU64,
@@ -409,6 +414,26 @@ struct Shared {
 impl Shared {
     fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Track a frame about to go to the broker: a `Queue.declare` that will
+    /// be answered queues a marker for its `Declare-Ok`; a `Channel.open`
+    /// starts the channel afresh (answers lost to a closed channel are gone).
+    fn note_declare(&self, frame: &Frame) {
+        match frame.as_method() {
+            Some((ids::CHANNEL, ids::CHANNEL_OPEN, _)) => {
+                Self::lock(&self.declares).remove(&frame.channel);
+            }
+            Some((ids::QUEUE, ids::QUEUE_DECLARE, args)) => {
+                if let Some(server_named) = declare_marker(args) {
+                    Self::lock(&self.declares)
+                        .entry(frame.channel)
+                        .or_default()
+                        .push_back(server_named);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn to_client(&self, bytes: Vec<u8>) -> anyhow::Result<()> {
@@ -588,6 +613,7 @@ where
         to_broker,
         refused: std::sync::Mutex::default(),
         owned: std::sync::Mutex::default(),
+        declares: std::sync::Mutex::default(),
         bytes_in: AtomicU64::new(0),
         bytes_out: AtomicU64::new(0),
         published: AtomicU64::new(0),
@@ -1123,6 +1149,18 @@ fn plan_frame(
     }
 }
 
+/// For a `Queue.declare`'s arguments: `None` when no `Declare-Ok` will come
+/// (`no-wait`), otherwise whether it asks the server to name a new queue (an
+/// empty name, not passive).
+fn declare_marker(args: &[u8]) -> Option<bool> {
+    let mut a = Args::new(args);
+    a.u16().ok()?;
+    let name = a.shortstr().ok()?;
+    let bits = a.u8().ok()?;
+    let (passive, no_wait) = (bits & 1 != 0, bits & 16 != 0);
+    (!no_wait).then_some(name.is_empty() && !passive)
+}
+
 async fn apply(
     shared: &Shared,
     config: &SessionConfig,
@@ -1159,6 +1197,7 @@ async fn apply(
                     .await;
             }
             for frame in frames {
+                shared.note_declare(&frame);
                 shared.to_broker(frame.encode()).await?;
             }
             Ok(())
@@ -1201,6 +1240,7 @@ async fn apply(
                 }
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
+            shared.note_declare(&frame);
             shared.to_broker(frame.encode()).await
         }
         Action::Fail(code, text) => {
@@ -1246,8 +1286,15 @@ where
                     shared.delivered.fetch_add(1, Ordering::SeqCst);
                 }
                 Some((ids::QUEUE, ids::QUEUE_DECLARE_OK, args)) => {
-                    // A queue the broker named for this session is the session's.
-                    if let Ok(name) = Args::new(args).shortstr()
+                    // A queue the broker named for this session is the
+                    // session's: only the answer to a declare that asked for
+                    // a new server-named queue, not to a passive one.
+                    let server_named = Shared::lock(&shared.declares)
+                        .get_mut(&channel)
+                        .and_then(VecDeque::pop_front)
+                        .unwrap_or(false);
+                    if server_named
+                        && let Ok(name) = Args::new(args).shortstr()
                         && name.starts_with("amq.gen-")
                     {
                         Shared::lock(&shared.owned).insert(name);

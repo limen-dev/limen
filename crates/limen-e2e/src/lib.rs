@@ -347,9 +347,12 @@ impl Deployment {
             "--policy-refresh-secs=1".into(),
             "--policy-grace-secs=3".into(),
         ];
-        // This proxy's own flags replace the deployment's that they repeat.
+        // This proxy's own flags replace the deployment's that they repeat,
+        // and both replace the defaults above.
         let flag = |a: &str| a.split('=').next().unwrap_or_default().to_owned();
         let own: Vec<String> = extra.iter().map(|a| flag(a)).collect();
+        let given: Vec<String> = self.proxy_args.iter().map(|a| flag(a)).collect();
+        args.retain(|a| !own.contains(&flag(a)) && !given.contains(&flag(a)));
         args.extend(
             self.proxy_args
                 .iter()

@@ -62,7 +62,12 @@ impl ComponentCredentials {
     /// Load credentials from `dir`. `Ok(None)` if the component hasn't enrolled yet.
     pub fn load(dir: &Path) -> anyhow::Result<Option<Self>> {
         let meta_path = dir.join(META_FILE);
-        if !meta_path.exists() {
+        // `exists` is false on any error, so a directory we may not read
+        // would look unenrolled and a static token would enroll again.
+        if !meta_path
+            .try_exists()
+            .with_context(|| format!("checking {}", meta_path.display()))?
+        {
             return Ok(None);
         }
         let read = |name: &str| {
@@ -538,6 +543,58 @@ mod tests {
             new_cert
         );
         assert!(!dir.path().join(NEXT_CERT_FILE).exists());
+    }
+
+    /// An identity directory we may not read is an error, not "not enrolled":
+    /// with a static token still configured, the second would enroll again.
+    #[cfg(unix)]
+    #[test]
+    fn load_reports_an_unreadable_directory_instead_of_no_identity() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = limen_testkit::temp_dir().expect("tempdir");
+        sample(dir.path(), None);
+        let set = |mode| {
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode))
+                .expect("chmod");
+        };
+        set(0o000);
+        // Root (and CAP_DAC_OVERRIDE) reads it anyway: nothing to check then.
+        let privileged = std::fs::metadata(dir.path().join(META_FILE)).is_ok();
+        let loaded = ComponentCredentials::load(dir.path());
+        set(0o700);
+        if privileged {
+            return;
+        }
+        let err = loaded.expect_err("an unreadable directory is an error");
+        assert!(err.to_string().contains("checking"), "{err}");
+    }
+
+    /// The private key never shows in `Debug` (credentials are logged with
+    /// `?` when something goes wrong), whether built or loaded from disk.
+    #[test]
+    fn debug_of_component_credentials_never_shows_the_private_key() {
+        let dir = limen_testkit::temp_dir().expect("tempdir");
+        let built = sample(dir.path(), Some("proxy-a"));
+        let loaded = ComponentCredentials::load(dir.path())
+            .expect("load")
+            .expect("present");
+        let pem = built.key_pem.expose().clone();
+        let body: Vec<&str> = pem
+            .lines()
+            .filter(|l| !l.starts_with("-----") && l.len() >= 16)
+            .collect();
+        assert!(!body.is_empty(), "the sample key has a PEM body");
+        for creds in [&built, &loaded] {
+            let out = format!("{creds:?}");
+            assert!(out.contains("[REDACTED]"), "{out}");
+            assert!(out.contains("worker-1"), "the rest still prints: {out}");
+            assert!(!out.contains("PRIVATE KEY"), "{out}");
+            for line in &body {
+                assert!(!out.contains(line), "key material in Debug: {out}");
+            }
+            let pretty = format!("{creds:#?}");
+            assert!(!pretty.contains("PRIVATE KEY"), "{pretty}");
+        }
     }
 
     #[test]

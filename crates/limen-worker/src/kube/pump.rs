@@ -281,6 +281,7 @@ impl StreamInfo {
             80,
             24,
             &self.title(),
+            worker.config.max_recording_bytes,
         )
         .map(Some)
     }

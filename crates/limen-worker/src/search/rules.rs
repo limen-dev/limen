@@ -1079,11 +1079,26 @@ fn grant_allows(
         ));
     }
     let restricted = !g.indices.is_empty();
-    if restricted && shape.source_param {
-        return Err("the source query parameter isn't allowed with index-restricted access; send the query as the body".into());
+    // Refused for every grant: the body it carries is never inspected, so it
+    // could name a hidden index (an `_mget` doc, a terms lookup) that even an
+    // unrestricted grant is kept out of.
+    if shape.source_param {
+        return Err(
+            "the source query parameter isn't allowed; send the request body as the body".into(),
+        );
     }
     if (shape.hidden_wildcards || named.hidden_wildcards) && !g.indices.iter().any(|p| hidden(p)) {
         return Err("expand_wildcards for hidden indices isn't allowed".into());
+    }
+    // Hidden names first: a request can cover every index and still name a
+    // hidden one (an `_mget` doc, a terms lookup, an `_msearch` header), and
+    // the shortcuts for "every index" below must not let that through.
+    if let Some(name) = named
+        .names
+        .iter()
+        .find(|n| hidden(n) && !g.indices.iter().any(|p| hidden(p) && covers(p, n)))
+    {
+        return Err(format!("{name} is a hidden index and isn't granted"));
     }
     if named.all {
         if !restricted {
@@ -1409,6 +1424,28 @@ mod tests {
     }
 
     #[test]
+    fn a_request_over_every_index_cannot_name_a_hidden_one() {
+        let mget = br#"{"docs":[{"_index":".security","_id":"1"}]}"#;
+        let lookup = br#"{"query":{"terms":{"f":{"index":".kibana","id":"1","path":"p"}}}}"#;
+        let msearch = b"{}\n{}\n{\"index\":\".security\"}\n{}\n";
+        for g in [grant(&[Read], &[]), grant(&[Read], &["*"])] {
+            assert!(allowed(&g, "POST", "/_mget", mget).is_err(), "{g:?}");
+            assert!(allowed(&g, "POST", "/_search", lookup).is_err(), "{g:?}");
+            assert!(allowed(&g, "POST", "/_msearch", msearch).is_err(), "{g:?}");
+            // The same requests without a hidden name still pass.
+            let plain = br#"{"docs":[{"_index":"orders","_id":"1"}]}"#;
+            assert!(allowed(&g, "POST", "/_mget", plain).is_ok(), "{g:?}");
+            assert!(
+                allowed(&g, "POST", "/_msearch", b"{}\n{}\n").is_ok(),
+                "{g:?}"
+            );
+        }
+        // A grant with a matching dot pattern still reaches it.
+        let dot = grant(&[Read], &["*", ".security"]);
+        assert!(allowed(&dot, "POST", "/_mget", mget).is_ok());
+    }
+
+    #[test]
     fn a_star_grant_does_not_open_hidden_indices_but_a_dot_pattern_does() {
         let star = grant(&[Read], &["*"]);
         assert!(allowed(&star, "POST", "/_search", b"{}").is_ok());
@@ -1504,7 +1541,7 @@ mod tests {
     }
 
     #[test]
-    fn the_source_parameter_is_refused_when_indices_are_restricted() {
+    fn the_source_parameter_is_refused() {
         let g = grant(&[Read], &["logs-*"]);
         assert!(
             allowed(
@@ -1515,14 +1552,30 @@ mod tests {
             )
             .is_err()
         );
+        // Unrestricted grants too: the body in `source` is never read, so
+        // it could reach a hidden index that the same body sent as the body
+        // could not.
+        let everything = grant(&[Read], &[]);
+        let mget = br#"{"docs":[{"_index":".security","_id":"1"}]}"#;
+        assert!(allowed(&everything, "GET", "/_mget", mget).is_err());
         assert!(
             allowed(
-                &grant(&[Read], &[]),
+                &everything,
+                "GET",
+                "/_mget?source=%7B%22docs%22%3A%5B%7B%22_index%22%3A%22.security%22%2C%22_id%22%3A%221%22%7D%5D%7D&source_content_type=application/json",
+                b""
+            )
+            .is_err()
+        );
+        assert!(allowed(&everything, "GET", "/logs-1/_search?source=%7B%7D", b"").is_err());
+        assert!(
+            allowed(
+                &grant(&[Read], &["*", ".*"]),
                 "GET",
                 "/logs-1/_search?source=%7B%7D",
                 b""
             )
-            .is_ok()
+            .is_err()
         );
     }
 

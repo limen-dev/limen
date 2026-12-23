@@ -1,97 +1,97 @@
 ---
 title: Quickstart
-description: Run Limen locally with Docker Compose, sign in, and open a recorded SSH session.
+description: Run Limen on your laptop, open a recorded SSH session, and replay it.
 ---
-This runs a complete Limen deployment on your machine, with an identity provider ([Dex](https://dexidp.io)), PostgreSQL, a local S3 and KMS, and an SSH target. It is for trying Limen out. **Nothing in it is fit for real use**: Dex has static users whose password is `password`, join tokens are static, and the CA keys sit on a Docker volume.
+Run all of Limen on your laptop, with a sign-in page, a server to reach and some made-up data.
 
-## You need
+**This is only for trying it out.** Every password is `password`.
 
-| Needed | Why |
+## What you need
+
+| | |
 |---|---|
-| Docker with Compose v2.24 or newer (macOS: [OrbStack](https://orbstack.dev) or Docker Desktop) | runs every service |
-| The Rust toolchain and `protoc` from `mise.toml` (`mise install`), or an existing `limen` binary in `LIMEN_BIN` | builds the CLI |
-| `curl` and an OpenSSH client | health checks and `limen ssh` |
+| Docker with Compose 2.24 or later | [OrbStack](https://orbstack.dev) or Docker Desktop, running |
+| Rust and `protoc`, to build the CLI | [rustup](https://rustup.rs), and `brew install protobuf` |
+| `curl` and an SSH client | macOS has both |
 
-The scripts are plain bash, tested on macOS and untested on Linux. On Windows use WSL 2 (untested). The first build takes several minutes.
+It is tested on macOS, and not on Linux or Windows.
 
 ## 1. Start it
 
 ```sh
 git clone https://github.com/limen-dev/limen && cd limen
-deploy/compose/setup.sh
+deploy/compose/setup.sh --yes --stacks ssh,db
 ```
 
-The script checks your tools, asks which stacks to enable (an SSH host, databases, Redis, Kubernetes, observability, and more), starts everything, applies the example policy, and prints the ports, a command for each resource, and how to sign in.
+This starts Limen with an SSH server and two databases. The first build takes several minutes. Without options, it asks what to include.
 
-## 2. Install the CLI and sign in
+## 2. Sign in
 
 ```sh
 scripts/install-cli.sh
 limen --server localhost:3443 login --ca-file deploy/compose/.state/internal-ca.pem
 ```
 
-`--ca-file` is only for this local stack, whose certificate comes from its own CA. Against a deployment with a public certificate you run `limen login --server limen.example.com` and nothing else.
+This builds the CLI into `~/.local/bin`. A browser opens: sign in as `admin@example.com` with the password `password`.
 
-A browser opens on Dex. Sign in as `admin@example.com` with password `password`. On a machine without a browser, use `limen login --device`.
+`--ca-file` is only for this local setup. With a real server you run `limen login --server limen.example.com`.
 
-:::caution[If a command says "user locked" a few seconds later]
-Dex stops honouring a person's earlier login when they sign in again, and the dev stack's 15-second check reads that as a deactivation and locks the account. It happens when you sign in a second time as the same user, from another terminal or machine, without signing out first. Run `limen logout`, then `limen login` again, or sign in to the console, which lifts the lock too. Seen on this stack with Dex v2.46.0; Okta is not verified ([#64](https://github.com/limen-dev/limen/issues/64)).
-:::
-
-Your credentials are now a certificate in `~/.limen/` that lasts an hour. Check them:
+## 3. Look around
 
 ```sh
-limen status      # who you are, your roles, and the time left
-limen ls          # what you can reach
+limen ls
 ```
 
 ```text
-NAME                   KIND        ACCESS AS                                          LABELS
-bastion-staging        ● ssh       ec2-user, ubuntu                                   env=staging tier=bastion
-billing-mysql-staging  ● mysql     limen_read, limen_readonly, limen_rw, limen_write  env=staging team=payments
-orders-mysql-staging   ● mysql     limen_read, limen_readonly, limen_rw, limen_write  env=staging team=payments
-orders-prod            ● postgres  limen_read, limen_write                            env=prod team=payments
-orders-staging         ● postgres  limen_read, limen_write                            env=staging team=payments
-warehouse-prod         ● redshift  limen_read, limen_readonly, limen_rw, limen_write  env=prod team=data
-web-staging-1          ● ssh       ec2-user, ubuntu                                   env=staging
-  7 resources · `limen show <name>` tells you how to connect to one
+NAME                  KIND        ACCESS AS                LABELS
+orders-mysql-staging  ● mysql     limen_read, limen_write  env=staging team=payments …
+orders-staging        ● postgres  limen_read, limen_write  env=staging team=payments …
+web-staging-1         ● ssh       ec2-user, ubuntu         env=staging …
 ```
 
-That is what you see with the SSH and database stacks enabled; each other stack you enable adds its own resources. These are stand-ins: nothing here is a real bastion or database.
+**ACCESS AS** is who you can be there: a login on a server, or a role in a database.
 
-## 3. Use it
+## 4. Connect
 
 ```sh
-limen ssh ubuntu@web-staging-1      # a recorded SSH session
-limen db connect orders-staging --db-role limen_read   # a local address for psql, with no password
-limen explain orders-prod           # why you can or can't reach something
+limen ssh ubuntu@web-staging-1
 ```
 
-`ubuntu` is the login and `limen_read` the database role: the **ACCESS AS** column of `limen ls` lists the ones you may use, and Limen asks you to pick when there is more than one.
+Run a few commands, then `exit`. Try a database too:
 
-Then open the console at `https://localhost:3443/console/` and sign in as the same user. The first page lists what needs you, your favourites and where you left off. Open **Sessions**, find the one you just had, and replay its recording. **Resources** shows what each resource is doing, and each resource page starts with the command to connect to it. Press `Ctrl+K` (`⌘K` on a Mac) to jump to anything. [The console guide](../guides/console/) covers every page.
+```sh
+limen db connect orders-staging --db-role limen_read
+```
 
-:::note
-The proxy's certificate comes from the Limen dev CA, so the browser warns about it. That is expected here. Do not add the CA to your system trust store: click through the warning on localhost, or use `curl --cacert deploy/compose/.state/internal-ca.pem`.
-:::
+It prints a `psql` command to run in another terminal.
 
-## 4. Try the other users
+## 5. Replay it
 
-| User | Groups | What they see |
-|---|---|---|
-| `developer@example.com` | `developers` | read-only databases, caches and search, and a shell as `ubuntu` on the staging hosts |
-| `auditor@example.com` | `auditors` | read-only SQL on every database, and no shell |
-| `viewer@example.com` | `viewers` | the staging databases, read only |
-| `oncall@example.com` | `sre-oncall` | the databases, production included, and SSH, for a short window |
-| `contractor@example.com` | `contractors` | one staging host, short-lived and narrow |
-| `guest@example.com` | `marketing` | nothing: login is denied, and the denial is audited |
+Open `https://localhost:3443/console/` and sign in as the same person. Go to **Sessions**, open the one you just had, and play it.
 
-Apart from `guest`, they can sign in to the console too, and see only what their roles allow.
+Your browser warns about the certificate, because it is a local one. That is expected here. Don't add it to your system's trusted certificates.
 
-The full list is in the [local stack reference](../reference/compose-stack/#dev-users).
+## Try being someone else
+
+Run `limen logout` first, then sign in again. The password is always `password`.
+
+| User | Can reach |
+|---|---|
+| `developer@example.com` | Read-only databases, and a shell on staging |
+| `auditor@example.com` | Read-only SQL, and no shell |
+| `oncall@example.com` | The same as the admin, but the login lasts 15 minutes |
+| `guest@example.com` | Nothing: the login is refused, and audited |
+
+## If something goes wrong
+
+- **"user locked":** you signed in twice as the same person. Run `limen logout` and sign in again. If it stays, sign in to the console, which lifts it.
+- **Anything else:** run `limen doctor`.
+
+To stop it and delete its data, run `deploy/compose/setup.sh down`.
 
 ## Next
 
-- [Concepts](../concepts/): what just happened.
-- [The CLI](../guides/cli/) and the guide for each protocol.
-- Replace the example policy: [policy reference](../reference/policy/).
+- [How it works](../concepts/)
+- [The CLI](../guides/cli/)
+- [Roll out Limen](../guides/rollout/) for your team
+- [Everything in the local stack](../reference/compose-stack/)

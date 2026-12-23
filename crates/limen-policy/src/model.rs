@@ -588,6 +588,28 @@ pub struct Delegated {
 }
 
 impl ResourceSpec {
+    /// What people call it: its kind, or the product where the target says it
+    /// is another one. For names and icons; commands, roles and filters use
+    /// the kind.
+    #[must_use]
+    pub fn product(&self) -> &'static str {
+        if self
+            .redis
+            .as_ref()
+            .is_some_and(|t| t.engine == RedisEngine::Valkey)
+        {
+            "valkey"
+        } else if self
+            .mysql
+            .as_ref()
+            .is_some_and(|t| t.engine == MysqlEngine::Mariadb)
+        {
+            "mariadb"
+        } else {
+            self.kinds().first().map_or("other", |k| k.as_str())
+        }
+    }
+
     /// Where the resource points, for admins: an address, or a cluster name.
     #[must_use]
     pub fn target(&self) -> Option<String> {
@@ -675,10 +697,29 @@ pub struct SshTarget {
 pub struct DbTarget {
     /// `host:port`.
     pub endpoint: String,
+    /// `mysql` targets: which server it is, for people to read. Limen treats
+    /// both alike. Left out of the snapshot when it is MySQL, since components
+    /// from before this setting reject it.
+    #[serde(default, skip_serializing_if = "MysqlEngine::is_mysql")]
+    pub engine: MysqlEngine,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
     #[serde(default = "yes")]
     pub iam_auth: bool,
+    /// Where the database runs, which decides what `iam_auth` means
+    /// (ADR-0057). This and the two below are left out of the snapshot when
+    /// default, so older components still read it during an upgrade.
+    #[serde(default, skip_serializing_if = "crate::discovery::Provider::is_aws")]
+    pub cloud: crate::discovery::Provider,
+    /// Google Cloud and Azure with `iam_auth`: the identity the worker logs in
+    /// with for each `limen_*` role. A role that isn't here is refused.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub identities: BTreeMap<String, crate::cloud::CloudIdentity>,
+    /// The identity role bootstrap logs in with, instead of
+    /// `admin_password_file`. Azure needs it: only an Entra administrator can
+    /// create the users.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_identity: Option<crate::cloud::CloudIdentity>,
     /// Secrets Manager ARN holding the admin credentials used for role bootstrap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_secret_arn: Option<String>,
@@ -759,10 +800,23 @@ pub enum DbAccess {
 #[serde(deny_unknown_fields)]
 pub struct RedisTarget {
     pub endpoint: String,
+    /// Which server it is, for people to read: Limen treats both alike. Left
+    /// out of the snapshot when it is Redis, since components from before this
+    /// setting reject it. Upgrade them all before using it.
+    #[serde(default, skip_serializing_if = "RedisEngine::is_redis")]
+    pub engine: RedisEngine,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
     #[serde(default = "yes")]
     pub iam_auth: bool,
+    /// Where the server runs, which decides whose identities are used
+    /// (ADR-0057). Left out of the snapshot when default, like `identities`.
+    #[serde(default, skip_serializing_if = "crate::discovery::Provider::is_aws")]
+    pub cloud: crate::discovery::Provider,
+    /// Google Cloud and Azure: the identity the worker logs in with for each
+    /// Redis user a role names. One that isn't here is refused.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub identities: BTreeMap<String, crate::cloud::CloudIdentity>,
     /// The `ElastiCache` replication group ID, which names the IAM token's host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_name: Option<String>,
@@ -773,6 +827,42 @@ pub struct RedisTarget {
     /// Phase 7 (which reject unknown fields) still read it during an upgrade.
     #[serde(default, skip_serializing_if = "RedisAudit::is_default")]
     pub audit: RedisAudit,
+}
+
+/// The server behind a `mysql` resource.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum MysqlEngine {
+    #[default]
+    Mysql,
+    Mariadb,
+}
+
+impl MysqlEngine {
+    #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if passes a reference
+    fn is_mysql(&self) -> bool {
+        *self == Self::Mysql
+    }
+}
+
+/// The server behind a `redis` resource.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RedisEngine {
+    #[default]
+    Redis,
+    Valkey,
+}
+
+impl RedisEngine {
+    #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if passes a reference
+    fn is_redis(&self) -> bool {
+        *self == Self::Redis
+    }
 }
 
 impl RedisAudit {
@@ -950,6 +1040,14 @@ pub struct BrokerTarget {
     /// Amazon MQ or `MSK`.
     #[serde(default)]
     pub aws: bool,
+    /// Where the server runs, which decides whose identities are used
+    /// (ADR-0057). Left out of the snapshot when default, like `identities`.
+    #[serde(default, skip_serializing_if = "crate::discovery::Provider::is_aws")]
+    pub cloud: crate::discovery::Provider,
+    /// Google Cloud and Azure: the identity the worker logs in with for each
+    /// Kafka user a role names. One that isn't here is refused.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub identities: BTreeMap<String, crate::cloud::CloudIdentity>,
     /// TLS toward the broker. On by default; `false` is for local brokers only.
     /// Left out of the snapshot when default, so components from before
     /// Phase 11 (which reject unknown fields) still read it during an upgrade.

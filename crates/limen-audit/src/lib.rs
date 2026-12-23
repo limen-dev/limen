@@ -197,6 +197,15 @@ pub enum EventKind {
     /// to verify the trail (ADR-0009 amendment). Never holds credentials.
     #[serde(rename = "audit.verify_access")]
     AuditVerifyAccess,
+    /// A policy write added a resource document (ADR-0056). `data.resource`,
+    /// `data.origin` (`static`) and the policy `version`.
+    #[serde(rename = "resource.created")]
+    ResourceCreated,
+    /// A policy write removed a resource document, or a discovered resource
+    /// that an admin had accepted was removed after its stale period
+    /// (ADR-0056). `data.origin` says which.
+    #[serde(rename = "resource.deleted")]
+    ResourceDeleted,
     /// A worker reported a resource no policy document names (ADR-0027).
     /// It waits for an admin.
     #[serde(rename = "resource.discovered")]
@@ -211,6 +220,10 @@ pub enum EventKind {
     /// A discovered resource was not seen for several cycles, or was removed.
     #[serde(rename = "resource.stale")]
     ResourceStale,
+    /// An admin asked a worker to try reaching a resource (ADR-0059). `data`
+    /// has the test id, the resource, and the policy version.
+    #[serde(rename = "resource.test")]
+    ResourceTest,
     /// An access review started, or an item in it was decided (ADR-0029).
     #[serde(rename = "review.start")]
     ReviewStart,

@@ -2,16 +2,17 @@
 
 # deploy/grafana
 
-The Limen audit dashboard and alert rules (ADR-0014). They query the audit events the control plane writes to S3 (ADR-0009). Production uses Athena over the Glue table from `deploy/terraform/modules/audit`. The dev stack uses Trino over the same files: Athena's engine is Trino, so the SQL is identical.
+The Limen audit dashboard and alert rules (ADR-0014). They query the audit events the control plane writes to S3 (ADR-0009). Production uses Athena over the Glue table from `deploy/terraform/modules/audit`. The dev stack uses Trino over the same files: Athena's engine is Trino, so the SQL is identical. On Google Cloud they use BigQuery, with that SQL translated, and on Azure Synapse serverless SQL, with its own T-SQL.
 
 | Path | What |
 |---|---|
 | `generate.py` | The one definition of every panel and alert. |
-| `dashboards/athena/`, `dashboards/trino/` | Generated dashboards, one per data source. |
-| `alerting/athena/`, `alerting/trino/` | Generated Grafana alert rules (file provisioning). |
+| `dashboards/<target>/` | Generated dashboards for `athena`, `trino`, `bigquery` and `synapse`. |
+| `alerting/<target>/` | Generated Grafana alert rules (file provisioning). |
+| `synapse.sql` | The view the Synapse dashboards read. Run it once. |
 | `queries.json` | Every query with the Grafana macros filled in, for running by hand or in the demo. |
 
-The generated files are committed. After changing `generate.py`, run `python3 deploy/grafana/generate.py`. CI fails if the output is stale.
+The generated files are committed. After changing `generate.py`, run `python3 deploy/grafana/generate.py`. CI fails if the output is stale. A new panel needs T-SQL in `TSQL` too. `generate.py --queries bigquery` (or `synapse`) prints every query with the macros filled in.
 
 ## Panels
 
@@ -65,6 +66,44 @@ datasources:
 ```
 
 Mount `dashboards/athena` as a dashboard provider and `alerting/athena` under `provisioning/alerting`.
+
+## Production on Google Cloud (BigQuery)
+
+*Unverified against real BigQuery.* The `gcp-foundation` module creates the table, and a service account that can read the events but not the recordings. Install `grafana-bigquery-datasource` and let Grafana act as that account:
+
+```yaml
+apiVersion: 1
+datasources:
+  - name: Limen audit (BigQuery)
+    uid: limen-bigquery
+    type: grafana-bigquery-datasource
+    jsonData:
+      authenticationType: gce          # Grafana runs as module output grafana_service_account
+      defaultProject: acme-prod
+      processingLocation: europe-west1
+```
+
+The queries name the table `limen_audit.events`, the module's dataset when `name = "limen"`. For another name, replace it before you mount the files: `sed -i 's/limen_audit\.events/limen_prod_audit.events/g' dashboards/bigquery/*.json alerting/bigquery/*.json`. BigQuery charges by the bytes it reads; every query filters on the day.
+
+## Production on Azure (Synapse serverless SQL)
+
+*Unverified against real Synapse.* Synapse isn't in the Terraform modules. Create a workspace (the serverless pool is built in and charges by the bytes it reads), give its managed identity `Storage Blob Data Reader` on the audit container (`azure-foundation` output `audit_container_resource_id`), put your storage account and Grafana's identity in `synapse.sql`, and run it. Then add a data source of Grafana's built-in type:
+
+```yaml
+apiVersion: 1
+datasources:
+  - name: Limen audit (Synapse)
+    uid: limen-synapse
+    type: mssql
+    url: WORKSPACE-ondemand.sql.azuresynapse.net:1433
+    jsonData:
+      database: limen_audit
+      encrypt: "true"
+      authenticationType: Azure AD Authentication   # needs managed identity turned on in Grafana's [azure] settings
+      azureCredentials: { authType: msi }
+```
+
+The workspace's identity can read the whole container, recordings included; Grafana's login can only query the view of the events.
 
 ## Branding
 

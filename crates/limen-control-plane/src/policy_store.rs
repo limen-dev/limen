@@ -648,11 +648,59 @@ async fn audit_change(
             data,
         )
         .await
-        .map(|_| ())
         .map_err(|e| {
             tracing::error!(error = %e, "audit unavailable; refusing policy change");
             StoreError::AuditUnavailable
-        })
+        })?;
+    audit_resources(state, request, outcome, version).await
+}
+
+/// One `resource.created` or `resource.deleted` event per resource document a
+/// write added or removed (ADR-0056), so a resource's history is a search.
+async fn audit_resources(
+    state: &AppState,
+    request: &Request,
+    outcome: &Outcome,
+    version: i64,
+) -> Result<(), StoreError> {
+    let events = outcome
+        .diff
+        .added
+        .iter()
+        .map(|k| (EventKind::ResourceCreated, k))
+        .chain(
+            outcome
+                .diff
+                .removed
+                .iter()
+                .map(|k| (EventKind::ResourceDeleted, k)),
+        );
+    for (kind, key) in events {
+        let Some(name) = key.strip_prefix("resource/") else {
+            continue;
+        };
+        state
+            .audit
+            .emit(
+                kind,
+                Context {
+                    user: Some(request.actor.clone()),
+                    session_id: None,
+                },
+                json!({
+                    "resource": name,
+                    "origin": "static",
+                    "version": version,
+                    "source_ref": request.source_ref,
+                }),
+            )
+            .await
+            .map_err(|e| {
+                tracing::error!(error = %e, "audit unavailable; refusing policy change");
+                StoreError::AuditUnavailable
+            })?;
+    }
+    Ok(())
 }
 
 fn change_owner(change: &Change) -> &Owner {
@@ -689,6 +737,16 @@ async fn end_what_resources_allowed(
     .execute(&mut **tx)
     .await?
     .rows_affected();
+    let web = sqlx::query(crate::console::store::kill_web_requests!(
+        "w.resource = ANY($1)"
+    ))
+    .bind(&names)
+    .bind(reason)
+    .bind(by)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    let sessions = sessions + web;
     let revoked: Vec<uuid::Uuid> = sqlx::query_scalar(
         "UPDATE access_grants SET revoked_at = now(), revoked_by = $2, revoke_reason = $3
          WHERE resource = ANY($1) AND revoked_at IS NULL AND expires_at > now()

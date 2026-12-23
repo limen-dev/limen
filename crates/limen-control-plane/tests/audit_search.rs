@@ -198,6 +198,70 @@ async fn filters_narrow_the_search() {
     assert_eq!(r.texts("after:2020-01-01 kind:auth.denied").await.len(), 1);
 }
 
+/// ADR-0056: a resource's history is found by the CLI's search (exact kinds)
+/// and by the console's filter behind the resource page's history link.
+#[tokio::test]
+async fn resource_history_is_found_by_search_and_by_the_console_filter() {
+    use limen_control_plane::console::store::{EventFilter, list_events};
+    let Some(r) = rig(&[]).await else { return };
+    let events = vec![
+        event(
+            EventKind::ResourceCreated,
+            ADMIN,
+            None,
+            json!({ "resource": "orders-prod", "origin": "static", "version": 2 }),
+        ),
+        event(
+            EventKind::ResourceDeleted,
+            ADMIN,
+            None,
+            json!({ "resource": "orders-prod", "origin": "static", "version": 3 }),
+        ),
+        event(
+            EventKind::ResourceDeleted,
+            "",
+            None,
+            json!({ "resource": "web-1", "origin": "discovered", "key": "k" }),
+        ),
+        event(
+            EventKind::DbQuery,
+            DEVELOPER,
+            None,
+            json!({ "resource": "orders-prod", "statement": "SELECT 1", "phase": "forwarded" }),
+        ),
+    ];
+    project_events(&r.h.state.db, &events)
+        .await
+        .expect("project");
+
+    // The CLI's search: exact kinds. A `*` is refused, so the docs must not offer it.
+    assert_eq!(r.texts("kind:resource.deleted").await.len(), 2);
+    assert_eq!(r.texts("kind:resource.created").await.len(), 1);
+    assert_eq!(
+        r.texts("kind:resource.deleted resource:web-1").await.len(),
+        1
+    );
+    assert!(r.find(&r.auditor, "kind:resource.*").await.is_err());
+
+    // The console filter the history link uses: `resource.*` and the name.
+    let history = |text: &str| EventFilter {
+        kind: Some("resource.*".to_owned()),
+        text: Some(text.to_owned()),
+        ..EventFilter::default()
+    };
+    let rows = list_events(&r.h.state.db, &history("orders-prod"), 50, 0)
+        .await
+        .expect("list");
+    let kinds: Vec<_> = rows.iter().map(|e| e.kind.as_str()).collect();
+    assert_eq!(rows.len(), 2, "{kinds:?}: the query is not history");
+    assert!(kinds.contains(&"resource.created") && kinds.contains(&"resource.deleted"));
+    // A removed resource's history is still there (its page is not needed).
+    let gone = list_events(&r.h.state.db, &history("web-1"), 50, 0)
+        .await
+        .expect("list");
+    assert_eq!(gone.len(), 1);
+}
+
 #[tokio::test]
 async fn secrets_are_masked_before_they_are_indexed() {
     let Some(r) = rig(&[]).await else { return };
@@ -414,9 +478,27 @@ async fn old_events_age_out_of_the_search_window() {
     .expect("age");
     // The server's own trim job may get there first, so count what is left,
     // not what this call deleted.
-    search::index::trim(&r.h.state.db, 30).await.expect("trim");
+    let days = |n: u64| std::time::Duration::from_secs(n * 86_400);
+    search::index::trim(&r.h.state.db, days(30))
+        .await
+        .expect("trim");
     assert_eq!(r.texts("drop table").await.len(), 0);
     assert_eq!(r.texts("select").await.len(), 1, "recent events stay");
+    // A retention below a day is honoured, not rounded up to one.
+    sqlx::query(
+        "UPDATE audit_search SET at = now() - interval '2 hours' WHERE text ILIKE '%select%'",
+    )
+    .execute(&r.h.state.db)
+    .await
+    .expect("age");
+    search::index::trim(&r.h.state.db, std::time::Duration::from_hours(3))
+        .await
+        .expect("trim");
+    assert_eq!(r.texts("select").await.len(), 1, "inside 3h");
+    search::index::trim(&r.h.state.db, std::time::Duration::from_hours(1))
+        .await
+        .expect("trim");
+    assert_eq!(r.texts("select").await.len(), 0, "past 1h");
 }
 
 #[tokio::test]
@@ -487,6 +569,62 @@ async fn only_admins_and_auditors_get_verifier_access_and_each_grant_is_audited(
         !logged.contains("verifier-secret-value") && !logged.contains("verifier-key"),
         "credentials never reach the audit trail"
     );
+}
+
+/// On Cloud Storage and Blob Storage the caller gets the token of a read-only
+/// identity, never the control plane's own.
+#[tokio::test]
+async fn cloud_verifiers_get_a_read_only_identitys_token() {
+    use limen_testkit::fake_clouds::{self, World};
+    for (store, verifier, want) in [
+        (
+            "--audit-gcs-bucket=trail",
+            "--audit-verifier-service-account=reader@acme-prod.iam.gserviceaccount.com",
+            ("gcs", "", "gcp-reader"),
+        ),
+        (
+            "--audit-azure-container=acmeaudit/trail",
+            "--audit-verifier-azure-client-id=verifier",
+            ("azure", "acmeaudit", "azure-reader"),
+        ),
+    ] {
+        let (url, _world) = fake_clouds::start(World {
+            service_account: "reader@acme-prod.iam.gserviceaccount.com".into(),
+            ..World::default()
+        })
+        .await;
+        let endpoint = format!("--audit-s3-endpoint={url}");
+        let Some(bare) = rig(&[store.to_owned(), endpoint.clone()]).await else {
+            return;
+        };
+        let err = bare
+            .verifier_access(&bare.auditor)
+            .await
+            .expect_err("no verifier identity");
+        assert_eq!(err.code(), Code::FailedPrecondition);
+
+        let Some(r) = rig(&[store.to_owned(), endpoint, verifier.to_owned()]).await else {
+            return;
+        };
+        assert_eq!(
+            r.verifier_access(&r.dev).await.expect_err("dev").code(),
+            Code::PermissionDenied
+        );
+        let g = r.verifier_access(&r.auditor).await.expect("auditor");
+        assert_eq!(
+            (
+                g.store.as_str(),
+                g.account.as_str(),
+                g.bearer_token.as_str()
+            ),
+            want
+        );
+        assert_eq!(g.bucket, "trail");
+        assert!(g.expires_unix > 0 && g.access_key_id.is_empty());
+        let logged = serde_json::to_string(&r.h.audit_events().await).expect("json");
+        assert!(logged.contains("audit.verify_access"), "{logged}");
+        assert!(!logged.contains(want.2), "the token is not audited");
+    }
 }
 
 #[tokio::test]

@@ -25,5 +25,12 @@ locals {
     ]
   }
 
-  allowed = sort(distinct(flatten([for s in var.sources : local.actions[s]])))
+  # For any source: which regions the account has enabled (`regions: [all]`),
+  # and which account this is.
+  always = [
+    "ec2:DescribeRegions",
+    "sts:GetCallerIdentity",
+  ]
+
+  allowed = sort(distinct(concat(local.always, flatten([for s in var.sources : local.actions[s]]))))
 }

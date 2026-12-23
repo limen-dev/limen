@@ -698,6 +698,31 @@ async fn connect_upstream_checked(cfg: &DbSessionConfig, hello: &ClientHello) ->
     }
 }
 
+/// The packet that asks for TLS before the login.
+fn ssl_request(flags: u32, charset: u8) -> Vec<u8> {
+    let mut req = Vec::with_capacity(32);
+    req.extend_from_slice(&flags.to_le_bytes());
+    req.extend_from_slice(&0x0100_0000u32.to_le_bytes());
+    req.push(charset);
+    req.extend_from_slice(&[0u8; 23]);
+    req
+}
+
+/// Read the greeting and ask for TLS, for a connection that won't log in.
+/// Whether the server offers it; after `true` it expects the handshake.
+pub(super) async fn ask_tls(tcp: &mut tokio::net::TcpStream) -> std::io::Result<bool> {
+    let greeting = read_packet(tcp).await?;
+    let hello =
+        parse_server_hello(&greeting.payload).map_err(|e| std::io::Error::other(e.to_string()))?;
+    if hello.caps & SSL == 0 {
+        return Ok(false);
+    }
+    let payload = ssl_request(PROTOCOL_41 | SECURE_CONNECTION | SSL, 45);
+    let seq = greeting.seq.wrapping_add(1);
+    write_packet(tcp, &Packet { seq, payload }).await?;
+    Ok(true)
+}
+
 pub(super) async fn connect_upstream(
     target: &Target,
     login: &Login<'_>,
@@ -732,12 +757,8 @@ pub(super) async fn connect_upstream(
         ));
     }
     flags |= SSL;
-    let mut req = Vec::with_capacity(32);
-    req.extend_from_slice(&flags.to_le_bytes());
-    req.extend_from_slice(&0x0100_0000u32.to_le_bytes());
-    req.push(charset);
-    req.extend_from_slice(&[0u8; 23]);
-    write_packet(&mut tcp, &Packet { seq, payload: req }).await?;
+    let payload = ssl_request(flags, charset);
+    write_packet(&mut tcp, &Packet { seq, payload }).await?;
     seq = seq.wrapping_add(1);
     let io = target.start_tls(tcp).await?;
     finish_login(login, io, hello, flags, charset, seq, true).await
@@ -898,6 +919,19 @@ where
             COM_QUERY => {
                 let text = String::from_utf8_lossy(body).into_owned();
                 let statements = sqltext::split(&text, audit.flavor());
+                if hides_statements(&statements) || charset_may_hide_statements(body) {
+                    audit.action(Phase::Refused, "unknown").await?;
+                    reply(
+                        client,
+                        seq.wrapping_add(1),
+                        1064,
+                        "42000",
+                        "Limen could not read this query to check it for USE or KILL; \
+                         send the statements one at a time",
+                    )
+                    .await?;
+                    continue;
+                }
                 if statements.iter().any(|s| s.kind == "use") {
                     audit.action(Phase::Refused, "use").await?;
                     reply(
@@ -1077,6 +1111,40 @@ where
         }
         client.flush().await?;
     }
+}
+
+/// Text the worker could not tokenize (an unterminated literal or comment, a
+/// `\'` read differently under `NO_BACKSLASH_ESCAPES`) is one `unknown`
+/// statement, so the USE and KILL guards see nothing. With multi-statement
+/// mode the server still runs every statement before the one it can't parse:
+/// `KILL 5; SELECT '` would kill another session. A `;` anywhere in such text
+/// could start a second statement, so it is refused. A single unreadable
+/// statement is passed on: the server rejects what it can't parse either.
+fn hides_statements(statements: &[Statement]) -> bool {
+    statements
+        .iter()
+        .any(|s| s.kind == "unknown" && s.text.contains(';'))
+}
+
+/// The worker reads a query as UTF-8, but the server reads it in the client's
+/// character set, which the client picks (in its handshake or with
+/// `SET NAMES`). In GBK, Big5, SJIS, CP932 and GB18030 a byte from 0x81 up
+/// starts a two-byte character whose second byte can be `\` or a backtick.
+/// There the server takes `\xbf\` as one character, where the worker reads an
+/// escape: `SELECT '\xbf\'; KILL 5; #'` is one `select` to the worker, and a
+/// `KILL` to the server. Without the charset the worker can't tell this from
+/// UTF-8 text such as `'é\n'`, so text that has such a pair and a `;` with
+/// more after it is refused, as `hides_statements` refuses text it can't read.
+fn charset_may_hide_statements(body: &[u8]) -> bool {
+    let ambiguous = body
+        .windows(2)
+        .any(|w| (0x81..=0xfe).contains(&w[0]) && matches!(w[1], b'\\' | b'`'));
+    let more_after_a_semicolon = body.iter().position(|&b| b == b';').is_some_and(|i| {
+        body[i + 1..]
+            .iter()
+            .any(|b| !b.is_ascii_whitespace() && *b != b';')
+    });
+    ambiguous && more_after_a_semicolon
 }
 
 enum Kill {
@@ -1332,6 +1400,62 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The guards can't see into text that doesn't tokenize, and the server
+    /// runs the statements before its own parse error.
+    #[test]
+    fn statements_cannot_hide_in_untokenizable_text() {
+        use super::sqltext::{Flavor, split};
+        let hides = |sql: &str| hides_statements(&split(sql, Flavor::Mysql));
+        for hidden in [
+            "KILL 5; SELECT '",
+            "USE other; SELECT 'x",
+            "PREPARE s FROM 'KILL 5'; SELECT \"",
+            "SELECT 1; /* unterminated",
+        ] {
+            assert!(hides(hidden), "{hidden}");
+        }
+        for plain in [
+            "SELECT 'unterminated",
+            "SELECT 1; SELECT 2",
+            "SELECT 'a;b'",
+            "KILL 5",
+        ] {
+            assert!(!hides(plain), "{plain}");
+        }
+    }
+
+    /// In a two-byte client charset such as GBK the server reads `\xbf\` as
+    /// one character, so a statement can hide in what the worker reads as a
+    /// string or a quoted name.
+    #[test]
+    fn statements_cannot_hide_behind_a_two_byte_character() {
+        for hidden in [
+            &b"SELECT '\xbf\\'; KILL 5; #'"[..],
+            b"SELECT '\xe4\xb8\xad\\'; USE other; #'",
+            b"SELECT `\x81` FROM t WHERE a = '`; KILL 5; #'",
+            b"SELECT 1; SELECT '\xbf\\'' ",
+        ] {
+            assert!(
+                charset_may_hide_statements(hidden),
+                "{}",
+                String::from_utf8_lossy(hidden)
+            );
+        }
+        for plain in [
+            &b"SELECT '\xbf\\'' "[..],
+            b"SELECT '\xbf\\'';",
+            "SELECT 'caf\u{e9}' ; ; \n".as_bytes(),
+            b"SELECT 'a\\'; SELECT 2",
+            b"SELECT 1; SELECT 2",
+        ] {
+            assert!(
+                !charset_may_hide_statements(plain),
+                "{}",
+                String::from_utf8_lossy(plain)
+            );
+        }
+    }
 
     /// `KILL n` takes a connection id, which is only translated to the
     /// session's own for a plain statement. Inside a prepared statement the id

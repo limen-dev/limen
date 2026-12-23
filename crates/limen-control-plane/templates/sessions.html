@@ -15,7 +15,7 @@
 {% include "filter_presets.html" %}
 <form method="get" action="/console/sessions" class="filters" data-autosubmit>
   {% if active_only %}<input type="hidden" name="filter" value="active">{% endif %}
-  {% if chrome.is_admin %}<label><span>User</span><input type="text" name="user" value="{{ filter.user }}" placeholder="anyone" maxlength="200" list="dl-users" autocomplete="off" data-focus-search></label>{% endif %}
+  {% if chrome.reads_record %}<label><span>User</span><input type="text" name="user" value="{{ filter.user }}" placeholder="anyone" maxlength="200" list="dl-users" autocomplete="off" data-focus-search></label>{% endif %}
   <label><span>Resource</span><input type="text" name="resource" value="{{ filter.resource }}" placeholder="any" maxlength="200" list="dl-resources" autocomplete="off"></label>
   <label><span>Kind</span><select name="kind"><option value="">Any</option>{% for k in suggest.kinds %}<option value="{{ k }}"{% if filter.kind == k.as_str() %} selected{% endif %}>{{ k }}</option>{% endfor %}</select></label>
   {% if chrome.is_admin %}<label><span>Actor</span>
@@ -46,7 +46,7 @@
     <p class="hint">The open sessions on this page. Each one is ended and audited on its own, with the same reason.</p>
     <div class="bulk-tools"><button type="button" class="secondary" data-check="all">Select all</button><button type="button" class="secondary" data-check="none">Clear</button></div>
     <ul class="bulk-list">
-    {% for s in sessions %}{% if s.active && !s.is_kubectl %}
+    {% for s in sessions %}{% if s.active && !s.is_kubectl && !s.is_web %}
       <li><label><input type="checkbox" name="id" value="{{ s.id }}"><span><b>{{ s.resource }}</b> · {{ s.user }} as <span class="mono">{{ s.login }}</span> · {{ s.started }}</span></label></li>
     {% endif %}{% endfor %}
     </ul>

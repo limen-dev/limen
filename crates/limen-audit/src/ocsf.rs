@@ -322,10 +322,14 @@ fn classify(kind: EventKind, data: &Value) -> Mapped {
         K::IdpCheckFailed => Mapped::new(BASE, OTHER)
             .detail("idp check failed")
             .severity(MEDIUM),
+        K::ResourceCreated => Mapped::new(ENTITY_MANAGEMENT, act(1, "Create")),
+        K::ResourceDeleted => Mapped::new(ENTITY_MANAGEMENT, act(4, "Delete")),
         K::ResourceDiscovered | K::ResourceRelabel => {
             Mapped::new(ENTITY_MANAGEMENT, act(1, "Create"))
         }
-        K::ResourceReview | K::ResourceStale => Mapped::new(ENTITY_MANAGEMENT, OTHER),
+        K::ResourceReview | K::ResourceStale | K::ResourceTest => {
+            Mapped::new(ENTITY_MANAGEMENT, OTHER)
+        }
 
         K::AccessGrant => Mapped::new(AUTHORIZE_SESSION, act(3, "Assign Roles")),
         K::AccessBreakGlass => {
@@ -358,7 +362,13 @@ fn classify(kind: EventKind, data: &Value) -> Mapped {
 fn is_secret_key(key: &str) -> bool {
     // `Api-Key`, `api.key` and `API_KEY` are the same name.
     let k = key.to_ascii_lowercase().replace(['-', '.', ' '], "_");
-    if k == "pass" || SECRET_WORDS.iter().any(|w| k.contains(w)) {
+    // `privateKey` and `connectionString` lowercase without the underscore.
+    let flat = k.replace('_', "");
+    if k == "pass"
+        || SECRET_WORDS
+            .iter()
+            .any(|w| k.contains(w) || flat.contains(&w.replace('_', "")))
+    {
         return true;
     }
     // "token" alone is a secret; an id or digest of one is not.
@@ -550,7 +560,12 @@ pub fn raw_to_ocsf(raw: &[u8], product_version: &str) -> (Value, Option<String>)
         }
         Err(e) => {
             let kept = match serde_json::from_slice::<Value>(raw) {
-                Ok(value) => {
+                Ok(mut value) => {
+                    // The kind may be what failed to parse, so the recording's
+                    // location is dropped whatever the line says it is.
+                    if let Some(data) = value.get_mut("data") {
+                        drop_fields(EventKind::SessionRecording, data);
+                    }
                     let scrubbed = scrub(&value, 0);
                     let size = serde_json::to_vec(&scrubbed).map_or(usize::MAX, |v| v.len());
                     if size <= MAX_RAW {
@@ -667,10 +682,13 @@ const ALL_KINDS: &[EventKind] = &[
     EventKind::AccessCancel,
     EventKind::AuditSearch,
     EventKind::AuditVerifyAccess,
+    EventKind::ResourceCreated,
+    EventKind::ResourceDeleted,
     EventKind::ResourceDiscovered,
     EventKind::ResourceRelabel,
     EventKind::ResourceReview,
     EventKind::ResourceStale,
+    EventKind::ResourceTest,
     EventKind::ReviewStart,
     EventKind::ReviewDecide,
     EventKind::ReviewComplete,
@@ -723,7 +741,7 @@ mod tests {
         // `EventKind` is `Copy` and has no iterator; this count is what the
         // enum had when the mapping was written. A new kind must be added to
         // `ALL_KINDS` and to `classify` (which will not compile otherwise).
-        assert_eq!(before, 64);
+        assert_eq!(before, 67);
     }
 
     #[test]
@@ -956,6 +974,21 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_recording_line_keeps_the_bucket_out() {
+        // A recording event that fails to parse (here, a bad time) must not
+        // put the audit bucket in front of the SIEM reader either.
+        for kind in ["session.recording", "from.the.future"] {
+            let line = format!(
+                r#"{{"kind":"{kind}","time":"not a time","event_id":"x","data":{{"recording_uri":"s3://audit-bucket/rec/1.cast","resource":"r"}}}}"#
+            );
+            let (v, _) = raw_to_ocsf(line.as_bytes(), "1");
+            let text = serde_json::to_string(&v).unwrap();
+            assert!(!text.contains("audit-bucket"), "{text}");
+            assert!(text.contains(r#""resource":"r""#), "{text}");
+        }
+    }
+
+    #[test]
     fn secret_key_names_match_however_they_are_spelled() {
         for key in [
             "Api-Key",
@@ -976,6 +1009,14 @@ mod tests {
             "client_secret",
             "refresh_token",
             "X-Auth-Token",
+            // camelCase forms of the multi-word names.
+            "privateKey",
+            "PrivateKey",
+            "accessKey",
+            "sessionKey",
+            "signingKey",
+            "connectionString",
+            "mfaCode",
         ] {
             assert!(is_secret_key(key), "{key} should be redacted");
         }

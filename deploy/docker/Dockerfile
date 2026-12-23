@@ -31,9 +31,9 @@ ARG LIMEN_BUILD_CACHE=limen-target
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,id=${LIMEN_BUILD_CACHE} \
     cargo build --release --locked \
-      --bin limen-control-plane --bin limen-spool-adopt --bin limen-proxy --bin limen-worker --bin limen --bin fake-datadog --bin fake-ci-issuer \
+      --bin limen-control-plane --bin limen-spool-adopt --bin limen-proxy --bin limen-worker --bin limen --bin fake-datadog --bin fake-ci-issuer --bin fake-clouds \
  && mkdir -p /out /state/ca /state/ca-public /state/audit /state/spool /state/recordings /state/proxy /state/worker /state/db-secrets /state/db-tls \
- && cp target/release/limen-control-plane target/release/limen-spool-adopt target/release/limen-proxy target/release/limen-worker target/release/limen target/release/fake-datadog target/release/fake-ci-issuer /out/
+ && cp target/release/limen-control-plane target/release/limen-spool-adopt target/release/limen-proxy target/release/limen-worker target/release/limen target/release/fake-datadog target/release/fake-ci-issuer target/release/fake-clouds /out/
 
 # Distroless: no shell, no package manager, runs as uid 65532.
 FROM ${DISTROLESS_IMAGE} AS runtime-base
@@ -76,3 +76,10 @@ FROM runtime-base AS fake-datadog
 COPY --from=builder /out/fake-datadog /usr/local/bin/fake-datadog
 EXPOSE 8126
 ENTRYPOINT ["/usr/local/bin/fake-datadog"]
+
+# Development only: a Google Cloud and Azure stand-in for discovery (ADR-0057).
+# It gives a token to anyone who asks.
+FROM runtime-base AS fake-clouds
+COPY --from=builder /out/fake-clouds /usr/local/bin/fake-clouds
+EXPOSE 8140
+ENTRYPOINT ["/usr/local/bin/fake-clouds"]

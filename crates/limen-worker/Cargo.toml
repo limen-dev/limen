@@ -16,6 +16,7 @@ path = "src/lib.rs"
 
 [dependencies]
 limen-audit.workspace = true
+limen-cloud.workspace = true
 limen-component.workspace = true
 limen-policy.workspace = true
 limen-session.workspace = true
@@ -64,6 +65,8 @@ tracing.workspace = true
 workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 limen-testkit.workspace = true
+rcgen.workspace = true
 sqlx.workspace = true
 tempfile.workspace = true

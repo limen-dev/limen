@@ -14,6 +14,8 @@ pub enum LabelError {
     InvalidKey(String),
     #[error("label value for {key:?} must be at most {MAX_VALUE_LEN} printable ASCII chars")]
     InvalidValue { key: String },
+    #[error("label {key:?} needs a value: component certificates cannot carry an empty one")]
+    EmptyValue { key: String },
 }
 
 /// A validated, ordered set of labels.
@@ -43,6 +45,17 @@ impl Labels {
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         self.0.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+
+    /// Whether these labels can be signed into a component certificate. A
+    /// resource may carry an empty value, but a certificate label SAN with
+    /// one (`limen://label/k/`) does not parse, so the CA refuses it. Join
+    /// tokens check this when created, not when a component enrolls.
+    pub fn check_certifiable(&self) -> Result<(), LabelError> {
+        match self.0.iter().find(|(_, v)| v.is_empty()) {
+            Some((key, _)) => Err(LabelError::EmptyValue { key: key.clone() }),
+            None => Ok(()),
+        }
     }
 }
 
@@ -126,6 +139,20 @@ mod tests {
             labels.insert("env", "a\nb"),
             Err(LabelError::InvalidValue { .. })
         ));
+    }
+
+    #[test]
+    fn empty_values_are_valid_labels_but_not_certifiable() {
+        let mut labels = Labels::default();
+        labels.insert("env", "prod").expect("valid");
+        labels.check_certifiable().expect("certifiable");
+        labels
+            .insert("tier", "")
+            .expect("an empty value is a valid label");
+        assert_eq!(
+            labels.check_certifiable(),
+            Err(LabelError::EmptyValue { key: "tier".into() })
+        );
     }
 
     #[test]

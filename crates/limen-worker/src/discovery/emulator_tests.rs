@@ -34,8 +34,8 @@ use time::OffsetDateTime;
 
 use super::aws::Aws;
 use super::sources;
-use super::xml::Node;
 use crate::db::sigv4::{self, Credentials};
+use limen_cloud::xml::Node;
 
 const ACCOUNT: &str = "123456789012"; // Moto's default account
 const REGION: &str = "eu-west-1";

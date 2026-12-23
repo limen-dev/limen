@@ -10,6 +10,9 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use common::Harness;
 use limen_audit::EventKind;
+use limen_control_plane::console::store::{
+    ConsoleSession, console_session, create_console_session,
+};
 use limen_proto::v1::ListResourcesRequest;
 use limen_proto::v1::resources_client::ResourcesClient;
 use serde_json::{Value, json};
@@ -21,6 +24,10 @@ fn token() -> String {
 }
 
 async fn start(with_token: bool) -> Option<Harness> {
+    start_checking_every(with_token, "1s").await
+}
+
+async fn start_checking_every(with_token: bool, idp_check_interval: &str) -> Option<Harness> {
     use base64::Engine as _;
     let mut flags = Vec::new();
     if with_token {
@@ -30,7 +37,7 @@ async fn start(with_token: bool) -> Option<Harness> {
         "--idp-token-key={}",
         base64::engine::general_purpose::STANDARD.encode([9u8; 32])
     ));
-    flags.push("--idp-check-interval=1s".to_owned());
+    flags.push(format!("--idp-check-interval={idp_check_interval}"));
     Harness::start_with(&flags).await
 }
 
@@ -264,6 +271,112 @@ async fn a_deactivation_is_instant_and_the_idp_vouching_lifts_it() {
 }
 
 #[tokio::test]
+async fn a_deactivation_ends_the_logins_of_someone_an_admin_already_locked() {
+    let Some(h) = start(true).await else { return };
+    let name = "locked.leaver@example.com";
+    let id = create_user(&h, name).await;
+    h.login_with_refresh(name, &["admins"], "refresh-token-locked-leaver")
+        .await
+        .expect("signs in, the login is tracked");
+    let tracked = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM idp_logins WHERE lower(username) = lower($1)",
+        )
+        .bind(name)
+        .fetch_one(&h.state.db)
+        .await
+        .expect("count")
+    };
+    assert_eq!(tracked().await, 1);
+    // An admin locks them first: SCIM now sees them as inactive.
+    limen_control_plane::db::lock_user(
+        &h.state.db,
+        name,
+        "under investigation",
+        "an-admin@example.com",
+    )
+    .await
+    .expect("lock");
+
+    let (status, user) = scim(
+        &h,
+        "PATCH",
+        &format!("/scim/v2/Users/{id}"),
+        Some(json!({ "Operations": [{ "op": "replace", "value": { "active": false } }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(user["active"], false);
+    assert_eq!(
+        tracked().await,
+        0,
+        "the deactivation ends the login, though an admin's lock was already there"
+    );
+    assert!(
+        events(&h, EventKind::IdpOffboard)
+            .await
+            .iter()
+            .any(|e| e.data["action"] == "revoke_login"),
+        "and the revocation is audited"
+    );
+    let lock = limen_control_plane::db::active_lock(&h.state.db, name)
+        .await
+        .expect("lock")
+        .expect("locked");
+    assert_eq!(
+        lock.locked_by, "an-admin@example.com",
+        "the admin's lock stays"
+    );
+}
+
+#[tokio::test]
+async fn a_bot_is_not_a_scim_user() {
+    let Some(h) = start(true).await else { return };
+    let bot: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, subject, roles, groups, actor_type, source)
+         VALUES ('bot:deployer', 'bot:deployer', '{}', '{}', 'bot', 'bot') RETURNING scim_id",
+    )
+    .fetch_one(&h.state.db)
+    .await
+    .expect("bot");
+    let path = format!("/scim/v2/Users/{bot}");
+    let (status, _) = scim(&h, "GET", &path, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = scim(
+        &h,
+        "PATCH",
+        &path,
+        Some(json!({ "Operations": [{ "op": "replace", "value": { "active": false } }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = scim(&h, "DELETE", &path, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(
+        !limen_control_plane::db::is_locked(&h.state.db, "bot:deployer")
+            .await
+            .expect("lock check"),
+        "a SCIM client cannot lock a bot"
+    );
+    let (status, _) = scim(
+        &h,
+        "POST",
+        "/scim/v2/Groups",
+        Some(json!({
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+            "displayName": "bots-by-scim",
+            "members": [{ "value": bot.to_string() }],
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a bot is not a group member"
+    );
+}
+
+#[tokio::test]
 async fn a_name_change_and_an_unknown_person_are_refused() {
     let Some(h) = start(true).await else { return };
     let id = create_user(&h, "stay@example.com").await;
@@ -387,6 +500,21 @@ async fn pushed_groups_show_pending_access_and_removal_ends_the_login() {
             .is_ok()
     };
     assert!(alive().await);
+    // A browser session holds the role too, and one that holds no role (an
+    // access requester) gives up nothing.
+    let console = |hash: &'static [u8], roles: &[&str]| ConsoleSession {
+        username: "eng@example.com".into(),
+        roles: roles.iter().map(|r| (*r).to_owned()).collect(),
+        login_id: hash.escape_ascii().to_string(),
+        csrf: "c".into(),
+        expires_at: time::OffsetDateTime::now_utc() + Duration::from_secs(3600),
+    };
+    create_console_session(&h.state.db, b"with-dev", &console(b"with-dev", &["dev"]))
+        .await
+        .expect("console session");
+    create_console_session(&h.state.db, b"no-roles", &console(b"no-roles", &[]))
+        .await
+        .expect("console session");
 
     // Okta removes them from the group: the login ends at once, no lock.
     let (status, _) = scim(
@@ -409,6 +537,20 @@ async fn pushed_groups_show_pending_access_and_removal_ends_the_login() {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     assert!(ended, "the login that relied on the group ended");
+    assert!(
+        console_session(&h.state.db, b"with-dev")
+            .await
+            .expect("read")
+            .is_none(),
+        "the browser session that held the role ended"
+    );
+    assert!(
+        console_session(&h.state.db, b"no-roles")
+            .await
+            .expect("read")
+            .is_some(),
+        "a browser session that held no lost role stays"
+    );
     assert!(
         !limen_control_plane::db::is_locked(&h.state.db, "eng@example.com")
             .await
@@ -439,6 +581,139 @@ async fn pushed_groups_show_pending_access_and_removal_ends_the_login() {
         effective(&h, "eng@example.com").await,
         Some(vec!["limen-engineering".to_owned()])
     );
+}
+
+/// Someone who signed in before SCIM was on, and whom no IdP check has seen
+/// yet, is adopted and pushed into one group. Removing them from it, their
+/// only pushed group, still ends the login that relied on it.
+#[tokio::test]
+async fn removal_from_the_only_pushed_group_ends_an_adopted_login() {
+    // No periodic check during the test: it would fill in `idp_groups`.
+    let Some(h) = start_checking_every(true, "1h").await else {
+        return;
+    };
+    h.set_policy(&[("m.yaml", MAPPING)]);
+    let (_, proxy) = h.enroll_proxy().await;
+    let who = "early@example.com";
+    let refresh = h.idp.issue_refresh_token(who, &["limen-engineering"]);
+    let (resp, cert) = h
+        .login_with_refresh(who, &["limen-engineering"], &refresh)
+        .await
+        .expect("login");
+    assert_eq!(resp.roles, ["dev"]);
+    let alive = || async {
+        ResourcesClient::new(h.channel(Some(proxy.clone())))
+            .list_resources(common::forwarded(
+                ListResourcesRequest::default(),
+                Some(&cert),
+            ))
+            .await
+            .is_ok()
+    };
+    assert!(alive().await);
+
+    let id = create_user(&h, who).await;
+    let (source, checked): (String, Option<Vec<String>>) =
+        sqlx::query_as("SELECT source, idp_groups FROM users WHERE username = $1")
+            .bind(who)
+            .fetch_one(&h.state.db)
+            .await
+            .expect("user");
+    assert_ne!(source, "scim", "adopted, not made by SCIM");
+    assert_eq!(checked, None, "no IdP check has seen them yet");
+
+    let (status, group) = scim(
+        &h,
+        "POST",
+        "/scim/v2/Groups",
+        Some(json!({ "displayName": "limen-engineering", "members": [{ "value": id }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{group}");
+    assert!(alive().await, "being added to a group ends nothing");
+
+    let gid = group["id"].as_str().expect("id");
+    let (status, _) = scim(
+        &h,
+        "PATCH",
+        &format!("/scim/v2/Groups/{gid}"),
+        Some(json!({ "Operations": [{
+            "op": "remove",
+            "path": format!("members[value eq \"{id}\"]"),
+        }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let mut ended = false;
+    for _ in 0..40 {
+        if !alive().await {
+            ended = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(ended, "the login that relied on the group ended");
+}
+
+/// A rename takes the old name away from everyone in the group. Their token
+/// still carries the old name, so the login that relied on it must end at
+/// once, not at the next IdP check.
+#[tokio::test]
+async fn renaming_a_group_ends_the_logins_that_relied_on_its_old_name() {
+    // No periodic check during the test: it would end the login on its own.
+    let Some(h) = start_checking_every(true, "1h").await else {
+        return;
+    };
+    h.set_policy(&[("m.yaml", MAPPING)]);
+    let (_, proxy) = h.enroll_proxy().await;
+    let who = "renamed@example.com";
+    let refresh = h.idp.issue_refresh_token(who, &["limen-engineering"]);
+    let (resp, cert) = h
+        .login_with_refresh(who, &["limen-engineering"], &refresh)
+        .await
+        .expect("login");
+    assert_eq!(resp.roles, ["dev"]);
+    let alive = || async {
+        ResourcesClient::new(h.channel(Some(proxy.clone())))
+            .list_resources(common::forwarded(
+                ListResourcesRequest::default(),
+                Some(&cert),
+            ))
+            .await
+            .is_ok()
+    };
+    assert!(alive().await);
+
+    let id = create_user(&h, who).await;
+    let (status, group) = scim(
+        &h,
+        "POST",
+        "/scim/v2/Groups",
+        Some(json!({ "displayName": "limen-engineering", "members": [{ "value": id }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{group}");
+    assert!(alive().await, "being added to a group ends nothing");
+
+    let gid = group["id"].as_str().expect("id");
+    let (status, renamed) = scim(
+        &h,
+        "PUT",
+        &format!("/scim/v2/Groups/{gid}"),
+        Some(json!({ "displayName": "limen-platform", "members": [{ "value": id }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+    assert_eq!(renamed["displayName"], "limen-platform");
+    let mut ended = false;
+    for _ in 0..40 {
+        if !alive().await {
+            ended = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(ended, "the login that relied on the old name ended");
 }
 
 #[tokio::test]

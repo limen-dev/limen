@@ -293,15 +293,19 @@ fn user_record(r: &sqlx::postgres::PgRow) -> Result<UserRecord, sqlx::Error> {
 }
 
 async fn find_user(state: &AppState, id: Uuid) -> Result<Option<UserRecord>, Response> {
-    sqlx::query(concat!(user_select!(), " WHERE u.scim_id = $1"))
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|e| server_error("reading a user", &e))?
-        .as_ref()
-        .map(user_record)
-        .transpose()
-        .map_err(|e| server_error("reading a user", &e))
+    // People only: bots have their own lifecycle and are not SCIM's to change.
+    sqlx::query(concat!(
+        user_select!(),
+        " WHERE u.scim_id = $1 AND u.actor_type = 'user'"
+    ))
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| server_error("reading a user", &e))?
+    .as_ref()
+    .map(user_record)
+    .transpose()
+    .map_err(|e| server_error("reading a user", &e))
 }
 
 async fn list_users(State(state): State<AppState>, Query(q): Query<ListQuery>) -> Reply {
@@ -495,7 +499,11 @@ async fn reactivate(state: &AppState, username: &str) -> Result<(), Response> {
 }
 
 async fn set_active(state: &AppState, user: &UserRecord, active: bool) -> Result<(), Response> {
-    if active == user.active {
+    // `user.active` is false under any lock, an admin's included, so a
+    // deactivation always runs: it must end the person's logins even when
+    // someone else locked them first (an admin can lift their lock later).
+    // Both steps are safe to repeat.
+    if active && user.active {
         return Ok(());
     }
     if active {
@@ -743,11 +751,13 @@ async fn set_members(
     wanted: &BTreeSet<Uuid>,
 ) -> Result<(), Response> {
     let ids: Vec<Uuid> = wanted.iter().copied().collect();
-    let known: i64 = sqlx::query_scalar("SELECT count(*) FROM users WHERE scim_id = ANY($1)")
-        .bind(&ids)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|e| server_error("checking members", &e))?;
+    let known: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM users WHERE scim_id = ANY($1) AND actor_type = 'user'",
+    )
+    .bind(&ids)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| server_error("checking members", &e))?;
     if usize::try_from(known).unwrap_or(0) != ids.len() {
         return Err(bad_request("a member is not a known user"));
     }
@@ -771,17 +781,24 @@ async fn set_members(
 /// After a commit: end the logins of people who lost access they relied on.
 /// Only for removals, deletions and renames; being added to a group never
 /// takes anything away. The comparison uses the groups the IdP puts the person
-/// in *now* (see `effective_groups`), not SCIM's pushed groups alone, so a
-/// group SCIM never pushes (a baseline group, a bootstrap admin group) still
-/// counts for the person.
-async fn enforce(state: &AppState, people: &BTreeSet<Uuid>) {
+/// in *now* (see `scim_effective_groups`), not SCIM's pushed groups alone, so
+/// a group SCIM never pushes (a baseline group, a bootstrap admin group) still
+/// counts for the person. Everyone here was just changed by SCIM, so there is
+/// no "never touched by SCIM" case: someone removed from their only pushed
+/// group gets their token groups minus the pushed names, not NULL.
+///
+/// `gone` is a group's name before a rename. Their token still carries it
+/// until they next sign in, and once the rename is committed it is no longer
+/// a pushed name, so `scim_effective_groups` would hand it back to them. It is
+/// taken out here, or the rename would end nobody's logins.
+async fn enforce(state: &AppState, people: &BTreeSet<Uuid>, gone: Option<&str>) {
     if people.is_empty() {
         return;
     }
     let ids: Vec<Uuid> = people.iter().copied().collect();
     let rows = sqlx::query(concat!(
         "SELECT u.username, ",
-        crate::console::store::effective_groups!(),
+        crate::console::store::scim_effective_groups!(),
         " AS groups FROM users u WHERE u.scim_id = ANY($1)"
     ))
     .bind(&ids)
@@ -798,12 +815,13 @@ async fn enforce(state: &AppState, people: &BTreeSet<Uuid>) {
         }
     };
     for r in &rows {
-        let (Ok(name), Ok(Some(groups))) = (
+        let (Ok(name), Ok(Some(mut groups))) = (
             r.try_get::<String, _>("username"),
             r.try_get::<Option<Vec<String>>, _>("groups"),
         ) else {
             continue;
         };
+        without_gone(&mut groups, gone);
         crate::idp_check::end_logins_of(
             state,
             &name,
@@ -811,6 +829,15 @@ async fn enforce(state: &AppState, people: &BTreeSet<Uuid>) {
             "the identity provider changed their groups",
         )
         .await;
+    }
+}
+
+/// Drop a renamed group's old name. The match is exact, like the `EXCEPT` in
+/// `scim_effective_groups`, so a rename that only changes case keeps the new
+/// spelling.
+fn without_gone(groups: &mut Vec<String>, gone: Option<&str>) {
+    if let Some(gone) = gone {
+        groups.retain(|g| g != gone);
     }
 }
 
@@ -835,6 +862,8 @@ struct Change<'a> {
     /// People whose access may have shrunk: those removed, and everyone in a
     /// group that was renamed or deleted.
     enforce: BTreeSet<Uuid>,
+    /// The group's name before a rename, which nobody keeps.
+    gone: Option<&'a str>,
 }
 
 /// Audit a group change inside its transaction, then commit and enforce.
@@ -858,7 +887,7 @@ async fn finish_group_change(
     tx.commit()
         .await
         .map_err(|e| server_error("changing a group", &e))?;
-    enforce(state, &change.enforce).await;
+    enforce(state, &change.enforce, change.gone).await;
     Ok(())
 }
 
@@ -924,6 +953,7 @@ async fn create_group(State(state): State<AppState>, body: Bytes) -> Reply {
             added: wanted,
             removed: BTreeSet::new(),
             enforce: BTreeSet::new(),
+            gone: None,
         },
     )
     .await?;
@@ -1025,6 +1055,7 @@ async fn apply_group(
             added,
             removed,
             enforce,
+            gone: (name != current).then_some(current.as_str()),
         },
     )
     .await?;
@@ -1139,6 +1170,7 @@ async fn delete_group(State(state): State<AppState>, Path(id): Path<String>) -> 
             added: BTreeSet::new(),
             removed: before.clone(),
             enforce: before,
+            gone: None,
         },
     )
     .await?;
@@ -1148,6 +1180,23 @@ async fn delete_group(State(state): State<AppState>, Path(id): Path<String>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_renamed_group_s_old_name_is_dropped_exactly() {
+        let mut groups = vec!["eng".to_owned(), "ENG".to_owned(), "ops".to_owned()];
+        without_gone(&mut groups, None);
+        assert_eq!(
+            groups,
+            ["eng", "ENG", "ops"],
+            "nothing renamed, nothing dropped"
+        );
+        without_gone(&mut groups, Some("eng"));
+        assert_eq!(
+            groups,
+            ["ENG", "ops"],
+            "a case-only rename keeps the new spelling"
+        );
+    }
 
     #[test]
     fn the_only_filter_is_an_equality_on_the_named_attribute() {

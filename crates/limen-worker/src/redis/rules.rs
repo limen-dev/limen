@@ -460,14 +460,18 @@ fn grant_allows(
     db: u32,
 ) -> Result<(), String> {
     let path = insp.path();
-    let listed = |list: &[String]| {
-        list.iter()
-            .any(|c| matches_command(&c.to_ascii_uppercase(), &insp.name, insp.sub.as_deref()))
+    let listed = |list: &[String], strict: bool| {
+        list.iter().any(|c| {
+            (!strict || is_canonical(c))
+                && matches_command(&c.to_ascii_uppercase(), &insp.name, insp.sub.as_deref())
+        })
     };
-    if listed(&grant.deny_commands) {
+    if listed(&grant.deny_commands, false) {
         return Err(format!("{path} is denied for this role"));
     }
-    let opened = listed(&grant.allow_commands);
+    // Opening is strict: an entry like `"CONFIG "` once opened nothing, and
+    // reading it as `CONFIG` now would widen access on upgrade.
+    let opened = listed(&grant.allow_commands, true);
     if !opened
         && DEFAULT_DENY
             .iter()
@@ -599,11 +603,20 @@ fn reaches_keyspace_channels(command: &str, channel: &[u8]) -> bool {
                 .any(|p| p.starts_with(literal) || literal.starts_with(p))
 }
 
-/// `entry` is `NAME` (any subcommand) or `NAME SUB`.
+/// Words separated by single spaces, nothing around them.
+fn is_canonical(entry: &str) -> bool {
+    entry.split_whitespace().collect::<Vec<_>>().join(" ") == entry
+}
+
+/// `entry` is `NAME` (any subcommand) or `NAME SUB`. Stray whitespace around
+/// or between the words doesn't stop an entry matching: a `deny_commands`
+/// entry written as `"KEYS "` must still refuse `KEYS`.
 fn matches_command(entry: &str, name: &str, sub: Option<&str>) -> bool {
-    match entry.split_once(' ') {
-        None => entry == name,
-        Some((n, s)) => n == name && sub == Some(s.trim()),
+    let mut words = entry.split_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (Some(n), None, _) => n == name,
+        (Some(n), Some(s), None) => n == name && sub == Some(s),
+        _ => false,
     }
 }
 
@@ -1013,6 +1026,23 @@ mod tests {
         // An explicit deny beats an allow.
         let both = Rules::new(vec![grant(&["FLUSHALL"], &["FLUSHALL"], &[])], specs());
         assert!(run(&both, &["FLUSHALL"]).is_err());
+    }
+
+    #[test]
+    fn stray_whitespace_in_a_command_entry_still_matches() {
+        let closed = Rules::new(
+            vec![grant(&["KEYS ", " FLUSHDB", "client  list"], &[], &[])],
+            specs(),
+        );
+        assert!(run(&closed, &["KEYS", "*"]).is_err());
+        assert!(run(&closed, &["FLUSHDB"]).is_err());
+        assert!(run(&closed, &["CLIENT", "LIST"]).is_err());
+        assert!(run(&closed, &["CLIENT", "ID"]).is_ok());
+        assert!(!matches_command("CLIENT LIST X", "CLIENT", Some("LIST")));
+        // Opening stays strict: a sloppy allow entry opens nothing.
+        let sloppy = Rules::new(vec![grant(&[], &["CONFIG ", "FLUSHALL"], &[])], specs());
+        assert!(run(&sloppy, &["CONFIG", "GET", "maxmemory"]).is_err());
+        assert!(run(&sloppy, &["FLUSHALL"]).is_ok());
     }
 
     #[test]

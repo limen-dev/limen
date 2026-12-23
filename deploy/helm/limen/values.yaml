@@ -47,9 +47,15 @@ controlPlaneDefaults:
     issuer: ""
     # -- OIDC client id. REQUIRED.
     clientId: ""
-  # -- Audit S3 bucket name. REQUIRED.
+  # -- S3 bucket for the audit trail and recordings. Exactly one of this, auditGcsBucket and auditAzureContainer is REQUIRED.
   auditS3Bucket: ""
-  # -- ARNs of the four KMS signing keys of the KMS CA backend (ADR-0020).
+  # -- Cloud Storage bucket for the audit trail and recordings, instead of S3.
+  auditGcsBucket: ""
+  # -- Azure Blob Storage container for the audit trail and recordings, instead of S3: `<storage account>/<container>`.
+  auditAzureContainer: ""
+  # -- Where the CA keys are: `kms` (AWS KMS), `gcp-kms` (Google Cloud KMS) or `azure-key-vault`.
+  caBackend: kms
+  # -- The four CA signing keys. AWS KMS: key ARNs. Google Cloud KMS: key version resource names. Azure Key Vault: key version URLs.
   kms:
     internalCaKey: ""
     userCaKey: ""
@@ -77,9 +83,11 @@ controlPlaneDefaults:
   nodeSelector: {}
   # -- Pod annotations, e.g. prometheus.io/scrape, /port (the admin port) and /path: /metrics.
   podAnnotations: {}
+  # -- Extra pod labels. On AKS, azure.workload.identity/use: "true" is needed for Key Vault and Blob Storage.
+  podLabels: {}
   # -- Tolerations.
   tolerations: []
-  # -- Service account. Annotate it with the IRSA role for KMS and S3.
+  # -- Service account. Annotate it with the IRSA role (EKS), iam.gke.io/gcp-service-account (GKE) or azure.workload.identity/client-id (AKS).
   serviceAccount: { create: true, annotations: {} }
 
 # -- Proxy groups, by key. One Deployment and LoadBalancer Service per entry. REQUIRED unless you run no proxy.
@@ -89,7 +97,7 @@ proxyDefaults:
   replicas: 3
   # -- How long a proxy drains on SIGTERM (LIMEN_DRAIN_TIMEOUT_SECS).
   drainTimeoutSecs: 20
-  # -- Must exceed drainTimeoutSecs.
+  # -- Must exceed drainTimeoutSecs plus the 10 s final audit flush (the spool is on an emptyDir, so what isn't shipped by then is lost).
   terminationGracePeriodSeconds: 40
   # -- Prefix of each proxy's name; the join token must approve it. REQUIRED.
   namePrefix: ""
@@ -139,9 +147,11 @@ workerDefaults:
   replicas: 3
   # -- Sessions a worker accepts at once (LIMEN_MAX_SESSIONS).
   maxSessions: 200
+  # -- The most one session's recording may take on disk, in bytes (LIMEN_MAX_RECORDING_BYTES). The session ends there.
+  maxRecordingBytes: "1073741824"
   # -- How long a worker lets open sessions finish on SIGTERM (LIMEN_DRAIN_TIMEOUT_SECS).
   drainTimeoutSecs: 300
-  # -- Must exceed drainTimeoutSecs plus about 20 s to upload recordings. The chart refuses a smaller value.
+  # -- Must exceed drainTimeoutSecs plus about 20 s to upload recordings. The chart refuses a value at or below drainTimeoutSecs; the 20 s margin is up to you.
   terminationGracePeriodSeconds: 330
   # -- Prefix of each worker's name. REQUIRED.
   namePrefix: ""
@@ -170,5 +180,7 @@ workerDefaults:
   nodeSelector: {}
   # -- Pod annotations, e.g. prometheus.io/scrape, /port (the admin port) and /path: /metrics.
   podAnnotations: {}
+  # -- Extra pod labels, e.g. azure.workload.identity/use: "true" on AKS.
+  podLabels: {}
   # -- Tolerations.
   tolerations: []

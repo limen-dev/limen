@@ -61,6 +61,11 @@ pub async fn replay(
             "the replay window is 1 to {MAX_DAYS} days"
         )));
     }
+    if !crate::retention::covers(state.config.activity_retention, days) {
+        return Err(Status::failed_precondition(format!(
+            "the last {days} days of activity are not all kept (--activity-retention); replay fewer days"
+        )));
+    }
     state.limits.check_replay(who.username)?;
     // Recorded before the replay runs: one that can't be audited doesn't happen.
     let context = || Context {

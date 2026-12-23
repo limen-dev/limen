@@ -16,9 +16,10 @@ use std::collections::BTreeMap;
 
 use limen_audit::{Context, EventKind};
 use limen_ca::verify::ComponentIdentity;
-use limen_policy::discovery::{DiscoveryDoc, Found, Proposal, Source, propose};
+use limen_policy::discovery::{ALL_REGIONS, DiscoveryDoc, Found, Proposal, Source, propose};
 use limen_proto::v1::{
-    DiscoveredInfo, DiscoveredItem, ReportDiscoveryRequest, ReportDiscoveryResponse,
+    DiscoveredInfo, DiscoveredItem, ReportDiscoveryRequest, ReportDiscoveryResponse, ScanError,
+    ScanStatus,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -115,6 +116,12 @@ pub fn shown_digest<'a>(
     digest(&json!([name, kind, labels, target]))
 }
 
+/// What `announced` holds once an admin rejects the change it was announced
+/// for, so the same change is not raised again on the next scan.
+fn rejected(digest: &str) -> String {
+    format!("rejected:{digest}")
+}
+
 fn digest(v: &Value) -> String {
     use std::fmt::Write as _;
     Sha256::digest(v.to_string().as_bytes())
@@ -137,7 +144,17 @@ fn changes(accepted: &Value, new: &Proposal) -> Vec<String> {
         ));
     }
     if accepted["spec"] != new.spec {
-        out.push(format!("target changed to {}", new.target));
+        // The product alone (after an upgrade that learned to tell them apart) isn't a new target.
+        let section = new.kind.as_str();
+        let engine = &new.spec[section]["engine"];
+        let mut same = accepted["spec"].clone();
+        if same[section].is_object() && !engine.is_null() {
+            same[section]["engine"] = engine.clone();
+        }
+        out.push(match engine.as_str() {
+            Some(engine) if same == new.spec => format!("server is {engine}"),
+            _ => format!("target changed to {}", new.target),
+        });
     }
     let old: BTreeMap<String, String> =
         serde_json::from_value(accepted["labels"].clone()).unwrap_or_default();
@@ -294,7 +311,8 @@ pub async fn report(
     for scope in &req.complete {
         let matcher = i32::try_from(scope.matcher).unwrap_or(i32::MAX);
         if usize::try_from(scope.matcher).map_or(true, |m| m >= doc.spec.matchers.len())
-            || !doc.spec.regions.contains(&scope.region)
+            || !(doc.spec.covers_region(&scope.region)
+                || (scope.region == ALL_REGIONS && doc.spec.all_regions()))
         {
             continue;
         }
@@ -302,7 +320,7 @@ pub async fn report(
             "SELECT ",
             cols!(),
             " FROM discovered_resources
-              WHERE document = $1 AND matcher = $2 AND account = $3 AND region = $4
+              WHERE document = $1 AND matcher = $2 AND account = $3 AND (region = $4 OR $4 = 'all')
                 AND NOT (key = ANY($5)) FOR UPDATE"
         ))
         .bind(&doc.metadata.name)
@@ -342,12 +360,13 @@ pub async fn report(
                     state,
                     EventKind::ResourceStale,
                     None,
-                    json!({ "key": row.key, "resource": name, "document": doc.metadata.name, "missed_cycles": missed, "was": row.state }),
+                    json!({ "key": row.key, "resource": name, "document": doc.metadata.name, "origin": "discovered", "missed_cycles": missed, "was": row.state }),
                 )
                 .await?;
             }
         }
     }
+    record_scan(&mut tx, &doc.metadata.name, &worker.id, kept, &req.errors).await?;
     tx.commit()
         .await
         .map_err(|e| internal("committing a discovery report", e))?;
@@ -359,6 +378,102 @@ pub async fn report(
         accepted: kept,
         dropped,
     })
+}
+
+/// Most failures kept for one scan.
+const MAX_SCAN_ERRORS: usize = 50;
+
+/// Remember how the scan went. The text comes from a worker and from the
+/// cloud's answers, so it is kept short and on one line.
+async fn record_scan(
+    tx: &mut Transaction<'_, Postgres>,
+    document: &str,
+    worker: &str,
+    found: u32,
+    errors: &[ScanError],
+) -> Result<(), Status> {
+    let clean = |s: &str, max: usize| -> String {
+        s.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(max)
+            .collect()
+    };
+    let errors: Vec<Value> = errors
+        .iter()
+        .take(MAX_SCAN_ERRORS)
+        .map(|e| {
+            json!({
+                "account": clean(&e.account, 64),
+                "region": clean(&e.region, 64),
+                "source": clean(&e.source, 32),
+                "message": clean(&e.message, 500),
+            })
+        })
+        .collect();
+    sqlx::query(
+        "INSERT INTO discovery_scans (document, worker, found, errors) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (document, worker) DO UPDATE
+           SET scanned_at = now(), found = EXCLUDED.found, errors = EXCLUDED.errors",
+    )
+    .bind(document)
+    .bind(worker)
+    .bind(i32::try_from(found).unwrap_or(i32::MAX))
+    .bind(Value::Array(errors))
+    .execute(&mut **tx)
+    .await
+    .map(|_| ())
+    .map_err(|e| internal("recording a scan", e))
+}
+
+/// The last scan of each document in policy, by each worker that still runs
+/// it: one its selector no longer picks says nothing about the account now.
+pub async fn scans(state: &AppState) -> Result<Vec<ScanStatus>, Status> {
+    let rows = sqlx::query(
+        "SELECT s.document, s.worker, s.scanned_at, s.found, s.errors, c.labels
+           FROM discovery_scans s LEFT JOIN components c ON c.id = s.worker
+          ORDER BY s.document, s.worker",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| internal("listing scans", e))?;
+    let base = state.policy.base();
+    let mut out = Vec::new();
+    for r in &rows {
+        let read = || -> Result<ScanStatus, sqlx::Error> {
+            let errors: Value = r.try_get("errors")?;
+            let text = |e: &Value, k: &str| e[k].as_str().unwrap_or_default().to_owned();
+            Ok(ScanStatus {
+                document: r.try_get("document")?,
+                worker: r.try_get("worker")?,
+                scanned_at_unix: unix(r.try_get("scanned_at")?),
+                found: u32::try_from(r.try_get::<i32, _>("found")?).unwrap_or(0),
+                errors: errors
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|e| ScanError {
+                        account: text(e, "account"),
+                        region: text(e, "region"),
+                        source: text(e, "source"),
+                        message: text(e, "message"),
+                    })
+                    .collect(),
+            })
+        };
+        let s = read().map_err(|e| internal("reading a scan", e))?;
+        // A worker no longer enrolled keeps its scan until the daily sweep.
+        let labels: Option<BTreeMap<String, String>> = r
+            .try_get::<Option<Value>, _>("labels")
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_value(v).ok());
+        if base.policy.discovery().any(|d| {
+            d.metadata.name == s.document && labels.as_ref().is_none_or(|l| d.spec.worker_runs(l))
+        }) {
+            out.push(s);
+        }
+    }
+    Ok(out)
 }
 
 fn display_name(row: &Row) -> String {
@@ -466,7 +581,7 @@ async fn upsert(
             EventKind::ResourceDiscovered,
             None,
             json!({
-                "key": key, "resource": proposal.name, "document": doc.metadata.name,
+                "key": key, "resource": proposal.name, "document": doc.metadata.name, "origin": "discovered",
                 "source": found.source.as_str(), "kind": proposal.kind.as_str(),
                 "labels": proposal.labels, "worker_id": worker_id,
                 "blockers": proposal.blockers,
@@ -481,43 +596,50 @@ async fn upsert(
     let proposal_json = serde_json::to_value(&proposal).map_err(|e| internal("encoding", e))?;
 
     // Which state it is in after this sighting.
-    let (state_now, change_pending, announced, auto_apply) =
-        match (row.state.as_str(), &row.accepted) {
-            ("rejected", _) => ("rejected", false, row.announced.clone(), None),
-            ("pending", _) | ("stale", None) => ("pending", false, row.announced.clone(), None),
-            (_, Some(accepted)) => {
-                let diff = changes(accepted, &proposal);
-                if diff.is_empty() {
-                    ("accepted", false, None, None)
-                } else if auto_acceptable(doc, accepted, &proposal) {
-                    ("accepted", false, None, Some(accepted_view(&proposal)))
-                } else {
-                    let d = digest(&proposal_json);
-                    if row.announced.as_deref() != Some(d.as_str()) {
-                        audit(
+    let (state_now, change_pending, announced, auto_apply) = match (
+        row.state.as_str(),
+        &row.accepted,
+    ) {
+        ("rejected", _) => ("rejected", false, row.announced.clone(), None),
+        ("pending", _) | ("stale", None) => ("pending", false, row.announced.clone(), None),
+        (_, Some(accepted)) => {
+            let diff = changes(accepted, &proposal);
+            if diff.is_empty() {
+                ("accepted", false, None, None)
+            } else if auto_acceptable(doc, accepted, &proposal) {
+                ("accepted", false, None, Some(accepted_view(&proposal)))
+            } else if row.announced.as_deref() == Some(rejected(&digest(&proposal_json)).as_str()) {
+                // An admin refused this very change: it stays refused,
+                // as a rejected new resource does. A different change
+                // has another digest and is raised again.
+                ("accepted", false, row.announced.clone(), None)
+            } else {
+                let d = digest(&proposal_json);
+                if row.announced.as_deref() != Some(d.as_str()) {
+                    audit(
                         state,
                         EventKind::ResourceRelabel,
                         None,
                         json!({
-                            "key": key, "resource": accepted["name"], "document": doc.metadata.name,
+                            "key": key, "resource": accepted["name"], "document": doc.metadata.name, "origin": "discovered",
                             "changes": diff, "auto": false, "worker_id": worker_id,
                         }),
                     )
                     .await?;
-                        metrics::counter!("limen_discovered_resources_changes_total").increment(1);
-                    }
-                    ("accepted", true, Some(d), None)
+                    metrics::counter!("limen_discovered_resources_changes_total").increment(1);
                 }
+                ("accepted", true, Some(d), None)
             }
-            _ => ("pending", false, row.announced.clone(), None),
-        };
+        }
+        _ => ("pending", false, row.announced.clone(), None),
+    };
     if let (Some(_), Some(old)) = (&auto_apply, &row.accepted) {
         audit(
             state,
             EventKind::ResourceRelabel,
             None,
             json!({
-                "key": key, "resource": old["name"], "document": doc.metadata.name,
+                "key": key, "resource": old["name"], "document": doc.metadata.name, "origin": "discovered",
                 "changes": changes(old, &proposal), "auto": true, "worker_id": worker_id,
             }),
         )
@@ -558,7 +680,16 @@ fn info(row: &Row) -> DiscoveredInfo {
         (Some(a), Some(p)) if row.change_pending => changes(a, p),
         _ => Vec::new(),
     };
+    let shown = p
+        .as_ref()
+        .map(|p| shown_digest(&p.name, p.kind.as_str(), &p.labels, &p.target))
+        .unwrap_or_default();
+    let product = p.as_ref().map_or("", |p| {
+        serde_json::from_value::<limen_policy::model::ResourceSpec>(p.spec.clone())
+            .map_or(p.kind.as_str(), |spec| spec.product())
+    });
     DiscoveredInfo {
+        product: product.to_owned(),
         key: row.key.clone(),
         document: row.document.clone(),
         source: row.source.clone(),
@@ -590,17 +721,21 @@ fn info(row: &Row) -> DiscoveredInfo {
         accepted_name,
         accepted_by: row.accepted_by.clone().unwrap_or_default(),
         reported_by: row.reported_by.clone(),
+        shown,
     }
 }
 
-pub async fn list(db: &Db, filter: &str) -> Result<Vec<DiscoveredInfo>, Status> {
+/// Of one document, or of all when `document` is empty.
+pub async fn list(db: &Db, filter: &str, document: &str) -> Result<Vec<DiscoveredInfo>, Status> {
     let rows = sqlx::query(concat!(
         "SELECT ",
         cols!(),
         " FROM discovered_resources WHERE ($1 = '' OR state = $1 OR ($1 = 'changed' AND change_pending))
+            AND ($2 = '' OR document = $2)
           ORDER BY (state = 'pending' OR change_pending) DESC, last_seen_at DESC LIMIT 1000"
     ))
     .bind(filter)
+    .bind(document)
     .fetch_all(db)
     .await
     .map_err(|e| internal("listing discovered resources", e))?;
@@ -608,6 +743,19 @@ pub async fn list(db: &Db, filter: &str) -> Result<Vec<DiscoveredInfo>, Status> 
         .map(|r| row_from(r).map(|r| info(&r)))
         .collect::<Result<_, _>>()
         .map_err(|e| internal("reading discovered resources", e))
+}
+
+/// For each document, how many resources it found and how many of them wait
+/// for an admin.
+pub async fn counts(db: &Db) -> Result<BTreeMap<String, (i64, i64)>, Status> {
+    sqlx::query_as::<_, (String, i64, i64)>(
+        "SELECT document, count(*), count(*) FILTER (WHERE state = 'pending' OR change_pending)
+           FROM discovered_resources GROUP BY document",
+    )
+    .fetch_all(db)
+    .await
+    .map(|v| v.into_iter().map(|(d, n, w)| (d, (n, w))).collect())
+    .map_err(|e| internal("counting discovered resources", e))
 }
 
 /// Accept or reject a discovered resource, or the change waiting on one.
@@ -724,6 +872,8 @@ pub async fn review(
         sqlx::query(
             "UPDATE discovered_resources SET
                state = CASE WHEN change_pending AND accepted IS NOT NULL THEN state ELSE 'rejected' END,
+               announced = CASE WHEN change_pending AND accepted IS NOT NULL AND announced IS NOT NULL
+                                THEN 'rejected:' || announced ELSE announced END,
                change_pending = false,
                reviewed_by = $2, reviewed_at = now(), review_note = $3 WHERE key = $1",
         )
@@ -739,7 +889,7 @@ pub async fn review(
         EventKind::ResourceReview,
         Some(admin),
         json!({
-            "key": key, "resource": proposal.name, "document": row.document,
+            "key": key, "resource": proposal.name, "document": row.document, "origin": "discovered",
             "action": if accept { "accept" } else { "reject" },
             "was": row.state, "change": row.change_pending, "note": note, "via": via,
         }),
@@ -856,15 +1006,31 @@ pub async fn sweep(state: &AppState) -> Result<(), Status> {
             state,
             EventKind::ResourceStale,
             None,
-            json!({ "key": row.key, "resource": name, "document": row.document, "removed": true }),
+            json!({ "key": row.key, "resource": name, "document": row.document, "origin": "discovered", "removed": true }),
         )
         .await?;
+        // ADR-0056: an accepted resource that is gone for good is a deletion
+        // in the change history. One that was never accepted never existed.
+        if row.accepted.is_some() {
+            audit(
+                state,
+                EventKind::ResourceDeleted,
+                None,
+                json!({ "key": row.key, "resource": name, "document": row.document, "origin": "discovered" }),
+            )
+            .await?;
+        }
         sqlx::query("DELETE FROM discovered_resources WHERE key = $1 AND state = 'stale'")
             .bind(&row.key)
             .execute(&state.db)
             .await
             .map_err(|e| internal("removing a stale resource", e))?;
     }
+    // A worker that stopped scanning says nothing about the account any more.
+    sqlx::query("DELETE FROM discovery_scans WHERE scanned_at < now() - interval '1 day'")
+        .execute(&state.db)
+        .await
+        .map_err(|e| internal("forgetting old scans", e))?;
     let counts =
         sqlx::query("SELECT state, count(*) AS n FROM discovered_resources GROUP BY state")
             .fetch_all(&state.db)
@@ -880,4 +1046,27 @@ pub async fn sweep(state: &AppState) -> Result<(), Status> {
         metrics::gauge!("limen_discovered_resources", "state" => s).set(n as f64);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod change_tests {
+    use super::*;
+
+    #[test]
+    fn learning_the_product_is_not_a_new_target() {
+        let proposal = |spec: Value| Proposal {
+            name: "sessions".into(),
+            labels: BTreeMap::new(),
+            kind: limen_core::resource::ResourceKind::Redis,
+            target: "c:6379".into(),
+            spec: json!({ "redis": spec }),
+            blockers: Vec::new(),
+        };
+        let accepted = accepted_view(&proposal(json!({ "endpoint": "c:6379" })));
+        let same = proposal(json!({ "endpoint": "c:6379", "engine": "valkey" }));
+        assert_eq!(changes(&accepted, &same), ["server is valkey"]);
+        let moved = proposal(json!({ "endpoint": "d:6379", "engine": "valkey" }));
+        assert_eq!(changes(&accepted, &moved), ["target changed to c:6379"]);
+        assert_eq!(changes(&accepted_view(&same), &same), Vec::<String>::new());
+    }
 }

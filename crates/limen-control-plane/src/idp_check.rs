@@ -200,6 +200,19 @@ async fn claim_due(db: &Db, interval: Duration) -> Result<Vec<Tracked>, sqlx::Er
     .collect()
 }
 
+/// Whether the same person has a later login that is still being checked.
+async fn has_newer_login(db: &Db, t: &Tracked) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM idp_logins n JOIN idp_logins t ON t.login_id = $1
+             WHERE lower(n.username) = lower(t.username)
+               AND n.created_at > t.created_at AND n.expires_at > now())",
+    )
+    .bind(&t.login_id)
+    .fetch_one(db)
+    .await
+}
+
 async fn forget(db: &Db, login_id: &str) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM idp_logins WHERE login_id = $1")
         .bind(login_id)
@@ -452,6 +465,26 @@ pub fn lost(before: &BTreeSet<String>, after: &BTreeSet<String>) -> Vec<String> 
     before.difference(after).cloned().collect()
 }
 
+/// Browser sessions are not tracked logins and keep the roles of their
+/// sign-in: end those of `username` that hold a role `groups` no longer give.
+async fn end_console_sessions_beyond(
+    state: &AppState,
+    username: &str,
+    groups: &[String],
+    reason: &str,
+) {
+    let keep: Vec<String> = roles_of(state, groups).into_iter().collect();
+    match crate::console::store::delete_console_sessions_beyond(&state.db, username, &keep).await {
+        Ok(0) => {}
+        Ok(n) => {
+            tracing::info!(user = %username, sessions = n, reason, "ended console sessions that held a role the user lost");
+        }
+        Err(e) => {
+            tracing::error!(error = %e, user = %username, reason, "couldn't end the console sessions of a user who lost a role");
+        }
+    }
+}
+
 /// End a login, audited first: if the event cannot be written the login
 /// stays and the next check tries again.
 async fn end_login(state: &AppState, t: &Tracked, reason: &str, deactivated: bool) {
@@ -528,6 +561,10 @@ pub async fn end_logins_of(
     new_groups: Option<&[String]>,
     reason: &str,
 ) -> usize {
+    // A deactivation (`new_groups == None`) locks, and a lock ends them all.
+    if let Some(now) = new_groups {
+        end_console_sessions_beyond(state, username, now, reason).await;
+    }
     let rows = sqlx::query(
         "SELECT login_id, username, refresh_token, groups, expires_at, last_ok_at
          FROM idp_logins WHERE lower(username) = lower($1)",
@@ -658,6 +695,82 @@ async fn check_failed(state: &AppState, t: &Tracked, why: &str) {
     let _ = set_status(&state.db, &t.username, "check_failed").await;
 }
 
+/// What the last people checked got for an answer.
+#[derive(Debug, PartialEq, Eq)]
+struct Recent {
+    refused: i64,
+    checked: i64,
+    /// The brake is already on: someone was held for it.
+    held: bool,
+}
+
+/// The newest answers about people other than `username`, at most
+/// `4 * limit - 1` of them (`username` makes the last one). `within` is the
+/// longest a login lives: in a small team the first refusals must still count
+/// at the last one's every check, or the brake would wear off. In a larger
+/// one, newer answers push them out. An IdP that couldn't be asked is no
+/// answer.
+async fn recent_answers(
+    db: &Db,
+    username: &str,
+    limit: u32,
+    within: Duration,
+) -> Result<Recent, sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT count(*) FILTER (WHERE idp_status IN ('refused', 'offboarded')) AS refused,
+                count(*) AS checked, COALESCE(bool_or(idp_status = 'refused'), false) AS held
+         FROM (SELECT idp_status FROM users
+               WHERE actor_type = 'user' AND lower(username) <> lower($1)
+                 AND idp_status IN ('ok', 'groups_missing', 'refused', 'offboarded')
+                 AND idp_checked_at > now() - make_interval(secs => $2)
+               ORDER BY idp_checked_at DESC LIMIT $3) recent",
+    )
+    .bind(username)
+    .bind(within.as_secs_f64())
+    .bind(i64::from(limit) * 4 - 1)
+    .fetch_one(db)
+    .await?;
+    Ok(Recent {
+        refused: row.try_get("refused")?,
+        checked: row.try_get("checked")?,
+        held: row.try_get("held")?,
+    })
+}
+
+/// The brake (ADR-0061): too many people were refused at once to believe they
+/// all left. This one stays signed in and is asked about again; one alert is
+/// raised when it starts. A person who really left can't sign in again (the
+/// IdP decides that), and their login still ends when it expires.
+async fn hold(state: &AppState, t: &Tracked, why: &str, recent: &Recent) {
+    metrics::counter!("limen_idp_checks_total", "outcome" => "held").increment(1);
+    let (refused, checked) = (recent.refused + 1, recent.checked + 1);
+    tracing::error!(user = %t.username, why, refused, checked, "the identity provider refused many people at once; not locking them");
+    if !recent.held {
+        let _ = state
+            .audit
+            .emit(
+                EventKind::IdpCheckFailed,
+                Context {
+                    user: Some(t.username.clone()),
+                    session_id: None,
+                },
+                json!({ "login_id": t.login_id, "kind": "mass_refusal",
+                        "refused": refused, "checked": checked,
+                        "limit": state.config.idp_mass_refusal,
+                        "reason": format!("the identity provider refused {refused} of the last {checked} people checked, so nobody else is locked until that stops; the last answer was {why}") }),
+            )
+            .await;
+    }
+    let _ = sqlx::query(
+        "UPDATE idp_logins SET next_check_at = now() + make_interval(secs => $2) WHERE login_id = $1",
+    )
+    .bind(&t.login_id)
+    .bind(jittered_secs(state.config.idp_check_interval))
+    .execute(&state.db)
+    .await;
+    let _ = set_status(&state.db, &t.username, "refused").await;
+}
+
 /// Check one login.
 async fn check_one(state: &AppState, idp: &Idp, key: &[u8; 32], t: Tracked) {
     let Some(token) = open(key, &t.login_id, &t.refresh_token) else {
@@ -669,13 +782,41 @@ async fn check_one(state: &AppState, idp: &Idp, key: &[u8; 32], t: Tracked) {
     match idp.refresh(state, token.expose()).await {
         Answer::Refused(why) => {
             metrics::counter!("limen_idp_checks_total", "outcome" => "refused").increment(1);
-            end_login(
-                state,
-                &t,
-                &format!("the identity provider refused the session ({why})"),
-                true,
-            )
-            .await;
+            let newer = match has_newer_login(&state.db, &t).await {
+                Ok(newer) => newer,
+                Err(e) => {
+                    tracing::error!(error = %e, user = %t.username, "looking for a newer login failed; not ending this one yet");
+                    return;
+                }
+            };
+            // An IdP may keep one refresh token per person and client (Dex
+            // does), so signing in again elsewhere uses up the older login's.
+            // Only the newest login's refusal says the person is gone. That
+            // login keeps its own schedule (so within one interval): making it
+            // due now could redeem a token another replica is redeeming.
+            let limit = state.config.idp_mass_refusal;
+            if !newer && limit > 0 {
+                match recent_answers(&state.db, &t.username, limit, state.config.max_cert_ttl).await
+                {
+                    Ok(recent) if recent.refused + 1 >= i64::from(limit) => {
+                        hold(state, &t, &why, &recent).await;
+                        return;
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::error!(error = %e, user = %t.username, "counting recent refusals failed; not ending this login yet");
+                        return;
+                    }
+                }
+            }
+            let reason = if newer {
+                format!(
+                    "the identity provider refused the session ({why}); they have signed in again since, so they are not locked"
+                )
+            } else {
+                format!("the identity provider refused the session ({why})")
+            };
+            end_login(state, &t, &reason, !newer).await;
         }
         Answer::Unreachable(why) => check_failed(state, &t, &why).await,
         Answer::Valid {
@@ -732,6 +873,13 @@ async fn check_one(state: &AppState, idp: &Idp, key: &[u8; 32], t: Tracked) {
                             if !gone.is_empty() {
                                 metrics::counter!("limen_idp_checks_total", "outcome" => "roles_lost")
                                     .increment(1);
+                                end_console_sessions_beyond(
+                                    state,
+                                    &t.username,
+                                    &id.groups,
+                                    "the identity provider changed their groups",
+                                )
+                                .await;
                                 end_login(
                                     state,
                                     &t,

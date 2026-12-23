@@ -38,7 +38,7 @@ workers:
 Values without a default fail the install with a message naming them: the OIDC issuer and client id, the audit bucket and the four KMS key ids (in `controlPlaneDefaults`), and the `namePrefix` and `dnsNames` of proxies and the `namePrefix` of workers. `ci-values.yaml` is a complete example with three worker groups and two proxy groups.
 
 - Grace periods default to the drain times plus margin; a worker group refuses a grace period at or below its drain time.
-- `podAnnotations` on a group adds pod annotations, for example `prometheus.io/scrape`, `prometheus.io/port` (the admin port: 3081, 3444 or 3090) and `prometheus.io/path: /metrics`. Scaling, replacing and upgrading copies: [scale-out runbook](../../../docs/runbooks/scale-out.md).
+- `podAnnotations` on a group adds pod annotations, for example `prometheus.io/scrape`, `prometheus.io/port` (the admin port: 3081, 3444 or 3090) and `prometheus.io/path: /metrics`. Scaling, replacing and upgrading copies: [scale-out runbook](../../../docs/guides/scale-out.md).
 - Pods run as the images' nonroot uid with `fsGroup: 65532`, so the control plane's spool volume is writable; change `podSecurityContext` or `securityContext` per group if your cluster's policy needs it.
 - A worker's `proxy` and a proxy's `controlPlane` must name a group that exists; a typo fails the install.
 - On EKS, put the IAM role for KMS and S3 on a control plane's service account with `serviceAccount.annotations`.
@@ -63,8 +63,11 @@ Values without a default fail the install with a message naming them: the OIDC i
 | controlPlaneDefaults.terminationGracePeriodSeconds | int | `45` | Must exceed drainTimeout by enough to finish the drain and the handoff. |
 | controlPlaneDefaults.oidc.issuer | string | `""` | OIDC issuer URL. REQUIRED. |
 | controlPlaneDefaults.oidc.clientId | string | `""` | OIDC client id. REQUIRED. |
-| controlPlaneDefaults.auditS3Bucket | string | `""` | Audit S3 bucket name. REQUIRED. |
-| controlPlaneDefaults.kms | object | `{"internalCaKey":"","sshHostCaKey":"","sshUserCaKey":"","userCaKey":""}` | ARNs of the four KMS signing keys of the KMS CA backend (ADR-0020). |
+| controlPlaneDefaults.auditS3Bucket | string | `""` | S3 bucket for the audit trail and recordings. Exactly one of this, auditGcsBucket and auditAzureContainer is REQUIRED. |
+| controlPlaneDefaults.auditGcsBucket | string | `""` | Cloud Storage bucket for the audit trail and recordings, instead of S3. |
+| controlPlaneDefaults.auditAzureContainer | string | `""` | Azure Blob Storage container for the audit trail and recordings, instead of S3: `<storage account>/<container>`. |
+| controlPlaneDefaults.caBackend | string | `"kms"` | Where the CA keys are: `kms` (AWS KMS), `gcp-kms` (Google Cloud KMS) or `azure-key-vault`. |
+| controlPlaneDefaults.kms | object | `{"internalCaKey":"","sshHostCaKey":"","sshUserCaKey":"","userCaKey":""}` | The four CA signing keys. AWS KMS: key ARNs. Google Cloud KMS: key version resource names. Azure Key Vault: key version URLs. |
 | controlPlaneDefaults.databaseSecret | string | `""` | Secret with the database URL. Empty uses existingSecrets.database. |
 | controlPlaneDefaults.spool.size | string | `"10Gi"` | Size of the volume that holds the audit spool (`durable` mode). |
 | controlPlaneDefaults.spool.storageClassName | string | `""` | Storage class of that volume. Empty uses the cluster default. |
@@ -75,12 +78,13 @@ Values without a default fail the install with a message naming them: the OIDC i
 | controlPlaneDefaults.securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}` | Container security context. |
 | controlPlaneDefaults.nodeSelector | object | `{}` | Node selector. |
 | controlPlaneDefaults.podAnnotations | object | `{}` | Pod annotations, e.g. prometheus.io/scrape, /port (the admin port) and /path: /metrics. |
+| controlPlaneDefaults.podLabels | object | `{}` | Extra pod labels. On AKS, azure.workload.identity/use: "true" is needed for Key Vault and Blob Storage. |
 | controlPlaneDefaults.tolerations | list | `[]` | Tolerations. |
-| controlPlaneDefaults.serviceAccount | object | `{"annotations":{},"create":true}` | Service account. Annotate it with the IRSA role for KMS and S3. |
+| controlPlaneDefaults.serviceAccount | object | `{"annotations":{},"create":true}` | Service account. Annotate it with the IRSA role (EKS), iam.gke.io/gcp-service-account (GKE) or azure.workload.identity/client-id (AKS). |
 | proxies | object | `{}` | Proxy groups, by key. One Deployment and LoadBalancer Service per entry. REQUIRED unless you run no proxy. |
 | proxyDefaults.replicas | int | `3` | Replicas per group. |
 | proxyDefaults.drainTimeoutSecs | int | `20` | How long a proxy drains on SIGTERM (LIMEN_DRAIN_TIMEOUT_SECS). |
-| proxyDefaults.terminationGracePeriodSeconds | int | `40` | Must exceed drainTimeoutSecs. |
+| proxyDefaults.terminationGracePeriodSeconds | int | `40` | Must exceed drainTimeoutSecs plus the 10 s final audit flush (the spool is on an emptyDir, so what isn't shipped by then is lost). |
 | proxyDefaults.namePrefix | string | `""` | Prefix of each proxy's name; the join token must approve it. REQUIRED. |
 | proxyDefaults.dnsNames | string | `""` | Public DNS name(s) of the load balancer, comma separated. REQUIRED. |
 | proxyDefaults.controlPlane | string | `""` | Key of the control plane group to dial. Empty uses the first. |
@@ -101,8 +105,9 @@ Values without a default fail the install with a message naming them: the OIDC i
 | workers | object | `{}` | Worker groups, by key. One Deployment per entry. REQUIRED unless you run no worker. |
 | workerDefaults.replicas | int | `3` | Replicas per group. |
 | workerDefaults.maxSessions | int | `200` | Sessions a worker accepts at once (LIMEN_MAX_SESSIONS). |
+| workerDefaults.maxRecordingBytes | string | `"1073741824"` | The most one session's recording may take on disk, in bytes (LIMEN_MAX_RECORDING_BYTES). The session ends there. |
 | workerDefaults.drainTimeoutSecs | int | `300` | How long a worker lets open sessions finish on SIGTERM (LIMEN_DRAIN_TIMEOUT_SECS). |
-| workerDefaults.terminationGracePeriodSeconds | int | `330` | Must exceed drainTimeoutSecs plus about 20 s to upload recordings. The chart refuses a smaller value. |
+| workerDefaults.terminationGracePeriodSeconds | int | `330` | Must exceed drainTimeoutSecs plus about 20 s to upload recordings. The chart refuses a value at or below drainTimeoutSecs; the 20 s margin is up to you. |
 | workerDefaults.namePrefix | string | `""` | Prefix of each worker's name. REQUIRED. |
 | workerDefaults.proxy | string | `""` | Key of the proxy group to dial. Empty uses the first. |
 | workerDefaults.proxyAddr | string | `""` | Overrides proxy: host:port. |
@@ -116,6 +121,7 @@ Values without a default fail the install with a message naming them: the OIDC i
 | workerDefaults.securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}` | Container security context. |
 | workerDefaults.nodeSelector | object | `{}` | Node selector. |
 | workerDefaults.podAnnotations | object | `{}` | Pod annotations, e.g. prometheus.io/scrape, /port (the admin port) and /path: /metrics. |
+| workerDefaults.podLabels | object | `{}` | Extra pod labels, e.g. azure.workload.identity/use: "true" on AKS. |
 | workerDefaults.tolerations | list | `[]` | Tolerations. |
 
 ----------------------------------------------

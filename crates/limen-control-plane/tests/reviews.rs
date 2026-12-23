@@ -93,12 +93,16 @@ impl Rig {
     }
 
     async fn start(&self) -> String {
+        self.start_with("Q4", 30).await
+    }
+
+    async fn start_with(&self, name: &str, override_days: u32) -> String {
         self.c()
             .start_review(forwarded(
                 StartReviewRequest {
-                    name: "Q4".into(),
+                    name: name.into(),
                     due_days: 14,
-                    override_days: 30,
+                    override_days,
                 },
                 Some(&self.admin),
             ))
@@ -217,6 +221,14 @@ async fn certifying_and_flagging_and_what_a_flag_does() {
         .execute(&r.h.state.db)
         .await
         .expect("session");
+    // The same person, recorded under another spelling: a flag ends it too.
+    let other_case = uuid::Uuid::now_v7();
+    sqlx::query("INSERT INTO sessions (session_id, username, resource, started_at) VALUES ($1, $2, 'web-1', now())")
+        .bind(other_case)
+        .bind(ONCALL.to_uppercase())
+        .execute(&r.h.state.db)
+        .await
+        .expect("session");
     assert_eq!(
         ResourcesClient::new(r.ch.clone())
             .list_resources(forwarded(ListResourcesRequest {}, Some(&r.oncall)))
@@ -228,6 +240,16 @@ async fn certifying_and_flagging_and_what_a_flag_does() {
         1
     );
 
+    let websocket = uuid::Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO web_requests (request_id, request_event_id, at, username, resource, host, method, path, status, outcome)
+         VALUES ($1, $1, now(), $2, 'web-1', 'h', 'GET', '/', 101, 'websocket_upgrade')",
+    )
+    .bind(websocket)
+    .bind(ONCALL.to_uppercase())
+    .execute(&r.h.state.db)
+    .await
+    .expect("websocket");
     let flagged = r
         .decide(&r.admin, &ops, false, "left the team")
         .await
@@ -271,6 +293,16 @@ async fn certifying_and_flagging_and_what_a_flag_does() {
             .killed_sessions
             .contains(&session.to_string())
     );
+    assert!(
+        snap.restrictions
+            .killed_sessions
+            .contains(&other_case.to_string())
+            && snap
+                .restrictions
+                .killed_sessions
+                .contains(&websocket.to_string()),
+        "a flag ends the person's sessions whatever the case of their name"
+    );
 
     // It can't be decided twice, and the dba lead's item is theirs alone.
     assert_eq!(
@@ -300,6 +332,36 @@ async fn certifying_and_flagging_and_what_a_flag_does() {
     ] {
         assert!(kinds.contains(&want), "{want:?}");
     }
+}
+
+/// A later review with a shorter override must not cut short a longer one
+/// that is still in force: flagging again never gives access back sooner.
+#[tokio::test]
+async fn a_second_flag_never_shortens_an_override() {
+    let Some(r) = rig().await else { return };
+    let long = r.start_with("yearly", 365).await;
+    let ops = Rig::find(&r.items(&r.admin, &long).await, ONCALL, "ops")
+        .id
+        .clone();
+    r.decide(&r.admin, &ops, false, "left the team")
+        .await
+        .expect("flag");
+    let short = r.start_with("weekly", 7).await;
+    let ops = Rig::find(&r.items(&r.admin, &short).await, ONCALL, "ops")
+        .id
+        .clone();
+    r.decide(&r.admin, &ops, false, "still gone")
+        .await
+        .expect("flag again");
+    let days: f64 = sqlx::query_scalar(
+        "SELECT (EXTRACT(EPOCH FROM expires_at - now()) / 86400)::float8 FROM access_denies
+         WHERE lower(username) = lower($1) AND role = 'ops' AND lifted_at IS NULL",
+    )
+    .bind(ONCALL)
+    .fetch_one(&r.h.state.db)
+    .await
+    .expect("override");
+    assert!(days > 360.0, "the override was cut to {days} days");
 }
 
 #[tokio::test]

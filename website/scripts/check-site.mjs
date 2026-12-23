@@ -17,18 +17,16 @@ const walk = (dir) =>
   });
 const pages = walk(dist).filter((f) => f.endsWith('.html'));
 
-// 1. Every guide and runbook in docs/ is published.
-for (const [src, out] of [['docs/guides', 'docs/guides'], ['docs/runbooks', 'docs/runbooks']]) {
-  for (const f of readdirSync(join(repo, src)).filter((f) => f.endsWith('.md') && f !== 'README.md')) {
-    if (!existsSync(join(dist, out, f.slice(0, -3), 'index.html'))) fail(`${src}/${f} is not on the site`);
-  }
-}
-
-// 1b. Every guide is in the sidebar. Publishing a page nobody can navigate to is how the SCIM guide went unlisted.
-// (Runbooks and decision records are generated into the sidebar, so only the guides are listed by hand.)
+// 1. Every guide and operator runbook in docs/ is published and in the sidebar. Publishing a page nobody can navigate
+// to is how the SCIM guide went unlisted. Runbooks for people working on Limen itself stay in the repository.
+const maintainers = ['README.md', 'ci-runners.md', 'console-testing.md', 'releasing.md', 'website-publishing.md'];
 const sidebar = readFileSync(join(site, 'astro.config.mjs'), 'utf8');
-for (const f of readdirSync(join(repo, 'docs/guides')).filter((f) => f.endsWith('.md') && f !== 'README.md')) {
-  if (!sidebar.includes(`'docs/guides/${f.slice(0, -3)}'`)) fail(`docs/guides/${f} is not in the sidebar (website/astro.config.mjs)`);
+for (const dir of ['docs/guides', 'docs/runbooks']) {
+  for (const f of readdirSync(join(repo, dir)).filter((f) => f.endsWith('.md') && !maintainers.includes(f))) {
+    const page = `${dir}/${f.slice(0, -3)}`;
+    if (!existsSync(join(dist, page, 'index.html'))) fail(`${page}.md is not on the site`);
+    if (!sidebar.includes(`'${page}'`)) fail(`${page}.md is not in the sidebar (website/astro.config.mjs)`);
+  }
 }
 
 // 2. No page loads anything from another origin (fonts, scripts, styles, images, frames).
@@ -45,9 +43,16 @@ for (const file of pages) {
 const home = readFileSync(join(dist, 'index.html'), 'utf8');
 if (!/unverified/i.test(home)) fail('the homepage no longer says anything is unverified');
 if (!/not yet been verified against real AWS/i.test(home)) fail('the homepage lost its statement about real-service verification');
-for (const banned of [/access receipts?/i, /more secure than/i, /\bSOC ?2 compliant\b/i, /\bAI agents?\b/i]) {
+for (const banned of [/access receipts?/i, /more secure than/i, /\bSOC ?2 compliant\b/i]) {
   if (banned.test(home)) fail(`the homepage makes a claim ADR-0031 forbids: ${banned}`);
 }
+
+// Agents lead the page (ADR-0031), so it must also say what is missing for them: the trail names the login an agent uses,
+// not the agent, and marking sessions by agent and approval per action (ADR-0032) are not built.
+if (!/with a real AI agent runtime/i.test(home)) fail('the homepage no longer says agents are unverified with a real runtime');
+if (!/id="agents"[\s\S]*Planned, not built[\s\S]*approval for single risky actions/.test(home) || !/the trail names the login, not the agent/.test(home)) fail('the homepage no longer labels the planned agent features');
+
+if (/zero trust/i.test(home) && !/doesn.{1,6}t check the health of the device/i.test(home)) fail('the homepage says zero trust without saying that device health is not checked');
 
 // 3b. Every console screenshot the homepage points at is published, in both themes.
 const shots = [...home.matchAll(/data-(?:dark|light)="([^"]*?(console\/[^/"]+\.jpg))"/g)];

@@ -42,6 +42,9 @@ spec:
   template:
     metadata:
       labels: {{ include "limen.labels" $ref | nindent 8 }}
+        {{- with $c.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- with $c.podAnnotations }}
       annotations: {{ toYaml . | nindent 8 }}
       {{- end }}
@@ -50,7 +53,14 @@ spec:
       serviceAccountName: {{ $name }}
       {{- end }}
       {{- include "limen.pullSecrets" $ | nindent 6 }}
-      {{- if and (hasSuffix "s" (toString $c.drainTimeout)) (le (int $c.terminationGracePeriodSeconds) (int (trimSuffix "s" (toString $c.drainTimeout)))) }}
+      {{- /* LIMEN_DRAIN_TIMEOUT takes s, m or h (limen_core::duration::parse_short): compare in seconds. */}}
+      {{- $drain := toString $c.drainTimeout }}
+      {{- if not (regexMatch "^[0-9]+[smh]$" $drain) }}
+      {{- fail "controlPlanes.<key>.drainTimeout must be a whole number and s, m or h, such as 20s" }}
+      {{- end }}
+      {{- $unit := regexFind "[smh]$" $drain }}
+      {{- $drainSecs := mul (atoi (trimSuffix $unit $drain)) (get (dict "s" 1 "m" 60 "h" 3600) $unit) }}
+      {{- if le (int $c.terminationGracePeriodSeconds) (int $drainSecs) }}
       {{- fail "controlPlanes.<key>.terminationGracePeriodSeconds must exceed drainTimeout" }}
       {{- end }}
       terminationGracePeriodSeconds: {{ $c.terminationGracePeriodSeconds }}
@@ -93,7 +103,8 @@ spec:
             # The public CA certificates are written here; copy internal-ca.pem
             # out once for the proxies and workers (see README.md).
             - { name: LIMEN_CA_EXPORT_DIR, value: /var/lib/limen/ca-public }
-            - { name: LIMEN_CA_BACKEND, value: kms }
+            {{- if not (has $c.caBackend (list "kms" "gcp-kms" "azure-key-vault")) }}{{ fail "controlPlanes.<key>.caBackend must be kms, gcp-kms or azure-key-vault" }}{{ end }}
+            - { name: LIMEN_CA_BACKEND, value: {{ $c.caBackend }} }
             - { name: LIMEN_KMS_INTERNAL_CA_KEY, value: {{ required "controlPlanes.<key>.kms.internalCaKey is required" $kms.internalCaKey | quote }} }
             - { name: LIMEN_KMS_USER_CA_KEY, value: {{ required "controlPlanes.<key>.kms.userCaKey is required" $kms.userCaKey | quote }} }
             - { name: LIMEN_KMS_SSH_USER_CA_KEY, value: {{ required "controlPlanes.<key>.kms.sshUserCaKey is required" $kms.sshUserCaKey | quote }} }
@@ -102,7 +113,12 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ $c.databaseSecret | default $.Values.existingSecrets.database | quote }}, key: url } }
             - { name: LIMEN_OIDC_ISSUER, value: {{ required "controlPlanes.<key>.oidc.issuer is required" $c.oidc.issuer | quote }} }
             - { name: LIMEN_OIDC_CLIENT_ID, value: {{ required "controlPlanes.<key>.oidc.clientId is required" $c.oidc.clientId | quote }} }
-            - { name: LIMEN_AUDIT_S3_BUCKET, value: {{ required "controlPlanes.<key>.auditS3Bucket is required" $c.auditS3Bucket | quote }} }
+            {{- $stores := list }}
+            {{- range list (list "LIMEN_AUDIT_S3_BUCKET" $c.auditS3Bucket) (list "LIMEN_AUDIT_GCS_BUCKET" $c.auditGcsBucket) (list "LIMEN_AUDIT_AZURE_CONTAINER" $c.auditAzureContainer) }}
+            {{- if index . 1 }}{{ $stores = append $stores . }}{{ end }}
+            {{- end }}
+            {{- if ne (len $stores) 1 }}{{ fail "set exactly one of controlPlanes.<key>.auditS3Bucket, auditGcsBucket and auditAzureContainer" }}{{ end }}
+            - { name: {{ index $stores 0 0 }}, value: {{ index $stores 0 1 | quote }} }
             {{- with $c.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

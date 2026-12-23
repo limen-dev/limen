@@ -5,8 +5,10 @@
 use askama::Template;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use limen_policy::origin::Origin;
 use time::OffsetDateTime;
 
+use super::pages::spec_kind;
 use super::store::{SessionRow, UserRow};
 use super::{Auth, html};
 
@@ -23,6 +25,8 @@ pub struct Chrome {
     pub sees_access: bool,
     pub sees_reviews: bool,
     pub sees_changes: bool,
+    /// Discovered resources waiting for an admin.
+    pub clouds_waiting: i64,
     pub csrf: String,
     /// This page can be saved as a view (and the viewer may open the page).
     pub saveable: bool,
@@ -49,6 +53,7 @@ impl Chrome {
             sees_access: auth.sees_access,
             sees_reviews: auth.sees_reviews,
             sees_changes: auth.sees_changes,
+            clouds_waiting: auth.clouds_waiting,
             csrf: auth.csrf.clone(),
             // The script shows the control only where the address is exactly one of these pages.
             saveable: matches!(active, "resources" | "sessions" | "audit" | "dashboards"),
@@ -87,6 +92,8 @@ pub fn kind_icon(kind: &str) -> (&'static str, &'static str) {
         "postgres" | "postgresql" => ("k-postgres", "k-postgres"),
         "mysql" => ("k-mysql", "k-mysql"),
         "redis" => ("k-redis", "k-redis"),
+        "valkey" => ("g-cache", "k-valkey"),
+        "mariadb" => ("g-db", "k-mariadb"),
         "kubernetes" | "kube" | "kubectl" => ("k-kubernetes", "k-kubernetes"),
         "redshift" => ("warehouse", "k-redshift"),
         "mongodb" => ("k-mongodb", "k-mongodb"),
@@ -98,6 +105,16 @@ pub fn kind_icon(kind: &str) -> (&'static str, &'static str) {
         "tcp" => ("network", "k-tcp"),
         _ => ("database", "k-other"),
     }
+}
+
+/// The labels to show in a list: Limen's own (`limen.io/*`) are on the resource's page.
+#[must_use]
+pub fn own_labels(labels: impl IntoIterator<Item = (String, String)>) -> Vec<String> {
+    labels
+        .into_iter()
+        .filter(|(k, _)| !k.starts_with("limen.io/"))
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect()
 }
 
 /// A group of audit event kinds, shown as a tab and as the icon beside each event.
@@ -168,7 +185,7 @@ pub const CATEGORIES: [Category; 10] = [
         label: "Admin",
         icon: "shield-check",
         kclass: "k-admin",
-        kinds: "policy.*,component.*,join_token.*,worker.*,user.*",
+        kinds: "policy.*,resource.*,component.*,join_token.*,worker.*,user.*",
     },
 ];
 
@@ -456,7 +473,7 @@ pub struct SessionView {
     pub is_mongo: bool,
     /// An `OpenSearch` or Elasticsearch session: no recording, but audited requests.
     pub is_search: bool,
-    /// A browser web request: no recording, but an audited request/response.
+    /// One login's requests to a web app: the page lists them.
     pub is_web: bool,
     /// A `RabbitMQ` or Kafka session: no recording, but audited operations.
     pub is_broker: bool,
@@ -473,6 +490,20 @@ pub struct SessionView {
     pub bot: bool,
     pub ci: Vec<Fact>,
     pub run_url: Option<String>,
+}
+
+impl SessionView {
+    /// A session with the icon of the resource it was on, as `policy` describes it now.
+    #[must_use]
+    pub fn new(s: &SessionRow, policy: &limen_policy::Policy) -> Self {
+        let mut view = Self::from(s);
+        if let Some(r) = s.resource.as_deref().and_then(|name| policy.resource(name))
+            && spec_kind(&r.spec) == view.kind
+        {
+            (view.icon, view.kclass) = kind_icon(r.spec.product());
+        }
+        view
+    }
 }
 
 impl From<&SessionRow> for SessionView {
@@ -744,6 +775,10 @@ pub fn idp_check_text(
             "warn",
         ),
         "offboarded" => (format!("ended by the IdP {}", time_text(checked)), "bad"),
+        "refused" => (
+            "refused along with many others: not locked, asked again".into(),
+            "warn",
+        ),
         _ => ("not checked: no refresh token".into(), ""),
     }
 }
@@ -843,7 +878,8 @@ pub fn card_connect(kind: &str, name: &str, principals: &[String]) -> CardConnec
 pub struct FavouriteResource {
     pub name: String,
     pub path: String,
-    pub kind: String,
+    /// The kind as people read it.
+    pub product: &'static str,
     pub icon: &'static str,
     pub kclass: &'static str,
     /// `None` for an admin who can see the resource but has no principal on it.
@@ -855,7 +891,8 @@ pub struct FavouriteResource {
 pub struct RecentResource {
     pub name: String,
     pub path: String,
-    pub kind: String,
+    /// The kind as people read it.
+    pub product: &'static str,
     pub icon: &'static str,
     pub kclass: &'static str,
     pub connect: CardConnect,
@@ -867,6 +904,8 @@ pub struct ResourceView {
     pub path: String,
     pub connect: Connect,
     pub kind: String,
+    /// The kind as people read it.
+    pub product: &'static str,
     pub icon: &'static str,
     pub kclass: &'static str,
     pub labels: Vec<String>,
@@ -1112,7 +1151,7 @@ pub struct UsersPage {
 pub struct UserFilter {
     pub group: String,
     pub role: String,
-    /// `ok`, `unchecked`, `check_failed`, `offboarded` or `locked`.
+    /// `ok`, `unchecked`, `check_failed`, `refused`, `offboarded` or `locked`.
     pub status: String,
     /// `enabled`, `disabled`, `disabled_idp` or `disabled_admin`. A disabled
     /// person is a locked one; the lock's author says who disabled them.
@@ -1593,6 +1632,16 @@ pub struct KindTab {
     pub current: bool,
 }
 
+/// One choice of the provider filter.
+pub struct CloudTab {
+    pub href: String,
+    pub name: &'static str,
+    /// The provider, when the tab is one: its logo is the `c-*` icon.
+    pub logo: Option<&'static str>,
+    pub count: usize,
+    pub current: bool,
+}
+
 /// A `key=value` label that links to the resources page filtered by it.
 pub struct LabelLink {
     pub text: String,
@@ -1617,8 +1666,15 @@ impl Stamp {
 
 pub struct ResourceRow {
     pub name: String,
+    /// The cloud and service it is in, where that is known.
+    pub origin: Option<Origin>,
+    /// Where discovery found it, and the account with it for the tooltip.
+    pub region: String,
+    pub place: String,
     pub path: String,
     pub kind: String,
+    /// The kind as people read it: `valkey` for a `redis` resource that is one, and so on.
+    pub product: &'static str,
     pub icon: &'static str,
     pub kclass: &'static str,
     pub labels: Vec<String>,
@@ -1660,6 +1716,8 @@ pub struct SortOption {
 #[template(path = "resources.html")]
 pub struct ResourcesPage {
     pub chrome: Chrome,
+    pub clouds: Vec<CloudTab>,
+    pub cloud_value: String,
     pub kinds: Vec<KindTab>,
     pub all_selected: bool,
     pub all_href: String,
@@ -1707,8 +1765,19 @@ pub struct DetailTab {
 
 #[derive(Template)]
 #[template(path = "resource.html")]
+#[allow(clippy::struct_excessive_bools)] // independent facts for one page
 pub struct ResourcePage {
     pub chrome: Chrome,
+    pub notice: Option<String>,
+    /// Admins: the latest connection test (ADR-0059).
+    pub test: Option<super::connection_test::TestView>,
+    /// The console owns it, so the guided form can edit it.
+    pub editable: bool,
+    /// The name as one URL segment.
+    pub path: String,
+    pub origin: Option<Origin>,
+    /// Discovered resources: the account and region they were found in.
+    pub place: String,
     /// The viewer can ask for this resource (ADR-0025).
     pub can_request: bool,
     /// Who can reach it, for admins and auditors (ADR-0028).
@@ -1720,6 +1789,7 @@ pub struct ResourcePage {
     pub builder: Option<super::connect_builder::Builder>,
     pub name: String,
     pub kind: String,
+    pub product: &'static str,
     pub icon: &'static str,
     pub kclass: &'static str,
     pub labels: Vec<String>,
@@ -1739,6 +1809,8 @@ pub struct ResourcePage {
     pub live: Vec<LiveSession>,
     pub sessions_href: String,
     pub audit_href: Option<String>,
+    /// Created, deleted, relabelled and reviewed events for this resource.
+    pub history_href: Option<String>,
     /// The viewer marked this resource as a favourite.
     pub starred: bool,
     /// Where to come back to after changing a favourite.
@@ -1912,6 +1984,8 @@ mod category_tests {
             ("web.websocket", "Web"),
             ("kube.request", "Kubernetes"),
             ("policy.change", "Admin"),
+            ("resource.created", "Admin"),
+            ("resource.stale", "Admin"),
             ("user.lock", "Admin"),
             ("worker.enroll", "Admin"),
         ] {
@@ -2001,6 +2075,7 @@ mod user_filter_tests {
         );
         assert_eq!(idp_check_text("check_failed", None, false).1, "warn");
         assert_eq!(idp_check_text("offboarded", None, false).1, "bad");
+        assert_eq!(idp_check_text("refused", None, false).1, "warn");
         assert_eq!(idp_check_text("ok", None, false).1, "ok");
         assert_eq!(idp_check_text("ok", None, true).0, "not applicable");
     }
@@ -2158,5 +2233,40 @@ mod resource_ui_tests {
         let t = time::macros::datetime!(2026-11-13 12:30:05 +2);
         assert_eq!(iso_text(Some(t)), "2026-11-13T10:30:05Z");
         assert_eq!(iso_text(None), "");
+    }
+}
+
+#[cfg(test)]
+mod logo_tests {
+    use limen_core::resource::ResourceKind;
+    use limen_policy::discovery::Source;
+    use limen_policy::origin::Origin;
+
+    fn drawn(id: &str) -> bool {
+        include_str!("../../assets/icons.svg").contains(&format!("<symbol id=\"{id}\""))
+    }
+
+    #[test]
+    fn every_kind_and_product_has_an_icon() {
+        for kind in ResourceKind::ALL {
+            let (icon, _) = super::kind_icon(kind.as_str());
+            assert!(icon != "database" && drawn(icon), "{kind:?}: {icon}");
+        }
+        assert_eq!(super::kind_icon("valkey").0, "g-cache");
+        assert_eq!(super::kind_icon("mariadb").0, "g-db");
+        assert!(drawn("g-cache") && drawn("g-db"));
+    }
+
+    /// One generic icon per type of service, the same for every cloud.
+    #[test]
+    fn every_cloud_service_has_a_generic_icon() {
+        for source in Source::ALL {
+            let origin = Origin::from(source);
+            let icon = origin.icon();
+            assert!(icon.starts_with("g-") && drawn(icon), "{origin}: {icon}");
+        }
+        let same = |a: Source, b: Source| Origin::from(a).icon() == Origin::from(b).icon();
+        assert!(same(Source::Rds, Source::CloudSql) && same(Source::Rds, Source::AzureDatabase));
+        assert!(same(Source::Eks, Source::Gke) && same(Source::Eks, Source::Aks));
     }
 }

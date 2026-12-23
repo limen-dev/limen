@@ -375,6 +375,13 @@ projection_ready() {
     grep -q '[1-9]'
 }
 wait_for "console web request projection" projection_ready
+# One session per login and app, however many requests (ADR-0062).
+grouped="$("${compose[@]}" exec -T postgres psql -U limen -d limen -Atqc \
+  "SELECT (SELECT count(*) FROM web_requests WHERE resource = 'web-demo') > count(*)
+          AND count(*) = count(DISTINCT login_id) AND count(*) > 0
+   FROM sessions WHERE kind = 'web' AND resource = 'web-demo'")"
+[ "$grouped" = t ] || fail "web requests should be grouped into one session per login"
+pass "web requests are one console session per login and app"
 python3 - "$state/control-plane.jsonl" <<'PY'
 import json
 import pathlib

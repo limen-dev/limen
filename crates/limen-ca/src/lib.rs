@@ -1,11 +1,13 @@
 //! Certificate authority.
 //!
 //! Every CA private key sits behind [`Signer`], so the same issuance code runs
-//! against a local file key in development and AWS KMS in production
-//! (ADR-0007). Identities are encoded as URI SANs (see
+//! against a local file key in development and AWS KMS, Google Cloud KMS or
+//! Azure Key Vault in production (ADR-0007, ADR-0057). Identities are encoded as URI SANs (see
 //! [`limen_core::identity`]) and can be verified offline with [`verify`].
 
 pub mod authority;
+#[cfg(feature = "cloud-kms")]
+pub mod cloud;
 #[cfg(feature = "kms")]
 pub mod kms;
 pub mod signer;

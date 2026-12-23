@@ -51,21 +51,57 @@ impl SharedClientConfig {
 /// that DNS started returning since the last one. When it resolves to several
 /// addresses they are tried in random order, so clients spread over them,
 /// falling through to the next address when one fails.
+///
+/// The TLS handshake gets [`HANDSHAKE_TIMEOUT`]: a peer that accepts the
+/// connection but never answers (a wedged server, a load balancer holding a
+/// connection to a dead backend) fails the dial instead of hanging it, so
+/// callers that loop on `dial` (the worker's tunnels) back off and redial.
 pub async fn dial(
     addr: &str,
     server_name: &str,
     config: Arc<ClientConfig>,
 ) -> std::io::Result<TlsStream<TcpStream>> {
-    let name = ServerName::try_from(server_name.to_owned())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    let tcp = connect_in_order(&shuffled(resolve(addr).await?)).await?;
-    tcp.set_nodelay(true)?;
-    TlsConnector::from(config).connect(name, tcp).await
+    dial_within(addr, server_name, config, HANDSHAKE_TIMEOUT).await
 }
 
+async fn dial_within(
+    addr: &str,
+    server_name: &str,
+    config: Arc<ClientConfig>,
+    handshake: Duration,
+) -> std::io::Result<TlsStream<TcpStream>> {
+    let name = ServerName::try_from(server_name.to_owned())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let tcp = connect_in_order(
+        &shuffled(resolve(addr).await?),
+        ATTEMPT_TIMEOUT,
+        CONNECT_TIMEOUT,
+        TcpStream::connect,
+    )
+    .await?;
+    tcp.set_nodelay(true)?;
+    tokio::time::timeout(handshake, TlsConnector::from(config).connect(name, tcp))
+        .await
+        .unwrap_or_else(|_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the TLS handshake did not finish in time",
+            ))
+        })
+}
+
+/// How long the TLS handshake may take once TCP is connected.
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How long one address may take to accept before the next one is tried.
-/// The last address gets the caller's whole budget.
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long the last (or only) address may take to accept. It gets longer
+/// than [`ATTEMPT_TIMEOUT`] because nothing comes after it, but it is still
+/// bounded: an address that drops SYNs would otherwise hold the dial for the
+/// kernel's whole retry schedule (about two minutes on Linux), and callers
+/// that loop on `dial` would neither back off nor re-resolve in that time.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Resolve `addr` (`host:port`), honouring test overrides.
 async fn resolve(addr: &str) -> std::io::Result<Vec<SocketAddr>> {
@@ -82,19 +118,28 @@ fn shuffled(mut addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
     addrs
 }
 
-/// Connect to the first of `addrs` that accepts. Returns the last error when
-/// none does.
-async fn connect_in_order(addrs: &[SocketAddr]) -> std::io::Result<TcpStream> {
+/// Connect to the first of `addrs` that accepts, giving each `attempt` and
+/// the last one `last_attempt`. Returns the last error when none does.
+async fn connect_in_order<T, F, Fut>(
+    addrs: &[SocketAddr],
+    attempt: Duration,
+    last_attempt: Duration,
+    connect: F,
+) -> std::io::Result<T>
+where
+    F: Fn(SocketAddr) -> Fut,
+    Fut: Future<Output = std::io::Result<T>>,
+{
     let mut last = None;
     for (i, addr) in addrs.iter().enumerate() {
-        let attempt = TcpStream::connect(addr);
-        let result = if i + 1 == addrs.len() {
-            attempt.await
+        let budget = if i + 1 == addrs.len() {
+            last_attempt
         } else {
-            tokio::time::timeout(ATTEMPT_TIMEOUT, attempt)
-                .await
-                .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
+            attempt
         };
+        let result = tokio::time::timeout(budget, connect(*addr))
+            .await
+            .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()));
         match result {
             Ok(tcp) => return Ok(tcp),
             Err(e) => {
@@ -318,18 +363,90 @@ mod tests {
             let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
             l.local_addr().expect("addr")
         };
-        let tcp = connect_in_order(&[dead_addr, live_addr])
-            .await
-            .expect("falls through");
+        let tcp = connect_in_order(
+            &[dead_addr, live_addr],
+            ATTEMPT_TIMEOUT,
+            CONNECT_TIMEOUT,
+            TcpStream::connect,
+        )
+        .await
+        .expect("falls through");
         assert_eq!(tcp.peer_addr().expect("peer"), live_addr);
-        let err = connect_in_order(&[dead_addr])
-            .await
-            .expect_err("nothing listens");
+        let err = connect_in_order(
+            &[dead_addr],
+            ATTEMPT_TIMEOUT,
+            CONNECT_TIMEOUT,
+            TcpStream::connect,
+        )
+        .await
+        .expect_err("nothing listens");
         assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused);
         assert!(
-            connect_in_order(&[]).await.is_err(),
+            connect_in_order(&[], ATTEMPT_TIMEOUT, CONNECT_TIMEOUT, TcpStream::connect)
+                .await
+                .is_err(),
             "no address is an error"
         );
+    }
+
+    #[tokio::test]
+    async fn an_only_address_that_never_accepts_times_out() {
+        // An address that drops SYNs: the connect never finishes.
+        let blackhole = |_| std::future::pending::<std::io::Result<()>>();
+        let only = SocketAddr::from(([192, 0, 2, 1], 3080));
+        let started = std::time::Instant::now();
+        let err = connect_in_order(
+            &[only],
+            Duration::from_secs(60),
+            Duration::from_millis(100),
+            blackhole,
+        )
+        .await
+        .expect_err("a silent address is an error, not a hang");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        // Every earlier address gets the per-attempt budget, the last its own.
+        let started = std::time::Instant::now();
+        let err = connect_in_order(
+            &[only, only],
+            Duration::from_millis(100),
+            Duration::from_millis(100),
+            blackhole,
+        )
+        .await
+        .expect_err("still an error");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn a_peer_that_never_answers_the_handshake_fails_the_dial() {
+        let silent = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = silent.local_addr().expect("addr");
+        // Accept and hold the connection, never sending a byte back.
+        let held = tokio::spawn(async move {
+            let (conn, _) = silent.accept().await.expect("accept");
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(conn);
+        });
+        let key = rcgen::KeyPair::generate().expect("key");
+        let ca = rcgen::CertificateParams::new(vec!["localhost".into()])
+            .expect("params")
+            .self_signed(&key)
+            .expect("cert");
+        let config = crate::tls::client_config(&[ca.der().clone()], None, &[]).expect("config");
+        let started = std::time::Instant::now();
+        let err = dial_within(
+            &addr.to_string(),
+            "localhost",
+            Arc::new(config),
+            Duration::from_millis(200),
+        )
+        .await
+        .expect_err("a silent peer is an error, not a hang");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        held.abort();
     }
 
     #[test]

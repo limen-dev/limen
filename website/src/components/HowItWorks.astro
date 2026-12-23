@@ -1,0 +1,58 @@
+---
+// The picture on "How it works". HTML rather than an image, so it follows the theme, its text can be read and
+// searched, and it stacks on a phone. It says nothing the page doesn't also say in words.
+---
+
+<figure class="hiw not-content" aria-label="How a connection flows through Limen">
+  <div class="path">
+    <div class="box"><b>You</b><span>CLI or browser</span></div>
+    <div class="link"><span>signed in</span></div>
+    <div class="box limen"><b>Proxy</b><span>the one public address</span></div>
+    <div class="link back"><span>worker dials out</span></div>
+    <div class="private">
+      <p>Your private network</p>
+      <div class="box limen"><b>Worker</b><span>connects and records</span></div>
+      <div class="link"><span>signs in for you</span></div>
+      <div class="box"><b>Your server</b><span>or database, cluster, app</span></div>
+    </div>
+  </div>
+  <div class="plane">
+    <b>Control plane</b>
+    <span>signs people in</span><span>holds policy</span><span>issues certificates</span><span>keeps the audit trail</span>
+  </div>
+  <figcaption>Your session travels from you to your server. The worker opens the connection to the proxy, so nothing in your network has to accept one.</figcaption>
+</figure>
+
+<style>
+  .hiw { margin: 1.75rem 0; padding: 1.25rem; border: 1px solid var(--lm-line); border-radius: var(--lm-radius); background: var(--lm-surface); color: var(--lm-text); container-type: inline-size; }
+  .path, .private { display: flex; align-items: center; }
+  .path { align-items: stretch; }
+  .path > .box, .path > .link { align-self: center; }
+  .private { position: relative; flex: 2.6; padding: 2.1rem 0.8rem; border: 1px dashed var(--lm-line-strong); border-radius: 12px; }
+  .private p { position: absolute; top: 0.55rem; left: 0.85rem; margin: 0; font-size: 0.75rem; color: var(--lm-muted); }
+  .box { flex: 1 1 0; min-width: 0; display: grid; gap: 0.2rem; padding: 0.75rem 0.6rem; border: 1px solid var(--lm-line-strong); border-radius: 10px; background: var(--lm-surface-2); text-align: center; line-height: 1.3; }
+  .box b { font-size: 0.95rem; }
+  .box span { font-size: 0.75rem; color: var(--lm-text-dim); }
+  .limen { border-color: var(--lm-accent); }
+  .link { position: relative; flex: 0 0 4.6rem; display: grid; justify-items: center; font-size: 0.7rem; line-height: 1.2; color: var(--lm-text-dim); text-align: center; padding: 0 0.35rem 0.55rem; min-height: 3.4rem; align-content: end; }
+  .link::before { content: ''; position: absolute; left: 0.3rem; right: 0.3rem; bottom: 0; height: 2px; background: var(--lm-accent); }
+  .link::after { content: ''; position: absolute; right: 0.3rem; bottom: -3px; width: 8px; height: 8px; border: solid var(--lm-accent); border-width: 2px 2px 0 0; transform: rotate(45deg); }
+  .link { transform: translateY(-50%); }
+  .back::after { right: auto; left: 0.3rem; transform: rotate(-135deg); }
+  .plane { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; align-items: baseline; margin-top: 0.9rem; padding: 0.75rem 0.9rem; border: 1px solid var(--lm-accent); border-radius: 10px; background: var(--lm-surface-2); }
+  .plane span { font-size: 0.8rem; color: var(--lm-text-dim); }
+  figcaption { margin-top: 0.9rem; font-size: 0.82rem; color: var(--lm-muted); }
+
+  @container (max-width: 40rem) {
+    .path, .private { flex-direction: column; align-items: stretch; }
+    .path > .box, .path > .link { align-self: stretch; }
+    .box { flex: none; }
+    .link, .back { flex: none; transform: none; min-height: 2.6rem; padding: 0 0 0 1.25rem; justify-self: center; justify-content: center; align-content: center; }
+    .link::before { left: 50%; right: auto; top: 0.3rem; bottom: 0.3rem; width: 2px; height: auto; }
+    .link::after { left: calc(50% - 3px); right: auto; bottom: 0.35rem; transform: rotate(135deg); }
+    .back::after { bottom: auto; top: 0.35rem; transform: rotate(-45deg); }
+    .link span { position: absolute; top: 50%; left: calc(50% + 0.9rem); transform: translateY(-50%); text-align: left; }
+    .private { padding-bottom: 0.9rem; }
+    .plane { display: grid; }
+  }
+</style>

@@ -38,7 +38,7 @@ workers:
 Values without a default fail the install with a message naming them: the OIDC issuer and client id, the audit bucket and the four KMS key ids (in `controlPlaneDefaults`), and the `namePrefix` and `dnsNames` of proxies and the `namePrefix` of workers. `ci-values.yaml` is a complete example with three worker groups and two proxy groups.
 
 - Grace periods default to the drain times plus margin; a worker group refuses a grace period at or below its drain time.
-- `podAnnotations` on a group adds pod annotations, for example `prometheus.io/scrape`, `prometheus.io/port` (the admin port: 3081, 3444 or 3090) and `prometheus.io/path: /metrics`. Scaling, replacing and upgrading copies: [scale-out runbook](../../../docs/runbooks/scale-out.md).
+- `podAnnotations` on a group adds pod annotations, for example `prometheus.io/scrape`, `prometheus.io/port` (the admin port: 3081, 3444 or 3090) and `prometheus.io/path: /metrics`. Scaling, replacing and upgrading copies: [scale-out runbook](../../../docs/guides/scale-out.md).
 - Pods run as the images' nonroot uid with `fsGroup: 65532`, so the control plane's spool volume is writable; change `podSecurityContext` or `securityContext` per group if your cluster's policy needs it.
 - A worker's `proxy` and a proxy's `controlPlane` must name a group that exists; a typo fails the install.
 - On EKS, put the IAM role for KMS and S3 on a control plane's service account with `serviceAccount.annotations`.

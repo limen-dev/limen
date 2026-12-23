@@ -1,88 +1,85 @@
 # RabbitMQ and Kafka
 
-Connect with any AMQP 0-9-1 client (pika, amqplib, Bunny, the Java client) or Kafka client (librdkafka, `kcat`, the Java client, franz-go). You never see a password: the worker logs in as the broker user your role names, checks every operation against your role, and audits it. Message bodies and record values are never read into the audit trail. Design: [ADR-0037](../adr/0037-messaging-access.md).
+Limen gives your RabbitMQ or Kafka client a local address that needs no password. Every operation is checked against your role and audited. Message contents never are.
 
-## RabbitMQ and Amazon MQ
+> **Unverified:** not tested with Amazon MQ, MSK, Event Hubs or Google Managed Kafka.
+
+## Connect to RabbitMQ
 
 ```sh
-limen mq connect events-rabbit-staging        # user picked from policy when there's only one
-# Listening for events-rabbit-staging as consumer.
+limen mq connect events-rabbit-staging
 # Run: amqp://limen:limen@127.0.0.1:51234/%2F
 ```
 
-Point your client at that URL. Any user name and password work (some libraries insist on one); Limen ignores them. Each connection is its own audited session, and the console shows one run's connections as one row ("3 connections") listing all their operations. The command also holds one idle session open while it listens (it checked your access at start-up); it carries no traffic, isn't counted, and keeps the run shown as active between connections.
+Point any AMQP 0-9-1 client at that URL. The user name and password in it are ignored. `--user` picks the broker user and `--vhost` the virtual host.
 
-`--user` picks the broker user when policy allows several, `--listen 127.0.0.1:5673` fixes the port (loopback only), `--vhost` changes the vhost in the printed URL. The client chooses the real vhost; your role limits it.
+## Connect to Kafka
 
-A role grants broker users with limits shaped like RabbitMQ's own permissions:
+```sh
+limen kafka connect events-kafka-staging --brokers 4
+kcat -b 127.0.0.1:51234 -L
+```
+
+Use the address as your bootstrap server, with `security.protocol=PLAINTEXT`. `--brokers` must be at least the number of brokers in the cluster (default 8, at most 64). A client that connects and then hangs usually means it is too low.
+
+## Add a broker
+
+```yaml
+kind: resource
+version: v1
+metadata: { name: events-kafka-staging, labels: { env: staging } }
+spec:
+  kafka:
+    endpoint: "kafka-1.internal:9092"
+    sasl: scram-sha-512                # none | plain | scram-sha-256 | scram-sha-512 | aws-msk-iam
+    # hosts: ["*.kafka.example.com"]   # brokers outside the endpoint's domain
+  worker_selector: { pool: staging }
+```
+
+Give the worker the CA and the logins:
+
+```sh
+limen-worker ... --broker-ca-file /etc/limen/broker-ca.pem \
+                 --broker-credentials-file /etc/limen/broker-credentials.json
+```
+
+```json
+{ "events-rabbit-staging": { "consumer": "password" },
+  "events-kafka-staging":  { "consumer": "password" } }
+```
+
+For mutual TLS, give a login as `{ "password": "…", "client_cert_file": "/c.pem", "client_key_file": "/k.pem" }`. TLS is on by default; `tls: false` is for local brokers.
+
+The worker takes its login to every Kafka broker the cluster names, so it only follows brokers in the endpoint's own domain. List `hosts` for any others, and when many customers share the domain, such as `amazonaws.com`. For managed Kafka, see [AWS](cloud-aws.md#kafka), [Google Cloud](cloud-google.md#kafka) and [Azure](cloud-azure.md#kafka).
+
+## Limit what a role can do
 
 ```yaml
 - resources: { kind: [rabbitmq], labels: { env: [staging] } }
   mq:
     users: [consumer]
-    vhosts: ["/", "orders"]        # default: only "/"
-    classes: [read]                # read | write | configure. Default: read and write
-    names: ["orders.*"]            # exchange and queue name patterns. Default: any name
-```
-
-- **read** consumes, gets, acknowledges. **write** publishes (to the default exchange the routing key is the queue, so that name is checked). **configure** declares, deletes, binds and purges exchanges and queues.
-- As in RabbitMQ, a queue declared with `x-dead-letter-exchange`, or an exchange with `alternate-exchange`, also needs **write** on that exchange (otherwise a role could route messages where it may not publish). A passive declare ("does this exist?") needs any one class on the name.
-- `*` never opens the broker's own `amq.rabbitmq.*` names. Direct reply-to (`amq.rabbitmq.reply-to`) and server-named queues your own session declared always work.
-- A refused operation closes **that channel** with `403 ACCESS_REFUSED` (as RabbitMQ does for permission errors); other channels and the connection carry on. An unknown vhost is refused when the connection opens.
-- Not supported: AMQP 1.0, Streams, MQTT, STOMP (clients offering them are told what is supported) and Amazon MQ IAM sign-in (use a broker user whose password the worker holds). The management UI and API are [web apps](web-apps.md).
-
-## Kafka and MSK
-
-```sh
-limen kafka connect events-kafka-staging --brokers 4
-# Listening for events-kafka-staging as consumer (4 broker slots).
-# Run: kcat -b 127.0.0.1:51234 -L
-```
-
-Use `127.0.0.1:51234` as the bootstrap server with `security.protocol=PLAINTEXT`. Kafka clients connect to every broker at its advertised address, so the command opens one more loopback listener per broker slot (`--brokers N`, default 8, at most 64) and the worker rewrites advertised addresses to those ports. A cluster with more brokers than slots is refused with a message saying so. The worker takes its login to the broker it dials, so it only dials a host in the same domain as `endpoint` (an address stays in its /16) unless the resource lists `hosts` under `kafka` (exact names, `*.suffix` patterns, IP literals); a broker outside that is refused with a message naming `kafka.hosts`. An `endpoint` of two labels, such as `kafka.corp`, shares no domain below the top level, so the worker follows only to names under it (`b-2.kafka.corp`) unless `hosts` says more. The same goes for an `endpoint` directly under a cloud domain every customer shares, such as `myns.servicebus.windows.net` or `ec2-…compute-1.amazonaws.com`: another tenant's hosts sit there too, so list `hosts`. If the CLI's ports change, restart the command and your client.
-
-```yaml
+    vhosts: ["/"]                  # default: only "/"
+    classes: [read]                # read | write | configure; default read and write
+    names: ["orders.*"]            # exchanges and queues; default any
 - resources: { kind: [kafka], labels: { env: [staging] } }
   kafka:
     users: [consumer]
-    classes: [read]                # read | write | admin. Default: read
-    topics: ["orders.*"]           # default: any topic that isn't internal
-    groups: ["dev-*"]              # consumer groups. Default: any
+    classes: [read]                # read | write | admin; default read
+    topics: ["orders.*"]           # default: any that isn't internal
+    groups: ["dev-*"]              # consumer groups; default any
 ```
 
-- **read**: fetch, offsets, consumer groups, metadata. **write**: produce. **admin**: create and delete topics (including automatic creation).
-- A request naming topics your role doesn't reach is cut down to the ones it does; the rest get `TOPIC_AUTHORIZATION_FAILED`, like broker ACLs. A group you can't use gets `GROUP_AUTHORIZATION_FAILED`.
-- `Metadata` lists only topics your role reaches. Internal topics (`__consumer_offsets`) need a pattern starting with `_`.
-- **API versions** are pinned to what the worker reads (non-flexible encodings): Produce 3–8, Fetch 4–11, Metadata 1–8, plus the group, offset and topic APIs in the ADR. The worker answers `ApiVersions` itself so clients negotiate down; the Java and librdkafka clients do this unaided. **Transactions, ACL and config changes, partition reassignment and other administration APIs are unavailable.**
-- The worker logs in with SASL `PLAIN`, `SCRAM-SHA-256`, `SCRAM-SHA-512`, `AWS_MSK_IAM` (**unverified** against MSK), or nothing (mutual TLS or an open listener). Set `sasl:` on the resource.
-
-## Configuring the worker
-
-```sh
-limen-worker ... \
-  --broker-credentials-file /etc/limen/broker-credentials.json \
-  --broker-ca-file /etc/limen/aws-ca-bundle.pem        # for TLS targets (Amazon MQ, MSK)
-```
-
-```json
-{ "events-rabbit-staging": { "consumer": "password" },
-  "events-kafka-staging":  { "consumer": "password",
-                             "svc": { "password": "…", "client_cert_file": "/c.pem", "client_key_file": "/k.pem" } } }
-```
-
-TLS to the broker is on by default and verified against `--broker-ca-file`; `tls: false` on the resource is for local brokers.
+A refused RabbitMQ operation closes that channel with `403 ACCESS_REFUSED`. Kafka clients get the usual `TOPIC_AUTHORIZATION_FAILED`, and don't see topics they can't reach.
 
 ## What is audited
 
-- **RabbitMQ:** one `mq.operation` event per decoded operation, written *before* forwarding (if it can't be written the operation is refused and the channel closed): `connect`, `publish` (exchange, routing key, **body size**), `consume`, `get`, `declare_queue`, `bind_queue`, and so on. Acknowledgements and deliveries aren't logged individually; `mq.summary` at the end holds the counts. A refusal is `auth.denied` with `action: mq`.
-- **Kafka:** `kafka.request` events before forwarding. Group, offset and admin requests are always logged. `Produce` and `Fetch` arrive hundreds of times a second, so they're logged at first contact with each topic and then once a minute with counts and bytes since the last event; `kafka.summary` at the end lists what was counted and not logged. `Heartbeat` is counted only. A refusal is `auth.denied` with `action: kafka`.
-- Never logged: message bodies and properties, record keys and values, headers.
-- These sessions have no terminal recording. The console session page lists operations in order with refused ones marked, like Redis commands; the same events are in the hash-chained trail.
+- **RabbitMQ:** each publish, consume, declare and bind, with the names and the **size** of the message. Deliveries and acknowledgements are counted, not listed.
+- **Kafka:** group, offset and admin requests, one by one. Produce and fetch are logged at first contact with a topic, then once a minute with totals.
+- **Never recorded:** message bodies, keys, values and headers.
 
-## Running it
+## Limits
 
-- **Sessions per client.** A Kafka client holds one connection per broker it talks to, each a Limen session with its own broker login. A consumer on a 3-broker cluster is about 3–4 sessions, a producer similar; count them against the worker's `--max-sessions` (default 200). Each SCRAM login costs the broker a key derivation (4096 iterations by default).
-- **Upgrade order.** Components from before Phase 11 reject snapshots containing the new fields (`mq.classes`, `kafka.topics`, `sasl`, `tls`, …). Upgrade the control plane, then proxies, then workers, and only then apply a policy that uses them.
-- **Metrics** (worker): `limen_broker_refused_total{protocol}` (refused by policy), `limen_broker_audit_failures_total{protocol}` (refused because the audit event couldn't be written; alert on it, since clients are being turned away) and `limen_worker_sessions_active`.
-- **Troubleshooting.** A Kafka client that connects and hangs after `Metadata` usually faces a cluster with more brokers than `--brokers`; the worker logs and audits `auth.denied` with the number to use. After a broker is replaced, restart `limen kafka connect` only if the broker count changed. `auth.denied` events state the reason in plain words.
-- **Audit volume.** Every AMQP publish is an event. Thousands of messages a second means thousands of events a second (written in groups per socket read). Plan the audit sink for it, or keep such producers off Limen.
+- **RabbitMQ:** no AMQP 1.0, Streams, MQTT or STOMP. Open the management UI as a [web app](web-apps.md).
+- **Kafka:** no transactions, ACL changes, config changes or partition reassignment.
+- A Kafka client opens a session per broker, so count three or four per consumer against the worker's `--max-sessions`.
+- Every RabbitMQ publish is an audit event. Keep producers that send thousands of messages a second off Limen, or size the audit store for them.

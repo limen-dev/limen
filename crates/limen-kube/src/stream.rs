@@ -28,7 +28,10 @@ pub enum StreamKind {
     PortForwardSpdyOverWebSocket,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Debug` gives an output chunk's length, never its bytes: it is what a
+/// container printed, which can be a secret, and belongs in the recording
+/// only, not in logs.
+#[derive(Clone, PartialEq, Eq)]
 pub enum Event {
     /// Bytes a container wrote to stdout or stderr.
     Output(Vec<u8>),
@@ -38,6 +41,21 @@ pub enum Event {
     Exit(u32),
     /// A port-forward carries traffic for this container port.
     Port(u16),
+}
+
+impl std::fmt::Debug for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Output(bytes) => write!(f, "Output({} bytes)", bytes.len()),
+            Self::Resize { cols, rows } => f
+                .debug_struct("Resize")
+                .field("cols", cols)
+                .field("rows", rows)
+                .finish(),
+            Self::Exit(code) => f.debug_tuple("Exit").field(code).finish(),
+            Self::Port(port) => f.debug_tuple("Port").field(port).finish(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -208,16 +226,22 @@ impl StreamDecoder {
         for frame in frames {
             match frame {
                 Frame::SynStream { stream_id, headers } => {
+                    // A header value may hold several, NUL-separated; the API
+                    // server and kubelet read the first, so the recording
+                    // must too.
                     let find = |name: &str| {
                         headers
                             .iter()
                             .find(|(n, _)| n.eq_ignore_ascii_case(name))
-                            .map(|(_, v)| v.as_str())
+                            .map(|(_, v)| v.split('\0').next().unwrap_or(""))
                     };
-                    // A header value may hold several, NUL-separated; the API
-                    // server reads the first, so the recording must too.
-                    let kind = match find("streamtype").map(|v| v.split('\0').next().unwrap_or(""))
-                    {
+                    // spdystream answers a reused stream id with RST_STREAM
+                    // and keeps the first stream; re-typing it here would
+                    // take a live stdout off the recording. Fail closed.
+                    if !self.port_forward && self.spdy_streams.contains_key(&stream_id) {
+                        return Err(Error::Spdy("stream id reused in an exec"));
+                    }
+                    let kind = match find("streamtype") {
                         Some("stdin") => SpdyStream::Stdin,
                         Some("stdout") => SpdyStream::Stdout,
                         Some("stderr") => SpdyStream::Stderr,
@@ -242,7 +266,10 @@ impl StreamDecoder {
                         }
                     }
                     self.spdy_streams.insert(stream_id, kind);
-                    if let Some(port) = find("port").and_then(|p| p.parse::<u16>().ok())
+                    // Only a port-forward has ports; on an exec the header
+                    // is the client's own text and claims nothing.
+                    if self.port_forward
+                        && let Some(port) = find("port").and_then(|p| p.parse::<u16>().ok())
                         && self.ports.insert(port)
                     {
                         events.push(Event::Port(port));
@@ -327,6 +354,18 @@ mod tests {
         let mut payload = vec![channel];
         payload.extend(body);
         ws::encode(Sender::Server, 0x2, &payload)
+    }
+
+    #[test]
+    fn debug_never_prints_what_a_container_wrote() {
+        let token = b"eyJhbGciOiJSUzI1NiJ9.secret-service-account-token".to_vec();
+        let shown = format!("{:?}", [Event::Output(token.clone()), Event::Exit(0)]);
+        assert_eq!(shown, format!("[Output({} bytes), Exit(0)]", token.len()));
+        assert!(!shown.contains("secret"));
+        assert_eq!(
+            format!("{:?}", Event::Resize { cols: 80, rows: 24 }),
+            "Resize { cols: 80, rows: 24 }"
+        );
     }
 
     #[test]
@@ -491,6 +530,31 @@ mod tests {
             spdy.server(&data(3, false, b"payload")).expect("server"),
             []
         );
+    }
+
+    #[test]
+    fn a_port_after_a_nul_is_the_one_reported() {
+        let mut spdy = StreamDecoder::new(StreamKind::PortForwardSpdy);
+        let mut z = Compressor::default();
+        let open = z.syn_stream(3, &[("streamtype", "data"), ("port", "5432\0junk")]);
+        assert_eq!(spdy.client(&open).expect("client"), [Event::Port(5432)]);
+    }
+
+    #[test]
+    fn an_exec_cannot_retype_a_stream_by_reusing_its_id() {
+        let mut d = StreamDecoder::new(StreamKind::ExecSpdy);
+        let mut z = Compressor::default();
+        let mut open = z.syn_stream(3, &[("streamtype", "stdout")]);
+        open.extend(z.syn_stream(3, &[("streamtype", "junk")]));
+        assert!(d.client(&open).is_err());
+    }
+
+    #[test]
+    fn an_exec_reports_no_ports_the_client_names() {
+        let mut d = StreamDecoder::new(StreamKind::ExecSpdy);
+        let mut z = Compressor::default();
+        let open = z.syn_stream(1, &[("streamtype", "stdin"), ("port", "5432")]);
+        assert_eq!(d.client(&open).expect("client"), []);
     }
 
     #[test]

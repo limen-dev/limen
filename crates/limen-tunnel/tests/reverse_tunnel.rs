@@ -11,7 +11,9 @@ use limen_proto::v1::worker_tunnel_client::WorkerTunnelClient;
 use limen_proto::v1::worker_tunnel_server::{WorkerTunnel, WorkerTunnelServer};
 use limen_proto::v1::{PingRequest, PingResponse, TunnelFrame, tunnel_frame::Frame};
 use limen_tunnel::serve::{H2Settings, serve_h2};
-use limen_tunnel::tls::{ClientAuth, Identity, client_config, server_config};
+use limen_tunnel::tls::{
+    ClientAuth, Identity, client_config, server_config, server_config_with_resolver,
+};
 use limen_tunnel::tunnel::TunnelChannel;
 use limen_tunnel::{PeerInfo, alpn};
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256};
@@ -329,6 +331,203 @@ async fn servers_refuse_tls_1_2() {
         handshake(server, old).await.is_err(),
         "a TLS 1.2 handshake must fail"
     );
+}
+
+/// Always serves `0`: stands in for the proxy's per-connection certificate
+/// selector, so [`server_config_with_resolver`] can be tested on its own.
+#[derive(Debug)]
+struct Fixed(Arc<rustls::sign::CertifiedKey>);
+
+impl rustls::server::ResolvesServerCert for Fixed {
+    fn resolve(
+        &self,
+        _hello: rustls::server::ClientHello<'_>,
+    ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        Some(Arc::clone(&self.0))
+    }
+}
+
+fn resolver(id: &Identity) -> Arc<Fixed> {
+    let key = rustls::sign::CertifiedKey::from_der(
+        id.certs.clone(),
+        id.key.clone_key(),
+        &limen_tunnel::tls::provider(),
+    )
+    .expect("certified key");
+    Arc::new(Fixed(Arc::new(key)))
+}
+
+async fn internal_ca() -> CertificateAuthority {
+    CertificateAuthority::create_self_signed(
+        CaPurpose::Internal,
+        Arc::new(FileSigner::generate().expect("key")),
+    )
+    .await
+    .expect("ca")
+}
+
+/// The proxy and the control plane listen with `ClientAuth::Optional`, so
+/// login and enrollment can arrive without a certificate. A certificate that
+/// *is* presented must still chain to the client roots: one from another CA,
+/// even with the same component name, is refused at the handshake by both
+/// config builders.
+#[tokio::test]
+async fn optional_client_auth_still_refuses_an_untrusted_certificate() {
+    let ca = internal_ca().await;
+    let rogue = internal_ca().await;
+    let roots = vec![ca.cert_der().clone()];
+    let proxy_id = identity(&ca, ComponentKind::Proxy, "proxy-1", &["localhost"]).await;
+    let worker_id = identity(&ca, ComponentKind::Worker, "worker-1", &[]).await;
+    let rogue_worker = identity(&rogue, ComponentKind::Worker, "worker-1", &[]).await;
+    let servers = || {
+        [
+            (
+                "server_config",
+                server_config(
+                    proxy_id.clone(),
+                    &roots,
+                    ClientAuth::Optional,
+                    &[alpn::TUNNEL],
+                )
+                .expect("server config"),
+            ),
+            (
+                "server_config_with_resolver",
+                server_config_with_resolver(
+                    resolver(&proxy_id),
+                    &roots,
+                    ClientAuth::Optional,
+                    &[alpn::TUNNEL],
+                )
+                .expect("server config"),
+            ),
+        ]
+    };
+
+    for (name, server) in servers() {
+        // The rogue client trusts the real CA, so it accepts the server.
+        let client = client_config(&roots, Some(rogue_worker.clone()), &[alpn::TUNNEL])
+            .expect("client config");
+        let refused = handshake(server, client).await;
+        assert!(
+            refused.is_err(),
+            "{name}: a certificate from an unknown CA must be refused even when \
+             client auth is optional, saw {refused:?}"
+        );
+    }
+
+    // The same servers take the same name from the trusted CA, so the
+    // refusals above are about the issuer and nothing else.
+    for (name, server) in servers() {
+        let client =
+            client_config(&roots, Some(worker_id.clone()), &[alpn::TUNNEL]).expect("client config");
+        assert_eq!(
+            handshake(server, client)
+                .await
+                .unwrap_or_else(|e| panic!("{name}: trusted certificate refused: {e}")),
+            1,
+            "{name}"
+        );
+    }
+}
+
+/// [`server_config_with_resolver`] applies `ClientAuth` like
+/// [`server_config`]: `Required` refuses a client with no certificate.
+#[tokio::test]
+async fn a_resolver_config_with_required_auth_refuses_anonymous_clients() {
+    let ca = internal_ca().await;
+    let roots = vec![ca.cert_der().clone()];
+    let proxy_id = identity(&ca, ComponentKind::Proxy, "proxy-1", &["localhost"]).await;
+    let worker_id = identity(&ca, ComponentKind::Worker, "worker-1", &[]).await;
+    let server = |auth| {
+        server_config_with_resolver(resolver(&proxy_id), &roots, auth, &[alpn::TUNNEL])
+            .expect("server config")
+    };
+    let anonymous = || client_config(&roots, None, &[alpn::TUNNEL]).expect("client config");
+
+    let refused = handshake(server(ClientAuth::Required), anonymous()).await;
+    assert!(
+        refused.is_err(),
+        "required auth must refuse a client without a certificate, saw {refused:?}"
+    );
+    let with_cert = client_config(&roots, Some(worker_id), &[alpn::TUNNEL]).expect("cfg");
+    assert_eq!(
+        handshake(server(ClientAuth::Required), with_cert)
+            .await
+            .expect("handshake with a client certificate"),
+        1
+    );
+    assert_eq!(
+        handshake(server(ClientAuth::Optional), anonymous())
+            .await
+            .expect("optional auth accepts an anonymous client"),
+        0
+    );
+}
+
+/// Run one TLS handshake and return the server's [`PeerInfo`].
+async fn accept_peer(
+    server: rustls::ServerConfig,
+    client: rustls::ClientConfig,
+) -> std::io::Result<PeerInfo> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let acceptor = TlsAcceptor::from(Arc::new(server));
+    let server = tokio::spawn(async move {
+        let (tcp, remote) = listener.accept().await.expect("accept");
+        let tls = acceptor.accept(tcp).await?;
+        Ok::<_, std::io::Error>(PeerInfo::from_tls(&tls, Some(remote)))
+    });
+    let connector = TlsConnector::from(Arc::new(client));
+    let tcp = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    let _client_side = connector
+        .connect("localhost".try_into().expect("name"), tcp)
+        .await;
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .expect("server handshake finished")
+        .expect("join")
+}
+
+/// Handlers identify the caller from `PeerInfo::leaf()`. A client that sends
+/// its chain (leaf, then CA, as components do) must be identified by the
+/// leaf, never by the CA certificate behind it; a client that sends nothing
+/// has no leaf, which is what makes a route refuse it.
+#[tokio::test]
+async fn peer_info_names_the_leaf_and_nothing_for_an_anonymous_client() {
+    let ca = internal_ca().await;
+    let roots = vec![ca.cert_der().clone()];
+    let proxy_id = identity(&ca, ComponentKind::Proxy, "proxy-1", &["localhost"]).await;
+    let worker_id = identity(&ca, ComponentKind::Worker, "worker-1", &[]).await;
+    let leaf = worker_id.certs[0].clone();
+    let mut chained = worker_id;
+    chained.certs.push(ca.cert_der().clone());
+    let server = |auth| {
+        server_config(proxy_id.clone(), &roots, auth, &[alpn::TUNNEL]).expect("server config")
+    };
+
+    let client = client_config(&roots, Some(chained), &[alpn::TUNNEL]).expect("cfg");
+    let peer = accept_peer(server(ClientAuth::Required), client)
+        .await
+        .expect("handshake");
+    assert_eq!(peer.client_certs.len(), 2, "the whole chain is kept");
+    assert_eq!(peer.leaf(), Some(&leaf), "the leaf comes first");
+    assert_ne!(peer.leaf(), Some(ca.cert_der()));
+    assert_eq!(peer.server_name.as_deref(), Some("localhost"));
+    assert!(peer.remote_addr.is_some());
+    let who = limen_ca::verify::verify_component(peer.leaf().expect("leaf"), ca.cert_der(), false)
+        .expect("the leaf verifies as the worker");
+    assert_eq!(
+        (who.kind, who.id.as_str()),
+        (ComponentKind::Worker, "worker-1")
+    );
+
+    let anonymous = client_config(&roots, None, &[alpn::TUNNEL]).expect("cfg");
+    let peer = accept_peer(server(ClientAuth::Optional), anonymous)
+        .await
+        .expect("optional auth accepts an anonymous client");
+    assert_eq!(peer.client_certs, vec![]);
+    assert_eq!(peer.leaf(), None);
 }
 
 #[test]

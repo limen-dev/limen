@@ -52,3 +52,36 @@ seed_messaging() {
   "$here/config/targets/messaging/provision.sh" "kafka-1-messaging-${LIMEN_ENV}" >/dev/null || fail "Kafka provisioning failed"
   mark_done kafka "kafka-1-messaging-${LIMEN_ENV}" "kafka-2-messaging-${LIMEN_ENV}" "kafka-3-messaging-${LIMEN_ENV}"
 }
+
+# Fills the stand-in AWS account once; fake-clouds reads its world from config/fake-clouds.
+# Before the policy is applied: the first scan follows it, and the next one is minutes later.
+seed_clouds() {
+  "${compose[@]}" exec -T cloud-aws python - <"$here/config/fake-clouds/seed-aws.py" 2>&1 | grep -v 'already filled' || true
+}
+
+# Two resources of each stand-in account, accepted, so the Resources list shows every cloud. The
+# rest wait for you. One you rejected stays rejected. Needs an admin signed in.
+CLOUD_SAMPLES=(
+  aws:123456789012:eu-west-1:rds:orders
+  aws:123456789012:eu-west-1:eks:platform
+  gcp:acme-prod:europe-west1:gce:europe-west1-b/web-eu
+  gcp:acme-prod:europe-west1:gke:europe-west1/apps
+  azure:0a1b2c3d-0000-1111-2222-333344445555:westeurope:azure_vm:shop/api-1
+  azure:0a1b2c3d-0000-1111-2222-333344445555:westeurope:aks:platform/main
+)
+accept_cloud_samples() {
+  local key found="" missing
+  for _ in $(seq 1 45); do
+    found="$("$LIMEN_BIN" admin discovery status --json --color never)" || return 1
+    missing=false
+    for key in "${CLOUD_SAMPLES[@]}"; do grep -qF "\"key\": \"$key\"" <<<"$found" || missing=true; done
+    $missing || break
+    sleep 2
+  done
+  found="$("$LIMEN_BIN" admin discovery status --state pending --json --color never)" || return 1
+  for key in "${CLOUD_SAMPLES[@]}"; do
+    grep -qF "\"key\": \"$key\"" <<<"$found" || continue
+    "$LIMEN_BIN" admin discovery accept "$key" --note "setup.sh: sample" >/dev/null || return 1
+  done
+  ! $missing
+}

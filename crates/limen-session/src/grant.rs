@@ -5,14 +5,14 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use limen_ca::verify::{ComponentIdentity, UserIdentity, verify_user};
+use limen_ca::verify::{ComponentIdentity, UserIdentity, verify_user_at};
 use limen_proto::v1::{SessionGrant, Signed};
 use prost::Message as _;
 use rustls_pki_types::CertificateDer;
 use time::OffsetDateTime;
 
 use crate::SessionError;
-use crate::envelope::{EnvelopeSigner, Purpose, verify};
+use crate::envelope::{EnvelopeSigner, Purpose, verify_at};
 
 /// How long a grant may take to be used. Sessions themselves can last much
 /// longer (`session_expires_at`).
@@ -35,15 +35,19 @@ pub fn sign(signer: &EnvelopeSigner, grant: &SessionGrant) -> Result<Signed, Ses
 /// carrying a valid user certificate whose identity and roles match it.
 /// Replay protection is the caller's job (see [`NonceCache`]), because the
 /// control plane records nonces in its database instead.
+///
+/// Everything is judged as of `now`: the grant's window and both
+/// certificates (the signing proxy's and the user's).
 pub fn verify_grant(
     signed: &Signed,
     internal_ca: &CertificateDer<'_>,
     user_ca: &CertificateDer<'_>,
     now: OffsetDateTime,
 ) -> Result<VerifiedGrant, SessionError> {
-    let (proxy, payload) = verify(signed, Purpose::SessionGrant, internal_ca)?;
+    let (proxy, payload) = verify_at(signed, Purpose::SessionGrant, internal_ca, now)?;
     let grant =
         SessionGrant::decode(payload).map_err(|e| SessionError::Malformed(e.to_string()))?;
+    let at = now;
     let now = now.unix_timestamp();
     if grant.issued_at_unix > now + CLOCK_SKEW_SECS {
         return Err(SessionError::Grant("issued in the future".into()));
@@ -67,9 +71,10 @@ pub fn verify_grant(
             "establish window longer than allowed".into(),
         ));
     }
-    let user = verify_user(
+    let user = verify_user_at(
         &CertificateDer::from(grant.user_cert_der.as_slice()),
         user_ca,
+        at,
     )
     .map_err(|e| SessionError::Grant(format!("user certificate: {e}")))?;
     if user.username != grant.username
@@ -221,6 +226,25 @@ mod tests {
         .expect("verify");
         assert_eq!(v.user.username, "developer");
         assert_eq!(v.proxy.id, "p1");
+    }
+
+    #[tokio::test]
+    async fn certificates_are_judged_at_the_given_time_not_the_wall_clock() {
+        let f = fixture().await;
+        let proxy = component(&f.internal, ComponentKind::Proxy, "p1").await;
+        let (cert, login) = user_cert(&f.user_ca).await;
+        // Both certificates last 10 minutes. A grant whose own window is
+        // 20 minutes from now is fine on its timestamps, but at that time
+        // the certificates have expired.
+        let later = OffsetDateTime::now_utc() + time::Duration::minutes(20);
+        let mut g = grant(cert, login, "p1");
+        g.issued_at_unix = later.unix_timestamp();
+        g.establish_by_unix = later.unix_timestamp() + 60;
+        let signed = sign(&proxy, &g).expect("sign");
+        assert!(
+            verify_grant(&signed, f.internal.cert_der(), f.user_ca.cert_der(), later).is_err(),
+            "certificates expired at the time the grant is judged"
+        );
     }
 
     #[tokio::test]

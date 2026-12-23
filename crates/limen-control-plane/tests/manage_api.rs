@@ -460,6 +460,19 @@ async fn a_bot_writer_registers_a_resource_from_its_profile() {
         .execute(&f.h.state.db)
         .await
         .expect("session");
+    // So does a web request still being answered, but not one that was.
+    let (streaming, answered) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+    for (id, status) in [(streaming, None), (answered, Some(200))] {
+        sqlx::query(
+            "INSERT INTO web_requests (request_id, request_event_id, at, username, resource, host, method, path, status)
+             VALUES ($1, $1, now(), 'alice', 'payments-orders-db', 'h', 'GET', '/', $2)",
+        )
+        .bind(id)
+        .bind(status)
+        .execute(&f.h.state.db)
+        .await
+        .expect("web request");
+    }
     let delete = |etag: &str, allow_missing: bool| pb::DeleteDocumentRequest {
         kind: pb::DocumentKind::Resource.into(),
         name: "payments-orders-db".into(),
@@ -495,6 +508,13 @@ async fn a_bot_writer_registers_a_resource_from_its_profile() {
             .await
             .expect("kills");
     assert!(killed, "the session on the deleted resource is ended");
+    let web: Vec<String> =
+        sqlx::query_scalar("SELECT session_id FROM session_kills WHERE session_id = ANY($1)")
+            .bind(vec![streaming.to_string(), answered.to_string()])
+            .fetch_all(&f.h.state.db)
+            .await
+            .expect("kills");
+    assert_eq!(web, [streaming.to_string()]);
     let again = api
         .delete_document(forwarded(delete("", true), Some(&f.bot)))
         .await

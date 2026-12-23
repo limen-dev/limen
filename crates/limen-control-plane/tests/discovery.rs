@@ -17,12 +17,13 @@ use limen_proto::v1::enrollment_client::EnrollmentClient;
 use limen_proto::v1::resources_client::ResourcesClient;
 use limen_proto::v1::{
     DiscoveredItem, EnrollRequest, ListDiscoveredRequest, ListResourcesRequest,
-    ReportDiscoveryRequest, ReviewDiscoveredRequest, ScanScope,
+    ReportDiscoveryRequest, ReviewDiscoveredRequest, ScanError, ScanScope,
 };
 use limen_testkit::users::{ADMIN, ONCALL};
 use limen_tunnel::connect::TracedChannel as Channel;
 use limen_tunnel::tls::Identity;
 use rustls_pki_types::CertificateDer;
+use sqlx::Connection as _;
 use tonic::Code;
 
 const WORKER_TOKEN: &str = "static-worker-token-0123456789abcdef0123456789";
@@ -147,6 +148,7 @@ impl Rig {
                 document: "aws-prod".into(),
                 items,
                 complete: if complete { vec![scope()] } else { vec![] },
+                errors: vec![],
             })
             .await
             .map(tonic::Response::into_inner)
@@ -177,6 +179,7 @@ impl Rig {
                     key: key.into(),
                     accept,
                     note: "checked".into(),
+                    shown: String::new(),
                 },
                 Some(&self.admin),
             ))
@@ -255,6 +258,15 @@ async fn a_new_resource_waits_for_an_admin_and_reaches_nobody_until_accepted() {
     let kinds = r.h.audit_kinds().await;
     assert!(kinds.contains(&EventKind::ResourceDiscovered), "{kinds:?}");
     assert!(kinds.contains(&EventKind::ResourceReview));
+    // ADR-0056: every resource event says where the resource came from.
+    for e in r.h.audit_events().await {
+        if matches!(
+            e.kind,
+            EventKind::ResourceDiscovered | EventKind::ResourceReview
+        ) {
+            assert_eq!(e.data["origin"], "discovered", "{:?}", e.kind);
+        }
+    }
 }
 
 #[tokio::test]
@@ -334,6 +346,50 @@ async fn a_changed_label_waits_and_the_old_ones_stay_in_force() {
     r.review(&key, true).await.expect("accept the change");
     assert!(r.visible_to_sre().await.is_empty(), "now it's env=staging");
     assert!(!r.list("").await[0].change_pending);
+}
+
+#[tokio::test]
+async fn a_rejected_change_stays_rejected_until_it_changes_again() {
+    let Some(r) = rig().await else { return };
+    let report = |env: &'static str| {
+        r.report(
+            vec![item(
+                "i-0aaa",
+                &[("Name", "Web 1"), ("env", env), ("team", "a")],
+                true,
+            )],
+            true,
+        )
+    };
+    let relabels = || async {
+        r.h.audit_events()
+            .await
+            .into_iter()
+            .filter(|e| e.kind == EventKind::ResourceRelabel)
+            .count()
+    };
+    report("prod").await.expect("report");
+    let key = r.list("").await[0].key.clone();
+    r.review(&key, true).await.expect("accept");
+
+    report("staging").await.expect("retag");
+    assert!(r.list("").await[0].change_pending);
+    let info = r.review(&key, false).await.expect("reject the change");
+    assert_eq!(info.state, "accepted", "the accepted version stays");
+    assert!(!info.change_pending);
+
+    // The next scan sees the same tags: the refused change is not back.
+    report("staging").await.expect("again");
+    let info = &r.list("").await[0];
+    assert_eq!(info.state, "accepted");
+    assert!(!info.change_pending, "a rejected change stays rejected");
+    assert_eq!(relabels().await, 1);
+    assert_eq!(r.visible_to_sre().await, ["web-1"], "still env=prod");
+
+    // A different change is raised and announced again.
+    report("dev").await.expect("another retag");
+    assert!(r.list("").await[0].change_pending);
+    assert_eq!(relabels().await, 2);
 }
 
 #[tokio::test]
@@ -457,6 +513,7 @@ async fn a_report_can_only_say_what_the_document_asks_for() {
             document: "aws-prod".into(),
             items: vec![],
             complete: vec![],
+            errors: vec![],
         })
         .await
         .expect_err("proxy");
@@ -467,6 +524,7 @@ async fn a_report_can_only_say_what_the_document_asks_for() {
             document: "nope".into(),
             items: vec![],
             complete: vec![],
+            errors: vec![],
         })
         .await
         .expect_err("unknown");
@@ -476,6 +534,7 @@ async fn a_report_can_only_say_what_the_document_asks_for() {
             document: "aws-prod".into(),
             items: vec![],
             complete: vec![],
+            errors: vec![],
         })
         .await
         .expect_err("anonymous");
@@ -498,6 +557,7 @@ async fn only_admins_review() {
                 key,
                 accept: true,
                 note: String::new(),
+                shown: String::new(),
             },
             Some(&r.sre),
         ))
@@ -640,8 +700,50 @@ async fn what_stops_being_seen_goes_stale_fails_closed_and_is_removed_after_a_wh
         .execute(&r.h.state.db)
         .await
         .expect("end it");
+    assert!(
+        !r.h.audit_kinds()
+            .await
+            .contains(&EventKind::ResourceDeleted),
+        "nothing is deleted while a session is open"
+    );
     discovery::sweep(&r.h.state).await.expect("sweep");
     assert!(r.list("").await.is_empty());
+
+    // ADR-0056: the removal is in the change history, with its origin.
+    let deleted: Vec<_> =
+        r.h.audit_events()
+            .await
+            .into_iter()
+            .filter(|e| e.kind == EventKind::ResourceDeleted)
+            .collect();
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    assert_eq!(deleted[0].data["resource"], "web-1");
+    assert_eq!(deleted[0].data["origin"], "discovered");
+}
+
+#[tokio::test]
+async fn a_never_accepted_resource_that_goes_away_is_not_a_deletion() {
+    let Some(r) = rig().await else { return };
+    r.report(
+        vec![item("i-0bbb", &[("Name", "Web 2"), ("env", "prod")], true)],
+        true,
+    )
+    .await
+    .expect("report");
+    // Never accepted: pending. Make it stale and old by hand, then sweep.
+    sqlx::query(
+        "UPDATE discovered_resources SET state = 'stale', stale_since = now() - interval '8 days'",
+    )
+    .execute(&r.h.state.db)
+    .await
+    .expect("age it");
+    discovery::sweep(&r.h.state).await.expect("sweep");
+    assert!(r.list("").await.is_empty());
+    assert!(
+        !r.h.audit_kinds()
+            .await
+            .contains(&EventKind::ResourceDeleted)
+    );
 }
 
 #[tokio::test]
@@ -666,4 +768,135 @@ async fn removing_the_document_takes_its_resources_out_of_policy() {
         r.visible_to_sre().await.is_empty(),
         "no document, no discovered resources"
     );
+}
+
+/// `regions: [all]` takes any real region, and a scan of all of them counts
+/// what is missing anywhere (ADR-0058).
+#[tokio::test]
+async fn all_regions_are_covered_and_one_scan_shows_what_is_gone() {
+    let Some(r) = rig().await else { return };
+    let elsewhere = |region: &str| {
+        let mut i = item("i-0aaa", &[("Name", "Web 1"), ("env", "prod")], true);
+        i.region = region.into();
+        i
+    };
+    let everywhere = || ScanScope {
+        region: "all".into(),
+        ..scope()
+    };
+    let scan = async |items, complete| {
+        DiscoveryClient::new(r.worker_ch.clone())
+            .report(ReportDiscoveryRequest {
+                document: "aws-prod".into(),
+                items,
+                complete,
+                errors: vec![],
+            })
+            .await
+            .expect("report")
+            .into_inner()
+    };
+    // Only a document that says `all` gets it.
+    let got = scan(vec![elsewhere("us-east-2")], vec![]).await;
+    assert_eq!((got.accepted, got.dropped), (0, 1));
+    r.report(vec![elsewhere("eu-west-1")], true)
+        .await
+        .expect("listed region");
+    scan(vec![], vec![everywhere()]).await;
+    assert_eq!(r.list("").await[0].missed_cycles, 0, "not what it asks for");
+
+    let all = POLICY.replace("regions: [eu-west-1]", "regions: [all]");
+    r.h.set_policy(&[("p.yaml", &all)]);
+    let got = scan(
+        vec![elsewhere("us-east-2"), elsewhere("all"), elsewhere("nope")],
+        vec![],
+    )
+    .await;
+    assert_eq!((got.accepted, got.dropped), (1, 2));
+    scan(vec![], vec![everywhere()]).await;
+    let missed: Vec<u32> = r.list("").await.iter().map(|i| i.missed_cycles).collect();
+    assert_eq!(missed, [1, 1], "both regions");
+}
+
+/// `accept --all` sends back what it listed, so a tag edited in between can't
+/// be accepted unseen.
+#[tokio::test]
+async fn an_accept_covers_only_what_was_shown() {
+    let Some(r) = rig().await else { return };
+    let seen = |env: &str| vec![item("i-0aaa", &[("Name", "Web 1"), ("env", env)], true)];
+    r.report(seen("dev"), true).await.expect("report");
+    let shown = r.list("").await.remove(0);
+    let accept = async |shown: String| {
+        AdminClient::new(r.proxy_ch.clone())
+            .review_discovered(forwarded(
+                ReviewDiscoveredRequest {
+                    key: r.list("").await[0].key.clone(),
+                    accept: true,
+                    note: String::new(),
+                    shown,
+                },
+                Some(&r.admin),
+            ))
+            .await
+    };
+    r.report(seen("prod"), true).await.expect("the tag changed");
+    let err = accept(shown.shown).await.expect_err("not what was shown");
+    assert_eq!(err.code(), Code::Aborted);
+    assert!(r.visible_to_sre().await.is_empty());
+    let now = r.list("").await.remove(0).shown;
+    accept(now).await.expect("accept");
+    assert_eq!(r.visible_to_sre().await, ["web-1"]);
+}
+
+/// An account that refuses the worker is not the same as an empty one, and an
+/// admin can see which it is.
+#[tokio::test]
+async fn an_admin_sees_why_a_scan_failed() {
+    let Some(r) = rig().await else { return };
+    let report = async |errors: Vec<ScanError>| {
+        DiscoveryClient::new(r.worker_ch.clone())
+            .report(ReportDiscoveryRequest {
+                document: "aws-prod".into(),
+                items: vec![],
+                complete: vec![],
+                errors,
+            })
+            .await
+            .expect("report");
+    };
+    let scans = async || {
+        AdminClient::new(r.proxy_ch.clone())
+            .list_discovered(forwarded(
+                ListDiscoveredRequest {
+                    state: String::new(),
+                },
+                Some(&r.admin),
+            ))
+            .await
+            .expect("list")
+            .into_inner()
+            .scans
+    };
+    let refused = ScanError {
+        account: "111122223333".into(),
+        message: format!("AccessDenied\n{}", "x".repeat(2_000)),
+        ..ScanError::default()
+    };
+    report(vec![refused; 200]).await;
+    let got = scans().await;
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].errors.len(), 50, "bounded");
+    let message = &got[0].errors[0].message;
+    assert!(message.starts_with("AccessDenied x"), "one line: {message}");
+    assert_eq!(message.len(), 500);
+    // The next good scan replaces it.
+    report(vec![]).await;
+    assert!(scans().await[0].errors.is_empty());
+    // A worker the document no longer selects says nothing about the account.
+    let mut db = sqlx::PgConnection::connect(&r.h.db_url).await.expect("db");
+    sqlx::query("UPDATE components SET labels = '{\"pool\": \"other\"}' WHERE kind = 'worker'")
+        .execute(&mut db)
+        .await
+        .expect("relabel");
+    assert!(scans().await.is_empty());
 }

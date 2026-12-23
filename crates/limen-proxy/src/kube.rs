@@ -114,7 +114,7 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> Respons
     // `slot` counts this request in the worker's load until the response (or
     // the stream it upgrades to) is over.
     let (session_id, worker, inbound, outbound, slot, request_ids) = opened;
-    let worker_id = worker.id;
+    let worker_id = worker.id.clone();
 
     let io = TokioIo::new(bridge(inbound, outbound));
     let (mut sender, connection) = match hyper::client::conn::http1::handshake(io).await {
@@ -170,9 +170,7 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> Respons
         };
         let worker_upgrade = hyper::upgrade::on(&mut response);
         let proxy = proxy.clone();
-        let username = user.username.clone();
-        let login_id = user.login_id.clone();
-        let worker = worker_id.clone();
+        let user = user.clone();
         tokio::spawn(async move {
             let _slot = slot;
             let (Ok(client), Ok(worker_side)) = tokio::join!(client_upgrade, worker_upgrade) else {
@@ -180,12 +178,11 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> Respons
             };
             let (mut client, mut worker_side) = (TokioIo::new(client), TokioIo::new(worker_side));
             let sid = session_id.to_string();
-            let revoked =
-                watch_revocation(&proxy, &username, &login_id, &sid, &worker, &request_ids);
+            let revoked = watch_revocation(&proxy, &user, &sid, &worker, &request_ids);
             tokio::select! {
                 _ = tokio::io::copy_bidirectional(&mut client, &mut worker_side) => {}
                 why = revoked => {
-                    tracing::warn!(session = %session_id, user = %username, reason = why, "kube: ending the stream");
+                    tracing::warn!(session = %session_id, user = %user.username, reason = why, "kube: ending the stream");
                     let _ = client.shutdown().await;
                     let _ = worker_side.shutdown().await;
                 }
@@ -195,6 +192,20 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> Respons
         return Response::from_parts(parts, Body::empty());
     }
 
+    // A `watch` or `logs -f` ends on the same revocations as an upgraded
+    // stream: the worker does not know about a peer proxy it runs through.
+    let revoked = revocation(
+        proxy.clone(),
+        user,
+        session_id.to_string(),
+        worker,
+        request_ids,
+    );
+    held(response, slot, revoked)
+}
+
+/// The worker's plain (not upgraded) response, its body in a [`Hold`].
+fn held(response: Response<Incoming>, slot: Slot, revoked: Revoked) -> Response<Body> {
     let (mut parts, body) = response.into_parts();
     for name in HOP_BY_HOP {
         parts.headers.remove(name);
@@ -203,31 +214,65 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> Respons
         parts,
         Body::new(Hold {
             inner: body,
+            revoked: Some(revoked),
             _slot: slot,
         }),
     )
 }
 
+type Revoked = std::pin::Pin<Box<dyn std::future::Future<Output = &'static str> + Send>>;
+
+/// [`watch_revocation`] as an owned future, for a response body to poll.
+fn revocation(
+    proxy: Proxy,
+    user: UserIdentity,
+    session_id: String,
+    worker: SessionWorker,
+    request_ids: Vec<String>,
+) -> Revoked {
+    Box::pin(async move {
+        let why = watch_revocation(&proxy, &user, &session_id, &worker, &request_ids).await;
+        tracing::warn!(session = %session_id, user = %user.username, reason = why, "kube: ending the response");
+        why
+    })
+}
+
 /// A response body that keeps the worker's load slot until it is dropped, so
-/// a long `watch` or `logs -f` counts for as long as it runs.
+/// a long `watch` or `logs -f` counts for as long as it runs, and that fails
+/// (rather than ends cleanly) once the session must end.
 struct Hold<B> {
     inner: B,
+    /// `None` once it has fired: a finished future must not be polled again.
+    revoked: Option<Revoked>,
     _slot: Slot,
 }
 
-impl<B: http_body::Body + Unpin> http_body::Body for Hold<B> {
+impl<B> http_body::Body for Hold<B>
+where
+    B: http_body::Body + Unpin,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     type Data = B::Data;
-    type Error = B::Error;
+    type Error = Box<dyn std::error::Error + Send + Sync>;
 
     fn poll_frame(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
-        std::pin::Pin::new(&mut self.inner).poll_frame(cx)
+        let Some(revoked) = self.revoked.as_mut() else {
+            return std::task::Poll::Ready(None);
+        };
+        if let std::task::Poll::Ready(why) = revoked.as_mut().poll(cx) {
+            self.revoked = None;
+            return std::task::Poll::Ready(Some(Err(format!("session ended: {why}").into())));
+        }
+        std::pin::Pin::new(&mut self.inner)
+            .poll_frame(cx)
+            .map_err(Into::into)
     }
 
     fn is_end_stream(&self) -> bool {
-        self.inner.is_end_stream()
+        self.revoked.is_none() || self.inner.is_end_stream()
     }
 
     fn size_hint(&self) -> http_body::SizeHint {
@@ -458,33 +503,30 @@ fn bridge(mut inbound: Inbound, outbound: Outbound) -> tokio::io::DuplexStream {
     ours
 }
 
-/// Resolves, with the reason, when an admin lock, a kill, or a worker
-/// revocation reaches this proxy's cached snapshot. Checked every second.
+/// Resolves, with the reason, when an admin lock, a kill, a worker or peer
+/// proxy revocation, or the end of a grant reaches this proxy's cached
+/// snapshot. Checked every second.
 async fn watch_revocation(
     proxy: &Proxy,
-    username: &str,
-    login_id: &str,
+    user: &UserIdentity,
     session_id: &str,
-    worker_id: &str,
+    worker: &SessionWorker,
     request_ids: &[String],
 ) -> &'static str {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         tick.tick().await;
-        if let Some(snapshot) = proxy.policy.latest() {
-            if let Some(why) = snapshot.restrictions.blocks(username, login_id, session_id) {
-                return why;
-            }
-            if snapshot.restrictions.is_revoked(worker_id) {
-                return "worker revoked";
-            }
-            if !request_ids.is_empty()
-                && snapshot
-                    .restrictions
-                    .grant_ended(request_ids, OffsetDateTime::now_utc().unix_timestamp())
-            {
-                return "access grant ended";
-            }
+        if let Some(snapshot) = proxy.policy.latest()
+            && let Some(why) = sessions::must_end(
+                &snapshot.restrictions,
+                (&user.username, &user.login_id),
+                session_id,
+                (&worker.id, worker.via.as_deref()),
+                request_ids,
+                OffsetDateTime::now_utc().unix_timestamp(),
+            )
+        {
+            return why;
         }
     }
 }
@@ -549,5 +591,154 @@ mod tests {
         assert_eq!(h["connection"], "Upgrade");
         assert_eq!(h["upgrade"], "websocket");
         assert!(!h.contains_key("keep-alive"));
+    }
+
+    /// `exec`, `attach` and `port-forward` take the upgrade branch. Keeping
+    /// `Connection` there must not keep anything else: an impersonation or
+    /// forwarding header on an upgrade would let the client pick who the API
+    /// server thinks it is, or where it came from.
+    #[test]
+    fn an_upgrade_still_loses_identity_and_hop_by_hop_headers() {
+        let mut h = HeaderMap::new();
+        for name in [
+            "authorization",
+            "impersonate-user",
+            "impersonate-group",
+            "impersonate-uid",
+            "x-limen-user",
+            "x-remote-group",
+            "x-forwarded-for",
+            "forwarded",
+            "via",
+            "x-real-ip",
+            "keep-alive",
+            "proxy-connection",
+            "transfer-encoding",
+            "te",
+            "trailer",
+        ] {
+            h.insert(
+                HeaderName::from_bytes(name.as_bytes()).expect("name"),
+                "x".parse().expect("v"),
+            );
+        }
+        h.insert("upgrade", "SPDY/3.1".parse().expect("v"));
+        h.insert("connection", "Upgrade, Keep-Alive".parse().expect("v"));
+        h.insert("x-stream-protocol-version", "v5".parse().expect("v"));
+        sanitize(&mut h, true);
+        let mut left: Vec<&str> = h.keys().map(HeaderName::as_str).collect();
+        left.sort_unstable();
+        assert_eq!(
+            left,
+            ["connection", "upgrade", "x-stream-protocol-version"],
+            "{h:?}"
+        );
+        assert_eq!(h["connection"], "Upgrade", "rewritten, not passed through");
+    }
+
+    /// Without an upgrade, `Connection` itself is hop-by-hop and goes too, as
+    /// do the framing headers a client could use to desync the worker hop.
+    #[test]
+    fn a_plain_request_loses_every_hop_by_hop_header() {
+        let mut h = HeaderMap::new();
+        for name in HOP_BY_HOP {
+            h.insert(HeaderName::from_static(name), "chunked".parse().expect("v"));
+        }
+        h.insert("accept", "application/json".parse().expect("v"));
+        sanitize(&mut h, false);
+        assert_eq!(h.len(), 1, "{h:?}");
+        assert!(h.contains_key("accept"));
+    }
+
+    /// A body whose inner stream never ends, like a `watch` the API server
+    /// holds open.
+    struct Endless;
+
+    impl http_body::Body for Endless {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    /// A `watch` or `logs -f` that outlives a lock, a kill or its grant must
+    /// end as an error, so kubectl reports it, and not as a clean end of the
+    /// stream that reads like the server closed the watch. Once it has fired
+    /// it stays ended.
+    #[tokio::test]
+    async fn a_revoked_response_body_fails_instead_of_ending_cleanly() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<&'static str>();
+        let mut body = Hold {
+            inner: Endless,
+            revoked: Some(Box::pin(async move { rx.await.unwrap_or("dropped") })),
+            _slot: None,
+        };
+        assert!(!http_body::Body::is_end_stream(&body));
+        // Not revoked: the inner body is polled and still pending.
+        let waiting = tokio::time::timeout(Duration::from_millis(50), body.frame()).await;
+        assert!(waiting.is_err(), "no frame while the session may continue");
+
+        tx.send("user locked").expect("send");
+        let ended = tokio::time::timeout(Duration::from_secs(2), body.frame())
+            .await
+            .expect("the revocation ends the body");
+        let err = ended
+            .expect("a frame, not a clean end")
+            .expect_err("an error, not data");
+        assert_eq!(err.to_string(), "session ended: user locked");
+        assert!(http_body::Body::is_end_stream(&body));
+        assert!(body.frame().await.is_none(), "nothing more after the error");
+    }
+
+    /// Hop-by-hop headers from the worker's response stop at the proxy:
+    /// `Transfer-Encoding` or `Connection` passed on would describe the
+    /// worker hop's framing, not the one hyper writes to the client.
+    #[tokio::test]
+    async fn a_worker_response_loses_its_hop_by_hop_headers() {
+        let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            let service = hyper::service::service_fn(|_req: Request<Incoming>| async {
+                let mut response =
+                    Response::new(http_body_util::Full::new(Bytes::from_static(b"{}")));
+                let h = response.headers_mut();
+                for name in ["keep-alive", "proxy-connection", "te", "trailer"] {
+                    h.insert(HeaderName::from_static(name), "x".parse().expect("v"));
+                }
+                h.insert("connection", "keep-alive".parse().expect("v"));
+                h.insert("content-type", "application/json".parse().expect("v"));
+                h.insert("audit-id", "abc".parse().expect("v"));
+                Ok::<_, std::convert::Infallible>(response)
+            });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(server_io), service)
+                .await;
+        });
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(client_io))
+            .await
+            .expect("handshake");
+        tokio::spawn(conn);
+        let request = Request::builder()
+            .uri("/api/v1/pods")
+            .body(http_body_util::Empty::<Bytes>::new())
+            .expect("request");
+        let response = sender.send_request(request).await.expect("response");
+        assert!(
+            response.headers().contains_key("keep-alive"),
+            "the worker sent hop-by-hop headers: {:?}",
+            response.headers()
+        );
+
+        let out = held(response, None, Box::pin(std::future::pending()));
+        assert_eq!(out.status(), StatusCode::OK);
+        let mut left: Vec<&str> = out.headers().keys().map(HeaderName::as_str).collect();
+        left.sort_unstable();
+        assert_eq!(left, ["audit-id", "content-length", "content-type", "date"]);
+        let body = out.into_body().collect().await.expect("body").to_bytes();
+        assert_eq!(&body[..], b"{}");
     }
 }

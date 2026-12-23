@@ -1,8 +1,13 @@
 //! `limen audit search` (ADR-0026) and `limen audit verify` (ADR-0009, ADR-0029).
 
 use clap::Subcommand;
+use limen_cloud::blob::Blobs;
+use limen_cloud::gcs::Gcs;
+use limen_cloud::{Identity, Tokens};
+use limen_core::secret::Secret;
 use limen_proto::v1::audit_search_client::AuditSearchClient;
 use limen_proto::v1::{SearchRequest, VerifierAccessRequest};
+use limen_verify::store::Store;
 use time::OffsetDateTime;
 
 use crate::{api, profile, ui};
@@ -146,13 +151,8 @@ async fn search(proxy: Option<&str>, query: &str, limit: u32, json: bool) -> any
         anstream::println!(
             "{}  {}  {}{}",
             ui::dim(&when(h.at_unix)),
-            ui::bold(&h.kind),
-            [h.user.as_str(), h.resource.as_str()]
-                .iter()
-                .filter(|s| !s.is_empty())
-                .copied()
-                .collect::<Vec<_>>()
-                .join(" on "),
+            ui::bold(&one_line(&h.kind)),
+            who_on(&h.user, &h.resource),
             outcome
         );
         anstream::println!(
@@ -167,16 +167,31 @@ async fn search(proxy: Option<&str>, query: &str, limit: u32, json: bool) -> any
             } else {
                 String::new()
             };
-            anstream::println!("    {}", ui::dim(&format!("session {}{at}", h.session_id)));
+            anstream::println!(
+                "    {}",
+                ui::dim(&format!("session {}{at}", one_line(&h.session_id)))
+            );
         }
     }
     if resp.truncated {
         ui::hint("More matched than shown. Narrow it with user:, resource:, kind:, or after:.");
     }
     if !resp.history_url.is_empty() {
-        ui::hint(&format!("Full history: {}", resp.history_url));
+        ui::hint(&format!("Full history: {}", one_line(&resp.history_url)));
     }
     Ok(())
+}
+
+/// "user on resource" for a search hit. Both are whatever the event
+/// recorded, which a denied request names freely (an unknown resource is
+/// audited as asked for), so they go through [`one_line`] like the snippet.
+fn who_on(user: &str, resource: &str) -> String {
+    [user, resource]
+        .iter()
+        .filter(|s| !s.is_empty())
+        .map(|s| one_line(s))
+        .collect::<Vec<_>>()
+        .join(" on ")
 }
 
 /// Newlines in a snippet would break the layout.
@@ -188,6 +203,14 @@ fn one_line(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
+}
+
+/// Print one line of a verification result. The text quotes what is being
+/// verified (object keys, writer and section names, a report's own fields),
+/// which whoever tampered with it chose: it must not be able to move the
+/// cursor and overwrite a `PROBLEM` line with an `OK`.
+fn say(line: &str) {
+    eprintln!("{}", one_line(line));
 }
 
 /// The CA manifests and packs must be signed under: `--ca-file`, else the one
@@ -226,6 +249,35 @@ fn trusted_ca(
         .ok_or_else(|| anyhow::anyhow!("no certificate in the CA file"))
 }
 
+/// The bucket Limen gave access to, read with that access only.
+fn audit_store(grant: limen_proto::v1::VerifierAccessResponse) -> anyhow::Result<Store> {
+    let endpoint = Some(grant.endpoint).filter(|e| !e.is_empty());
+    let tokens = Tokens::new(Identity::Given(Secret::new(grant.bearer_token)));
+    match grant.store.as_str() {
+        "" => {
+            let client = limen_verify::s3_client_with(&limen_verify::Access {
+                endpoint,
+                path_style: grant.path_style,
+                region: grant.region,
+                access_key_id: grant.access_key_id,
+                secret_access_key: grant.secret_access_key,
+                session_token: Some(grant.session_token).filter(|t| !t.is_empty()),
+                expires_unix: u64::try_from(grant.expires_unix).ok().filter(|e| *e > 0),
+            });
+            Ok(Store::s3(client, &grant.bucket))
+        }
+        "gcs" => Gcs::new(endpoint.as_deref(), &grant.bucket, tokens)
+            .map(Store::Gcs)
+            .map_err(anyhow::Error::msg),
+        "azure" => Blobs::new(endpoint.as_deref(), &grant.account, &grant.bucket, tokens)
+            .map(Store::Azure)
+            .map_err(anyhow::Error::msg),
+        other => anyhow::bail!(
+            "the audit trail is in {other:?}, which this limen doesn't know; upgrade it"
+        ),
+    }
+}
+
 /// Ask Limen for read-only access to the audit bucket, then walk every
 /// writer's chain from here (ADR-0009).
 async fn verify_bucket(
@@ -238,24 +290,22 @@ async fn verify_bucket(
         .await
         .map_err(|s| api::status_error(&s))?
         .into_inner();
-    let access = limen_verify::Access {
-        endpoint: Some(grant.endpoint).filter(|e| !e.is_empty()),
-        path_style: grant.path_style,
-        region: grant.region,
-        access_key_id: grant.access_key_id,
-        secret_access_key: grant.secret_access_key,
-        session_token: Some(grant.session_token).filter(|t| !t.is_empty()),
-        expires_unix: u64::try_from(grant.expires_unix).ok().filter(|e| *e > 0),
-    };
-    let client = limen_verify::s3_client_with(&access);
-    let report = limen_verify::bucket::verify_bucket(&client, &grant.bucket, &grant.prefix, ca)
+    let prefix = grant.prefix.clone();
+    let store = audit_store(grant)?;
+    let report = limen_verify::bucket::verify_store(&store, &prefix, ca)
         .await
         .map_err(|e| {
             let text = format!("{e:#}");
-            let refused = ["AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch"];
+            let refused = [
+                "AccessDenied",
+                "InvalidAccessKeyId",
+                "SignatureDoesNotMatch",
+                "401 Unauthorized",
+                "403 Forbidden",
+            ];
             if refused.iter().any(|r| text.contains(r)) {
                 anyhow::anyhow!(
-                    "{text}\nLimen's verifier role could not read the audit bucket. Whoever runs your audit bucket needs to give that role the verifier_policy_json permissions."
+                    "{text}\nLimen's verifier role could not read the audit bucket. Whoever runs your audit bucket needs to give that role read access (on AWS, the verifier_policy_json permissions)."
                 )
             } else {
                 e
@@ -269,14 +319,14 @@ async fn verify_bucket(
         eprintln!("OK: every batch is present, unmodified, signed, and chained");
     } else {
         for p in &report.problems {
-            eprintln!("PROBLEM: {p}");
+            say(&format!("PROBLEM: {p}"));
         }
     }
     if report.seq_gaps.is_empty() {
         eprintln!("OK: no producer has a sequence gap");
     } else {
         for g in &report.seq_gaps {
-            eprintln!("GAP: {g}");
+            say(&format!("GAP: {g}"));
         }
         eprintln!(
             "  (a gap is an event that was not recorded or not shipped; under fail_closed a refused action's failed emit also leaves one)"
@@ -286,7 +336,7 @@ async fn verify_bucket(
         eprintln!("OK: no sequence number is used by two events");
     } else {
         for c in &report.seq_conflicts {
-            eprintln!("CONFLICT: {c}");
+            say(&format!("CONFLICT: {c}"));
         }
     }
     if report.ok() {
@@ -323,21 +373,21 @@ fn verify_evidence(
         }
     }
     if let Some(m) = &v.manifest {
-        eprintln!(
+        say(&format!(
             "pack for {} to {}, {} sections, exported by {} from {}",
             m.from,
             m.to,
             m.files.len(),
             m.requested_by,
             m.control_plane
-        );
+        ));
     }
     if problems.is_empty() {
         eprintln!("OK: the manifest is signed by the control plane and every section matches it");
         Ok(())
     } else {
         for p in &problems {
-            eprintln!("PROBLEM: {p}");
+            say(&format!("PROBLEM: {p}"));
         }
         std::process::exit(2);
     }
@@ -376,7 +426,7 @@ fn verify_controls(
     let mut failed = false;
     let mut skipped = false;
     if let Some(run) = &v.run {
-        eprintln!(
+        say(&format!(
             "run {} ({}) by {}, {} to {}, policy version {}",
             run.meta.run_id,
             run.meta.trigger,
@@ -384,25 +434,25 @@ fn verify_controls(
             run.meta.started_at,
             run.meta.finished_at,
             run.meta.policy_version
-        );
+        ));
         for c in &run.checks {
             let word = match c.status {
                 Status::Passed => "PASSED ",
                 Status::Failed => "FAILED ",
                 Status::Skipped => "SKIPPED",
             };
-            eprintln!("{word} {}: {}", c.id, one_line(&c.detail));
+            say(&format!("{word} {}: {}", c.id, c.detail));
         }
         let counts = Counts::of(&run.checks);
         failed = counts.failed > 0;
         skipped = counts.skipped > 0;
-        eprintln!(
+        say(&format!(
             "{} passed, {} failed, {} skipped. {}",
             counts.passed, counts.failed, counts.skipped, run.meta.attestation
-        );
+        ));
     }
     for p in &problems {
-        eprintln!("PROBLEM: {p}");
+        say(&format!("PROBLEM: {p}"));
     }
     if problems.is_empty() && !failed && !(strict && skipped) {
         eprintln!("OK: the report is signed by the control plane and every section matches it");
@@ -417,7 +467,20 @@ fn verify_controls(
 
 #[cfg(test)]
 mod tests {
-    use super::one_line;
+    use super::{one_line, who_on};
+
+    #[test]
+    fn a_hit_names_its_user_and_resource_without_escapes() {
+        assert_eq!(
+            who_on("ada@example.com", "web-1"),
+            "ada@example.com on web-1"
+        );
+        assert_eq!(who_on("", "web-1"), "web-1");
+        assert_eq!(who_on("ada@example.com", ""), "ada@example.com");
+        // A denied request names any resource it likes, and it is audited.
+        let out = who_on("ada@example.com", "x\u{1b}]0;owned\u{7}\u{1b}[2J\ny");
+        assert!(!out.chars().any(char::is_control), "{out:?}");
+    }
 
     #[test]
     fn terminal_escapes_are_not_printed() {

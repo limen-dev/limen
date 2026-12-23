@@ -1,36 +1,31 @@
-# Runbook: onboarding an SSH target
+# Add an SSH host
 
-Limen never gives users keys that work on hosts directly. A target trusts the **Limen SSH user CA**. The worker serving the target presents a one-minute certificate from that CA for each session, for exactly one login.
+Your host trusts Limen's SSH certificate authority, and nobody needs a key on it. Limen signs in with a one-minute certificate for each session.
 
-## 1. Trust the Limen SSH user CA on the host
+## 1. Trust Limen on the host
 
-Get the CA's public key from the control plane's exported CA directory (`ssh-user-ca.pub`), or from an admin. Then on the host:
+Get `ssh-user-ca.pub` from the control plane's exported CA directory. Then, on the host:
 
 ```sh
 sudo install -m 0644 ssh-user-ca.pub /etc/ssh/limen-user-ca.pub
 sudo tee /etc/ssh/sshd_config.d/limen.conf >/dev/null <<'CONF'
 TrustedUserCAKeys /etc/ssh/limen-user-ca.pub
-# The certificate must list the login as a principal (the default without
-# AuthorizedPrincipalsFile). Log certificate key IDs, which name the Limen
-# session and user.
 LogLevel VERBOSE
 CONF
 sudo sshd -t && sudo systemctl reload sshd
 ```
 
-The logins you grant in policy must exist on the host. Accounts may be locked for passwords (`*` in `/etc/shadow`), but not disabled (`!`) on systems where sshd treats that as locked for all methods.
+`LogLevel VERBOSE` puts the Limen session and user in the host's own log. The logins that policy grants must exist on the host.
 
-Optional hardening, if the host is only reached through Limen: `AuthorizedKeysFile none`, `PasswordAuthentication no`, `AllowAgentForwarding no`, `AllowTcpForwarding no`.
+If people reach the host only through Limen, you can also set `AuthorizedKeysFile none` and `PasswordAuthentication no`.
 
-For `scp` and `sftp`, sshd needs an SFTP subsystem (`Subsystem sftp internal-sftp`, or the distribution's `sftp-server`); most distributions configure one. `rsync` and `git` over SSH need those programs on the host.
-
-## 2. Pin the host key in policy
+## 2. Describe the host
 
 ```sh
 ssh-keyscan -t ed25519 web-1.internal 2>/dev/null | cut -d' ' -f2,3
 ```
 
-Check the fingerprint out of band (cloud console, image build log). Then:
+**Check that key another way**, such as in your cloud console, before you trust it. Then:
 
 ```yaml
 kind: resource
@@ -39,23 +34,30 @@ metadata: { name: web-1, labels: { env: prod } }
 spec:
   ssh: { address: "web-1.internal:22", host_key: "ssh-ed25519 AAAA..." }
   worker_selector: { pool: prod-vpc }
+---
+kind: role
+version: v1
+metadata: { name: prod-shell }
+spec:
+  allow:
+    - resources: { kind: [ssh], labels: { env: [prod] } }
+      ssh: { logins: [ubuntu] }
 ```
 
-Without `host_key`, the worker refuses the resource. When the host key changes (for example on a rebuild), update the pin.
+If you rebuild the host, update `host_key`.
 
-## 3. Check
+## 3. Check it
 
 ```sh
-limen ls                                  # the resource shows up with its logins
-limen ssh web-1 -- hostname
-sudo journalctl -u sshd | grep 'Accepted certificate ID "limen:'
+limen ls
+limen ssh ubuntu@web-1 -- hostname
 ```
 
-| Symptom | Cause |
+| Message | What to do |
 |---|---|
-| `worker couldn't open the session: resource has no pinned host_key` | Add `host_key` to the resource |
-| `the target rejected the session certificate` | `TrustedUserCAKeys` missing or pointing at the wrong CA; or the login doesn't exist on the host |
-| `target host key doesn't match the pinned key` (worker log) | Host key changed or the address points elsewhere. Investigate before re-pinning |
-| `no worker is connected that can reach web-1` | No worker carries labels matching `worker_selector` |
-| `access denied to root@web-1` | Policy doesn't grant that login. Check `limen ls` |
-| `subsystem request failed` from `scp` or `sftp` | The host has no SFTP subsystem. Configure one (above), or use `scp -O` |
+| `resource has no pinned host_key` | Add `host_key` |
+| `the target rejected the session certificate` | Check `TrustedUserCAKeys`, and that the login exists on the host. Some systems refuse an account disabled with `!` in `/etc/shadow`; use `*` |
+| `target host key doesn't match the pinned key` | The host changed, or the address points elsewhere. **Find out why** before you update the key |
+| `no worker is connected that can reach web-1` | No worker's labels match `worker_selector` |
+| `access denied to root@web-1` | Policy doesn't grant that login |
+| `subsystem request failed`, from `scp` | The host has no SFTP subsystem. Add `Subsystem sftp internal-sftp`, or use `scp -O` |

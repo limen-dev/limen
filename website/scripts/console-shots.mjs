@@ -12,16 +12,18 @@
 //                     nothing is added to a trust store.
 //   CONSOLE_URL       default https://localhost:3443
 //   CONSOLE_USER      default admin@example.com (password: CONSOLE_PASSWORD, default "password")
+//   OVERVIEW_USER     default developer@example.com: the Overview picture is an ordinary person's page, without an
+//                     administrator's counters and warnings
 //   OUT               where the pictures go, default ./console-shots
 //   PREP=1            first do the console steps some pictures need: star three resources, disable the user
 //                     `contractor@example.com` with a reason. It changes the stack.
-//   REPLAY_SESSION, COMMANDS_SESSION   session ids for the Replay and Commands pictures, when the newest
-//                     SSH session and the newest database session are not the ones you want.
+//   REPLAY_SESSION    session id for the Replay picture, when the newest SSH session is not the one you want.
 //   CHROMIUM_EXECUTABLE   a browser to use instead of Playwright's own.
 // Arguments: ids to retake (for example `overview replay`); none means all.
 //
 // Sign in once per person in the CLI while seeding: Dex refuses an earlier login's refresh token when the same
-// person signs in again, and the IdP check then locks them (docs/guides/offboarding.md, "Dex").
+// person signs in again, and the IdP check then locks them (docs/guides/offboarding.md, "Dex"). This script signs in
+// OVERVIEW_USER too, which ends their CLI login: retake `overview` last, in a run of its own.
 import { createHash, X509Certificate } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -46,19 +48,24 @@ const browser = await chromium.launch({
   ...(process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {}),
   args: [`--ignore-certificate-errors-spki-list=${spki}`],
 });
-const ctx = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: SCALE });
-const page = await ctx.newPage();
-
-await page.goto(`${BASE}/console/login`, { waitUntil: 'networkidle' });
-await page.fill('input[name="login"]', USER);
-await page.fill('input[name="password"]', PASSWORD);
-await Promise.all([page.waitForURL(/\/console\//, { timeout: 30000 }), page.click('button[type="submit"]')]);
-await page.waitForLoadState('networkidle');
+/** A page signed in as this person, in its own browser context. */
+async function signedIn(user) {
+  const ctx = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: SCALE });
+  const p = await ctx.newPage();
+  await p.goto(`${BASE}/console/login`, { waitUntil: 'networkidle' });
+  await p.fill('input[name="login"]', user);
+  await p.fill('input[name="password"]', PASSWORD);
+  await Promise.all([p.waitForURL(/\/console\//, { timeout: 30000 }), p.click('button[type="submit"]')]);
+  await p.waitForLoadState('networkidle');
+  return p;
+}
+const admin = await signedIn(USER);
+let page = admin;
 
 const settle = async (ms = 700) => { await page.waitForLoadState('networkidle'); await page.waitForTimeout(ms); };
 const go = async (path) => { await page.goto(BASE + path, { waitUntil: 'networkidle' }); await settle(); };
 
-/** The newest session whose row has this link text ("Replay" for a recording, "Details" for the rest). */
+/** The newest session whose row has this link text ("Replay" for a recording). */
 async function newestSession(linkText) {
   await go('/console/sessions');
   return page.$$eval('main tr', (rows, text) => {
@@ -71,12 +78,17 @@ async function newestSession(linkText) {
 }
 const firstLink = async (list, prefix) => { await go(list); return page.$$eval(`main a[href^="${prefix}"]`, (as) => as[0]?.getAttribute('href') ?? null); };
 
+const wantsOverview = !only.length || only.includes('overview');
+const member = wantsOverview ? await signedIn(process.env.OVERVIEW_USER ?? 'developer@example.com') : null;
+
 if (process.env.PREP === '1') {
-  for (const r of ['orders-staging', 'web-staging-1', 'cache-staging']) {
+  for (const who of [admin, member]) for (const r of who ? ['orders-staging', 'web-staging-1', 'cache-staging'] : []) {
+    page = who;
     await go(`/console/resources/${r}`);
     const star = page.locator('main form[action="/console/favourites"] button').first();
-    if (/^Favourite$/i.test((await star.innerText()).trim())) await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle' }), star.click()]);
+    if ((await star.getAttribute('aria-pressed')) !== 'true') await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle' }), star.click()]);
   }
+  page = admin;
   await go('/console/users/contractor%40example.com');
   const disable = page.locator('main form[action$="/lock"]'); // absent when the user is already disabled
   if (await disable.count()) {
@@ -87,10 +99,11 @@ if (process.env.PREP === '1') {
 
 // id -> where to go, and what to do there. The ids are the homepage tabs (consolePages in src/pages/index.astro).
 const pages = {
-  overview: { path: '/console/' },
-  resources: { path: '/console/resources' },
+  overview: { path: '/console/', as: member },
   connect: { path: '/console/resources/orders-staging?who=limen_read' },
+  add: { path: '/console/setup' },
   sessions: { path: '/console/sessions' },
+  clouds: { path: '/console/clouds' },
   replay: {
     find: async () => process.env.REPLAY_SESSION ? `/console/sessions/${process.env.REPLAY_SESSION}` : newestSession('Replay'),
     prep: async () => {
@@ -100,7 +113,6 @@ const pages = {
       await page.waitForTimeout(300);
     },
   },
-  commands: { find: async () => process.env.COMMANDS_SESSION ? `/console/sessions/${process.env.COMMANDS_SESSION}` : newestSession('Details') },
   access: {
     path: '/console/access',
     prep: async () => {
@@ -111,8 +123,6 @@ const pages = {
     },
   },
   reviews: { find: () => firstLink('/console/reviews', '/console/reviews/') },
-  controls: { path: '/console/controls' },
-  users: { path: '/console/users' },
   audit: {
     path: '/console/audit',
     prep: async () => {
@@ -121,9 +131,6 @@ const pages = {
       await settle(1000);
     },
   },
-  dashboards: { path: '/console/dashboards' },
-  policy: { path: '/console/policy' },
-  simulator: { path: '/console/simulator?person=developer%40example.com' },
   palette: {
     path: '/console/',
     prep: async () => {
@@ -137,10 +144,14 @@ const pages = {
 
 const log = [];
 for (const theme of ['dark', 'light']) {
-  await page.goto(`${BASE}/console/`, { waitUntil: 'networkidle' });
-  await page.evaluate((t) => localStorage.setItem('limen-theme', t), theme);
+  for (const p of [admin, member]) {
+    if (!p) continue;
+    await p.goto(`${BASE}/console/`, { waitUntil: 'networkidle' });
+    await p.evaluate((t) => localStorage.setItem('limen-theme', t), theme);
+  }
   for (const [id, spec] of Object.entries(pages)) {
     if (only.length && !only.includes(id)) continue;
+    page = spec.as ?? admin;
     const path = spec.find ? await spec.find() : spec.path;
     if (!path) { log.push(`${id}: nothing to show on this stack (seed it first)`); continue; }
     await go(path);

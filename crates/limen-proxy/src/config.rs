@@ -71,8 +71,14 @@ pub struct Config {
     pub data_dir: PathBuf,
 
     /// On shutdown, how long to wait for API connections to finish. Worker
-    /// tunnels are closed right away so workers move to another proxy.
-    #[arg(long, env = "LIMEN_DRAIN_TIMEOUT_SECS", default_value_t = 20)]
+    /// tunnels are closed right away so workers move to another proxy. At
+    /// most a day.
+    #[arg(
+        long,
+        env = "LIMEN_DRAIN_TIMEOUT_SECS",
+        default_value_t = 20,
+        value_parser = clap::value_parser!(u64).range(0..=86_400)
+    )]
     pub drain_timeout_secs: u64,
 
     /// How old the policy snapshot may get while the control plane is
@@ -167,6 +173,23 @@ mod tests {
         Cli::try_parse_from(argv).map(|c| c.config)
     }
 
+    /// The join token never shows in `Debug`, plain or pretty, while the
+    /// parsed value still holds it.
+    #[test]
+    fn debug_of_the_config_never_shows_the_join_token() {
+        let token = "join-token-under-test";
+        let c = parse_with(&[&format!("--join-token={token}")]).expect("parses");
+        assert_eq!(
+            c.join_token.as_ref().map(|t| t.expose().as_str()),
+            Some(token)
+        );
+        for out in [format!("{c:?}"), format!("{c:#?}")] {
+            assert!(!out.contains(token), "{out}");
+            assert!(!out.contains("under-test"), "{out}");
+            assert!(out.contains("[REDACTED]"), "{out}");
+        }
+    }
+
     #[test]
     fn the_public_certificate_and_its_key_come_together() {
         assert!(parse_with(&[]).expect("none").public_cert_file.is_none());
@@ -198,6 +221,9 @@ mod tests {
             "--ping-interval-secs=3601",
             "--report-interval-secs=0",
             "--report-interval-secs=3601",
+            // Past a day: `Instant + Duration` would overflow at shutdown.
+            "--drain-timeout-secs=86401",
+            "--drain-timeout-secs=18446744073709551615",
         ] {
             assert!(parse_with(&[bad]).is_err(), "{bad}");
         }

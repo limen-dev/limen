@@ -110,9 +110,10 @@ pub(crate) struct Admitted {
 impl Admitted {
     /// Why an open stream (a `watch`, `logs -f`, or an upgraded `exec`,
     /// `attach`, or `port-forward`) must stop at `now`: the session reached
-    /// its deadline, an access grant it depends on ended, or the user was
-    /// locked, logged out, or the session killed. `restrictions` is from the
-    /// worker's latest snapshot, if it has one.
+    /// its deadline, the proxy that signed its grant was revoked, an access
+    /// grant it depends on ended, or the user was locked, logged out, or the
+    /// session killed. `restrictions` is from the worker's latest snapshot,
+    /// if it has one.
     pub(super) fn stop_reason(
         &self,
         restrictions: Option<&Restrictions>,
@@ -122,6 +123,11 @@ impl Admitted {
             return Some("max_session_ttl reached");
         }
         let restrictions = restrictions?;
+        // Admission refuses a revoked proxy's grants (TB2); a stream it
+        // already carries, which it can still read and write, ends too.
+        if restrictions.is_revoked(&self.proxy_id) {
+            return Some("proxy revoked");
+        }
         if !self.request_ids.is_empty()
             && restrictions.grant_ended(&self.request_ids, now.unix_timestamp())
         {
@@ -299,6 +305,24 @@ mod tests {
         assert_eq!(
             a.stop_reason(Some(&expired), now),
             Some("the access grant ended")
+        );
+    }
+
+    #[test]
+    fn a_stream_stops_when_its_proxy_is_revoked() {
+        let now = OffsetDateTime::now_utc();
+        let other = Restrictions {
+            revoked_components: ["p-2".to_owned()].into(),
+            ..Restrictions::default()
+        };
+        assert_eq!(admitted(now, &[]).stop_reason(Some(&other), now), None);
+        let revoked = Restrictions {
+            revoked_components: ["p-1".to_owned()].into(),
+            ..Restrictions::default()
+        };
+        assert_eq!(
+            admitted(now, &[]).stop_reason(Some(&revoked), now),
+            Some("proxy revoked")
         );
     }
 

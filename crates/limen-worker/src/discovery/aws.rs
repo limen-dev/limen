@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use time::OffsetDateTime;
 
-use super::xml::{self, Node};
 use crate::db::sigv4::{self, Credentials};
+use limen_cloud::xml::{self, Node};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_RESPONSE: usize = 16 * 1024 * 1024;

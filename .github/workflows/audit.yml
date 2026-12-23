@@ -12,6 +12,7 @@ on:
       - "Cargo.lock"
       - "**/Cargo.toml"
       - "deny.toml"
+      - ".cargo/audit.toml"
       - "mise.toml"
       - ".github/workflows/audit.yml"
   # Pull requests run through ci.yml, which reads the paths above.
@@ -44,7 +45,7 @@ jobs:
           persist-credentials: false
 
       - name: Install cargo-deny and cargo-audit
-        uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           install_args: rust cargo-deny cargo:cargo-audit
 

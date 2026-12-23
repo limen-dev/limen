@@ -7,15 +7,13 @@ const WEB_PHASE12: &str = include_str!("../../../examples/policy/stacks/web/phas
 const PLANNED: &str = concat!(
     include_str!("../../../examples/policy/shared/planned-access.yaml"),
     "\n---\n",
-    include_str!("../../../examples/policy/stacks/database/planned.yaml"),
-    "\n---\n",
     include_str!("../../../examples/policy/stacks/kube/planned.yaml"),
     "\n---\n",
-    include_str!("../../../examples/policy/stacks/messaging/planned.yaml"),
+    include_str!("../../../examples/policy/placeholders/messaging.yaml"),
     "\n---\n",
-    include_str!("../../../examples/policy/stacks/web/planned.yaml"),
+    include_str!("../../../examples/policy/placeholders/web.yaml"),
     "\n---\n",
-    include_str!("../../../examples/policy/stacks/tcp/planned.yaml"),
+    include_str!("../../../examples/policy/placeholders/tcp.yaml"),
 );
 const RESOURCES: &str = concat!(
     include_str!("../../../examples/policy/stacks/ssh/resources.yaml"),
@@ -29,6 +27,14 @@ const RESOURCES: &str = concat!(
     include_str!("../../../examples/policy/stacks/messaging/resources.yaml"),
     "\n---\n",
     include_str!("../../../examples/policy/stacks/search/resources.yaml"),
+    "\n---\n",
+    include_str!("../../../examples/policy/placeholders/ssh.yaml"),
+    "\n---\n",
+    include_str!("../../../examples/policy/placeholders/database.yaml"),
+    "\n---\n",
+    include_str!("../../../examples/policy/placeholders/mongo.yaml"),
+    "\n---\n",
+    include_str!("../../../examples/policy/placeholders/search.yaml"),
 );
 
 fn example() -> Policy {
@@ -183,6 +189,7 @@ fn accessible_lists_resources_and_principals() {
     assert_eq!(
         summary,
         [
+            ("billing-mysql-staging", vec!["limen_read"]),
             ("cache-staging", vec!["read"]),
             ("cache-valkey", vec!["read"]),
             ("catalog-staging", vec!["read"]),
@@ -204,6 +211,7 @@ fn accessible_lists_resources_and_principals() {
         names,
         [
             "bastion-staging",
+            "billing-mysql-staging",
             "cache-staging",
             "cache-valkey",
             "catalog-atlas",
@@ -219,6 +227,7 @@ fn accessible_lists_resources_and_principals() {
             "reviews-docdb",
             "search-opensearch",
             "search-staging",
+            "warehouse-prod",
             "web-staging-1"
         ]
     );
@@ -273,7 +282,7 @@ fn digest_and_diff() {
     let c =
         Policy::parse_yaml([("roles.yaml", ROLES), ("mappings.yaml", MAPPINGS)]).expect("valid");
     let diff = a.diff(&c);
-    assert_eq!(diff.removed.len(), 17);
+    assert_eq!(diff.removed.len(), 19);
     assert!(diff.added.is_empty() && diff.changed.is_empty());
     assert_ne!(a.digest(), c.digest());
 }
@@ -850,6 +859,156 @@ mod bots {
         );
     }
 
+    fn accepted(body: &str) -> Policy {
+        Policy::parse_yaml([("b.yaml", bot_doc(body).as_str())])
+            .unwrap_or_else(|e| panic!("refused:\n{body}\n{e}"))
+    }
+
+    /// A list means "any of these", so one pull request ref or event anywhere
+    /// in it lets fork code in as surely as a single value would.
+    #[test]
+    fn a_pull_request_ref_or_event_inside_a_list_is_refused() {
+        for body in [
+            "  join:\n    method: github_actions\n    match: { repository: acme/infra, ref: [refs/heads/main, refs/pull/7/merge] }\n",
+            "  join:\n    method: github_actions\n    match: { repository: acme/infra, ref: refs/heads/main, event_name: pull_request }\n",
+            "  join:\n    method: github_actions\n    match: { repository: acme/infra, ref: refs/heads/main, event_name: [push, pull_request] }\n",
+            "  join:\n    method: github_actions\n    match: { repository: acme/infra, ref: refs/heads/main, event_name: [push, pull_request_target] }\n",
+        ] {
+            let e = rejected(body);
+            assert!(e.contains("pull request"), "{body}\n{e}");
+        }
+        accepted(
+            "  join:\n    method: github_actions\n    match: { repository: acme/infra, ref: [refs/heads/main, refs/heads/release], event_name: [push, workflow_dispatch] }\n",
+        );
+    }
+
+    /// `ref_protected` must say `"true"` and only that: a list that also
+    /// allows `"false"` would let an unprotected branch of the same name in.
+    #[test]
+    fn a_gitlab_ref_rule_accepts_only_ref_protected_true() {
+        for protected in ["\"false\"", "[\"true\", \"false\"]", "\"True\"", "\"yes\""] {
+            let e = rejected(&format!(
+                "  join:\n    method: gitlab\n    match: {{ project_path: acme/x, ref: main, ref_protected: {protected} }}\n"
+            ));
+            assert!(e.contains("ref_protected"), "{protected}: {e}");
+        }
+        for protected in ["\"true\"", "[\"true\"]"] {
+            accepted(&format!(
+                "  join:\n    method: gitlab\n    match: {{ project_path: acme/x, ref: main, ref_protected: {protected} }}\n"
+            ));
+        }
+    }
+
+    #[test]
+    fn claim_names_and_values_are_bounded_and_printable() {
+        let rule = |extra: &str| {
+            format!(
+                "  join:\n    method: github_actions\n    match: {{ repository: acme/infra, ref: refs/heads/main, {extra} }}\n"
+            )
+        };
+        // Values: 1 to 256 characters, no control characters, at least one.
+        accepted(&rule(&format!("actor: \"{}\"", "a".repeat(256))));
+        let e = rejected(&rule(&format!("actor: \"{}\"", "a".repeat(257))));
+        assert!(e.contains("invalid value"), "{e}");
+        for bad in [
+            "actor: \"\"",
+            "actor: \"a\\tb\"",
+            "actor: \"a\\nb\"",
+            "actor: [ok, \"\"]",
+        ] {
+            let e = rejected(&rule(bad));
+            assert!(e.contains("invalid value"), "{bad}: {e}");
+        }
+        let e = rejected(&rule("actor: []"));
+        assert!(e.contains("has no values"), "{e}");
+        // Names: 1 to 64 of [A-Za-z0-9_.:-].
+        accepted(&rule(&format!("{}: x", "k".repeat(64))));
+        accepted(&rule("\"job_workflow_ref.v-1:x\": x"));
+        for bad in [
+            format!("{}: x", "k".repeat(65)),
+            "\"\": x".to_owned(),
+            "\"a b\": x".to_owned(),
+            "\"a/b\": x".to_owned(),
+            "\"a*\": x".to_owned(),
+            "\"caf\u{e9}\": x".to_owned(),
+        ] {
+            let e = rejected(&rule(&bad));
+            assert!(e.contains("invalid claim name"), "{bad}: {e}");
+        }
+    }
+
+    /// An issuer is a scheme and a bare host, with an optional port and path.
+    #[test]
+    fn an_issuer_needs_a_scheme_and_a_bare_host() {
+        let rule = |issuer: &str| {
+            format!(
+                "  join:\n    method: oidc\n    issuer: \"{issuer}\"\n    match: {{ sub: x }}\n"
+            )
+        };
+        for bad in [
+            "i.example.com",
+            "ftp://i.example.com",
+            "HTTPS://i.example.com",
+        ] {
+            let e = rejected(&rule(bad));
+            assert!(e.contains("must start with https://"), "{bad}: {e}");
+        }
+        for bad in [
+            "https://",
+            "https:///path",
+            "https://i.example.com?x=1",
+            "https://i.example.com/a?x=1",
+            "https://i.example.com#frag",
+            "https://i.example.com/a b",
+            "https://i.example.com/a\\tb",
+            "https://u@i.example.com",
+        ] {
+            let e = rejected(&rule(bad));
+            assert!(e.contains("needs a host"), "{bad}: {e}");
+        }
+        for ok in [
+            "https://i.example.com",
+            "https://i.example.com:8443/realms/ci/",
+            "http://localhost:5556/dex",
+        ] {
+            accepted(&rule(ok));
+        }
+        // A GitHub rule that names its issuer is held to the same rules.
+        let e = rejected(
+            "  join:\n    method: github_actions\n    issuer: \"https://token.actions.githubusercontent.com?x\"\n    match: { repository: a/b, ref: refs/heads/main }\n",
+        );
+        assert!(e.contains("needs a host"), "{e}");
+    }
+
+    /// A list accepts a token whose claim is any one of its values, exactly.
+    #[test]
+    fn a_list_matches_any_one_of_its_values_exactly() {
+        let p = accepted(
+            "  join:\n    method: github_actions\n    match: { repository: acme/infra, ref: [refs/heads/main, refs/heads/release] }\n",
+        );
+        let issuer = "https://token.actions.githubusercontent.com";
+        let found = |git_ref: &str| {
+            p.match_bots(
+                JoinMethod::GithubActions,
+                issuer,
+                &claims(&[("repository", "acme/infra"), ("ref", git_ref)]),
+                None,
+            )
+            .len()
+        };
+        assert_eq!(found("refs/heads/main"), 1);
+        assert_eq!(found("refs/heads/release"), 1);
+        for wrong in [
+            "refs/heads/dev",
+            "refs/heads/main ",
+            "refs/heads/Main",
+            "refs/heads/main,refs/heads/release",
+            "",
+        ] {
+            assert_eq!(found(wrong), 0, "{wrong:?}");
+        }
+    }
+
     #[test]
     fn method_specific_rules() {
         assert!(
@@ -1130,6 +1289,23 @@ fn redis_grants_come_from_matching_allow_rules() {
 fn rejects_blank_redis_restrictions() {
     let bad = "kind: role\nversion: v1\nmetadata: {name: a}\nspec:\n  allow:\n    - resources: {kind: [redis]}\n      redis: {users: [u], deny_commands: ['']}";
     assert!(matches!(parse_err(bad), PolicyError::Invalid { .. }));
+}
+
+#[test]
+fn rejects_redis_command_entries_that_never_match() {
+    for entry in ["'CLIENT|KILL'", "'CONFIG SET maxmemory'"] {
+        for field in ["deny_commands", "allow_commands"] {
+            let bad = format!(
+                "kind: role\nversion: v1\nmetadata: {{name: a}}\nspec:\n  allow:\n    - resources: {{kind: [redis]}}\n      redis: {{users: [u], {field}: [{entry}]}}"
+            );
+            assert!(
+                matches!(parse_err(&bad), PolicyError::Invalid { .. }),
+                "{field}: {entry}"
+            );
+        }
+    }
+    let good = "kind: role\nversion: v1\nmetadata: {name: a}\nspec:\n  allow:\n    - resources: {kind: [redis]}\n      redis: {users: [u], deny_commands: [KEYS, 'CLIENT KILL']}";
+    assert!(Policy::parse_yaml([("p.yaml", good)]).is_ok());
 }
 
 #[test]
@@ -1562,4 +1738,69 @@ fn sql_literals_are_normalized_unless_the_resource_opts_out() {
         serde_json::to_value(&off).expect("serializes")["normalize_literals"],
         false
     );
+}
+
+/// The product is for names and logos. The usual one stays out of the snapshot, so components
+/// from before the setting still read it.
+#[test]
+fn a_resource_can_say_which_product_it_is() {
+    let doc = |spec: &str| {
+        Policy::parse_yaml_documents([(
+            "r.yaml",
+            format!(
+                "kind: resource\nversion: v1\nmetadata: {{ name: thing }}\nspec: {{ {spec} }}\n"
+            )
+            .as_str(),
+        )])
+    };
+    for (spec, product, written) in [
+        (
+            r#"redis: { endpoint: "c:6379", iam_auth: false }"#,
+            "redis",
+            false,
+        ),
+        (
+            r#"redis: { endpoint: "c:6379", iam_auth: false, engine: redis }"#,
+            "redis",
+            false,
+        ),
+        (
+            r#"redis: { endpoint: "c:6379", iam_auth: false, engine: valkey }"#,
+            "valkey",
+            true,
+        ),
+        (
+            r#"mysql: { endpoint: "d:3306", iam_auth: false }"#,
+            "mysql",
+            false,
+        ),
+        (
+            r#"mysql: { endpoint: "d:3306", iam_auth: false, engine: mariadb }"#,
+            "mariadb",
+            true,
+        ),
+        (r#"ssh: { address: "h:22" }"#, "ssh", false),
+    ] {
+        let docs = doc(spec).expect(spec);
+        let Document::Resource(r) = &docs[0] else {
+            panic!("not a resource")
+        };
+        assert_eq!(r.spec.product(), product, "{spec}");
+        let json = serde_json::to_string(&r.spec).expect("json");
+        assert_eq!(json.contains("engine"), written, "{json}");
+    }
+    assert!(doc(r#"redis: { endpoint: "c:6379", engine: memcached }"#).is_err());
+}
+
+#[test]
+fn only_mysql_targets_can_be_mariadb() {
+    let policy = |kind: &str| {
+        Policy::parse_yaml([(
+            "r.yaml",
+            format!("kind: resource\nversion: v1\nmetadata: {{ name: thing }}\nspec: {{ {kind}: {{ endpoint: \"d:1\", iam_auth: false, engine: mariadb }} }}\n").as_str(),
+        )])
+        .map(|_| ())
+    };
+    assert_eq!(policy("mysql"), Ok(()));
+    assert!(policy("postgres").is_err_and(|e| e.to_string().contains("only for mysql")));
 }

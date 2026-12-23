@@ -126,7 +126,7 @@ step "The CI job logs in as the bot: no secret, and no limen:admin"
 mint 1 > "$state/work/token-1.jwt"
 as_bot --server "$LIMEN_SERVER" login --bot github_actions --token-file "$state/work/token-1.jwt" --ca-file "$ca" >/dev/null
 rm -f "$state/work/token-1.jwt"
-as_bot manage whoami > "$state/work/whoami.json"
+as_bot admin manage whoami > "$state/work/whoami.json"
 [ "$(json 'd["grant"]["namespace"]' < "$state/work/whoami.json")" = demo-team ] || fail "the bot's grant isn't demo-team"
 [ "$(json 'd["admin"]' < "$state/work/whoami.json")" = False ] || fail "the bot is an admin"
 pass "bot:demo-terraform writes in namespace demo-team, from profile demo-ssh only"
@@ -134,12 +134,12 @@ pass "bot:demo-terraform writes in namespace demo-team, from profile demo-ssh on
 step "It registers its host from the profile, as terraform apply would"
 host_key="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAkWE808+SBJ5tbkLTrbcpmj4Qg2UvqRG/CYJgBwP1S"
 spec="{\"ssh\":{\"address\":\"sshd-target:22\",\"host_key\":\"$host_key\"}}"
-as_bot manage put-resource demo-web --profile demo-ssh --spec "$spec" --label env=staging \
+as_bot admin manage put-resource demo-web --profile demo-ssh --spec "$spec" --label env=staging \
   --source terraform/demo --request-id 6f1c2b7a-3d4e-4f50-8a9b-0c1d2e3f4a5b > "$state/work/created.json"
 [ "$(json 'd["outcome"]' < "$state/work/created.json")" = applied ] || fail "the resource wasn't applied"
 [ "$(json 'd["documents"][0]["effective_labels"]["team"]' < "$state/work/created.json")" = demo ] || fail "the profile's fixed label is missing"
 json '"\n".join("  " + c for c in d["access_changes"])' < "$state/work/created.json"
-again="$(as_bot manage put-resource demo-web --profile demo-ssh --spec "$spec" --label env=staging \
+again="$(as_bot admin manage put-resource demo-web --profile demo-ssh --spec "$spec" --label env=staging \
   --source terraform/demo --request-id 6f1c2b7a-3d4e-4f50-8a9b-0c1d2e3f4a5b | json 'd["policy_version"]')"
 [ "$again" = "$(json 'd["policy_version"]' < "$state/work/created.json")" ] || fail "a retry wrote again"
 pass "demo-web registered; a retry with the same request id returned the first result"
@@ -147,7 +147,7 @@ pass "demo-web registered; a retry with the same request id returned the first r
 step "Outside its grant, it's refused, and the refusals are audited"
 refuse() {
   local why="$1"; shift
-  if as_bot manage "$@" >/dev/null 2>"$state/work/refused.err"; then fail "accepted: $*"; fi
+  if as_bot admin manage "$@" >/dev/null 2>"$state/work/refused.err"; then fail "accepted: $*"; fi
   grep -q "$why" "$state/work/refused.err" || { cat "$state/work/refused.err"; fail "refused for the wrong reason (wanted: $why)"; }
   echo "  refused: $why"
 }
@@ -163,7 +163,7 @@ pass "names, hosts, metadata addresses, labels, and the worker are out of the wr
 
 step "Policy applied from files leaves the writer's resource alone"
 apply_files
-owner="$(as_admin manage get resource demo-web | json 'd["owner"]["source"]')" \
+owner="$(as_admin admin manage get resource demo-web | json 'd["owner"]["source"]')" \
   || fail "a file apply dropped the writer's resource"
 [ "$owner" = terraform/demo ] || fail "the resource changed owner: $owner"
 pass "limen admin apply replaced its own source only"
@@ -175,18 +175,18 @@ as_developer ssh demo-web -- 'echo "hello from $(hostname), registered by a pipe
 pass "a resource a pipeline registered works like any other"
 
 step "terraform destroy: the bot deletes it, and it's gone"
-etag="$(as_bot manage get resource demo-web | json 'd["etag"]')"
-as_bot manage delete-resource demo-web --source terraform/demo --etag "$etag" | json 'd["outcome"]' | grep -q applied || fail "delete"
-as_bot manage delete-resource demo-web --source terraform/demo --if-exists | json 'd["outcome"]' | grep -q unchanged || fail "a repeated delete"
+etag="$(as_bot admin manage get resource demo-web | json 'd["etag"]')"
+as_bot admin manage delete-resource demo-web --source terraform/demo --etag "$etag" | json 'd["outcome"]' | grep -q applied || fail "delete"
+as_bot admin manage delete-resource demo-web --source terraform/demo --if-exists | json 'd["outcome"]' | grep -q unchanged || fail "a repeated delete"
 sleep 11
 if as_developer ssh demo-web -- true >/dev/null 2>&1; then fail "the deleted resource is still reachable"; fi
 pass "deleted; a second delete is a no-op; the host is no longer reachable"
 
 step "The pipeline writes its own role and mapping; the access they give waits for a person"
-as_bot manage put role demo-web-readers --source terraform/demo \
+as_bot admin manage put role demo-web-readers --source terraform/demo \
   --spec '{"allow":[{"resources":{"kind":["ssh"],"labels":{"team":["demo"]}},"ssh":{"logins":["ubuntu"]}}]}' \
   | json 'd["outcome"]' | grep -q applied || fail "the writer's role"
-as_bot manage put role_mapping demo-viewers --source terraform/demo \
+as_bot admin manage put role_mapping demo-viewers --source terraform/demo \
   --spec '[{"idp_group":"viewers","roles":["demo-web-readers"]}]' \
   | json 'd["outcome"]' | grep -q applied || fail "the writer's mapping (it reaches nothing yet)"
 refuse "built-in role" put role_mapping demo-admins --source terraform/demo \
@@ -194,32 +194,32 @@ refuse "built-in role" put role_mapping demo-admins --source terraform/demo \
 refuse "requestable" put role demo-ask --source terraform/demo \
   --spec '{"allow":[],"request":{"who":{"groups":["viewers"]},"approvers":{"groups":["viewers"]},"max_duration":"1h"}}'
 refuse "can't write bot" put bot demo-sneaky --source terraform/demo --spec '{}'
-as_bot manage put-resource demo-api --profile demo-ssh --spec "$spec" --label env=staging \
+as_bot admin manage put-resource demo-api --profile demo-ssh --spec "$spec" --label env=staging \
   --source terraform/demo > "$state/work/held.json"
 [ "$(json 'd["outcome"]' < "$state/work/held.json")" = pending_approval ] \
   || { cat "$state/work/held.json"; fail "access from the writer's own mapping went through"; }
 change="$(json 'd["pending_change"]["id"]' < "$state/work/held.json")"
 json '"\n".join("  waits: " + c for c in d["pending_change"]["access_changes"] if "viewers" in c)' < "$state/work/held.json"
-if as_admin manage get resource demo-api >/dev/null 2>&1; then fail "a held resource exists"; fi
-if as_bot manage changes approve "$change" >/dev/null 2>"$state/work/refused.err"; then fail "the bot approved its own change"; fi
+if as_admin admin manage get resource demo-api >/dev/null 2>&1; then fail "a held resource exists"; fi
+if as_bot admin manage changes approve "$change" >/dev/null 2>"$state/work/refused.err"; then fail "the bot approved its own change"; fi
 grep -q "bots never do" "$state/work/refused.err" || { cat "$state/work/refused.err"; fail "the bot was refused for the wrong reason"; }
 pass "held as change $change; bots never decide"
 
 step "Someone on call reviews it in the CLI and approves it"
 LIMEN_HOME="$state/home-oncall" "$here/scripts/dev-login.sh" "$ONCALL" >/dev/null
 as_oncall() { LIMEN_HOME="$state/home-oncall" "$LIMEN_BIN" "$@"; }
-as_oncall manage changes ls | json '"\n".join("  pending: " + c["id"] + " by " + c["author"] + " (run by " + c["author_ci"].get("actor", "?") + ")" for c in d)'
-as_oncall manage changes approve "$change" --note "viewers may read the demo hosts" > "$state/work/approved.json"
+as_oncall admin manage changes ls | json '"\n".join("  pending: " + c["id"] + " by " + c["author"] + " (run by " + c["author_ci"].get("actor", "?") + ")" for c in d)'
+as_oncall admin manage changes approve "$change" --note "viewers may read the demo hosts" > "$state/work/approved.json"
 [ "$(json 'd["state"]' < "$state/work/approved.json")" = applied ] || { cat "$state/work/approved.json"; fail "approval"; }
-[ "$(as_admin manage get resource demo-api | json 'd["updated_by"]')" = bot:demo-terraform ] || fail "not written as its author"
+[ "$(as_admin admin manage get resource demo-api | json 'd["updated_by"]')" = bot:demo-terraform ] || fail "not written as its author"
 pass "approved by $ONCALL; demo-api is in policy, written as the bot"
 
 step "Admins write the people-only kinds through the API too"
-as_admin manage put role demo-auditors --source console/demo \
+as_admin admin manage put role demo-auditors --source console/demo \
   --spec '{"allow":[{"resources":{"kind":["ssh"],"labels":{"team":["demo"]}},"ssh":{"logins":["ubuntu"]}}]}' \
   | json 'd["outcome"]' | grep -q applied || fail "an admin's role"
-etag="$(as_admin manage get bot demo-terraform | json 'd["etag"]')"
-if as_admin manage delete bot demo-terraform --source console/demo --etag "$etag" >/dev/null 2>"$state/work/refused.err"; then
+etag="$(as_admin admin manage get bot demo-terraform | json 'd["etag"]')"
+if as_admin admin manage delete bot demo-terraform --source console/demo --etag "$etag" >/dev/null 2>"$state/work/refused.err"; then
   fail "the API deleted a bot that files own"
 fi
 grep -q 'managed by git source "default"' "$state/work/refused.err" || { cat "$state/work/refused.err"; fail "wrong refusal for a bot files own"; }

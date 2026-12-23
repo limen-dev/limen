@@ -15,6 +15,7 @@ use limen_proto::v1::{
     IssueSessionCertificatesRequest, SessionClose, SessionOpened, Signed, TunnelFrame,
 };
 use limen_session::grant::verify_grant;
+use limen_tunnel::connect::retry_if_went_away;
 use russh::keys::{Algorithm, Certificate, PrivateKey, PublicKey};
 use rustls_pki_types::pem::PemObject;
 use time::OffsetDateTime;
@@ -41,6 +42,10 @@ pub(crate) const PUMP_WAIT: std::time::Duration = std::time::Duration::from_secs
 
 /// Why a session ended when the worker ended it at its drain timeout.
 pub(crate) const WORKER_DRAIN: &str = "worker_drain";
+/// The `session.end` reason for a session that reached its `max_session_ttl`.
+const MAX_TTL: &str = "max_session_ttl reached";
+/// The session's recording reached `--max-recording-bytes`.
+const RECORDING_LIMIT: &str = "recording size limit reached";
 
 /// `guard` holds the session's slot under the worker's cap: dropped on any
 /// early return, otherwise moved into the session task.
@@ -139,9 +144,13 @@ pub(crate) async fn open(
         let until = (expires - OffsetDateTime::now_utc())
             .max(time::Duration::ZERO)
             .unsigned_abs();
+        let deadline = tokio::time::Instant::now() + until;
+        let is_ssh = matches!(admitted, Admitted::Ssh(_));
         let serving = async {
             match admitted {
-                Admitted::Ssh(config) => serve(ours, *config, audit, end).await,
+                // SSH ends itself at the deadline so it can finish (and
+                // upload) the recording; the outer timeout is a backstop.
+                Admitted::Ssh(config) => serve(ours, *config, audit, end, deadline).await,
                 Admitted::Db(config) => {
                     // A drain that reaches its timeout ends database sessions too.
                     let mut end = end;
@@ -261,13 +270,22 @@ pub(crate) async fn open(
                 }
             }
         };
-        let (reason, outcome) = match tokio::time::timeout(until, serving).await {
+        let backstop = if is_ssh {
+            until + crate::ssh::END_WITHIN + std::time::Duration::from_secs(2)
+        } else {
+            until
+        };
+        let (reason, outcome) = match tokio::time::timeout(backstop, serving).await {
             // The proxy's session.end carries this reason (`data.reason`).
             Ok(Ok(outcome)) if outcome.ended_by_drain => (WORKER_DRAIN.to_owned(), outcome),
+            Ok(Ok(outcome)) if outcome.ended_by_deadline => (MAX_TTL.to_owned(), outcome),
+            Ok(Ok(outcome)) if outcome.ended_by_recording_limit => {
+                (RECORDING_LIMIT.to_owned(), outcome)
+            }
             Ok(Ok(outcome)) => ("ended".to_owned(), outcome),
             Ok(Err(e)) => (format!("error: {e}"), crate::ssh::SessionOutcome::default()),
             Err(_) => (
-                "max_session_ttl reached".to_owned(),
+                MAX_TTL.to_owned(),
                 crate::ssh::SessionOutcome::default(),
             ),
         };
@@ -374,6 +392,7 @@ async fn admit(worker: &Worker, signed: &Signed) -> Result<Admitted, Status> {
     if grant.worker_id != creds.id {
         return Err(Status::permission_denied("grant is for another worker"));
     }
+    check_session_id(&grant.session_id)?;
     if !worker
         .nonces
         .check_and_insert(&grant.nonce, grant.establish_by_unix)
@@ -492,6 +511,41 @@ async fn admit_tcp(
     Ok((grant.session_id.clone(), stream))
 }
 
+/// TLS toward a web app: only the CA bundle the resource names is trusted.
+pub(crate) async fn web_tls(
+    target: &limen_policy::model::WebTarget,
+) -> Result<rustls::ClientConfig, Status> {
+    let path = target
+        .tls_ca_file
+        .as_deref()
+        .ok_or_else(|| Status::failed_precondition("web.tls_ca_file is required"))?;
+    let pem = tokio::fs::read(path)
+        .await
+        .map_err(|e| Status::failed_precondition(format!("reading web TLS CA bundle: {e}")))?;
+    let mut roots = rustls::RootCertStore::empty();
+    let mut count = 0;
+    for cert in rustls_pki_types::CertificateDer::pem_slice_iter(&pem) {
+        let cert = cert
+            .map_err(|e| Status::failed_precondition(format!("parsing web TLS CA bundle: {e}")))?;
+        roots.add(cert).map_err(|e| {
+            Status::failed_precondition(format!("adding web TLS CA certificate: {e}"))
+        })?;
+        count += 1;
+    }
+    if count == 0 {
+        return Err(Status::failed_precondition(
+            "web TLS CA bundle contains no certificates",
+        ));
+    }
+    Ok(
+        rustls::ClientConfig::builder_with_provider(limen_tunnel::tls::provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| Status::failed_precondition(format!("web TLS configuration: {e}")))?
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    )
+}
+
 async fn admit_web(worker: &Worker, checked: &Checked) -> Result<BoxedWebIo, Status> {
     let grant = &checked.verified.grant;
     check_policy(worker, checked, Principal::WebAccess)?;
@@ -522,33 +576,7 @@ async fn admit_web(worker: &Worker, checked: &Checked) -> Result<BoxedWebIo, Sta
         }
         return Ok(Box::new(tcp));
     }
-    let path = target
-        .tls_ca_file
-        .as_deref()
-        .ok_or_else(|| Status::failed_precondition("web.tls_ca_file is required"))?;
-    let pem = tokio::fs::read(path)
-        .await
-        .map_err(|e| Status::failed_precondition(format!("reading web TLS CA bundle: {e}")))?;
-    let mut roots = rustls::RootCertStore::empty();
-    let mut count = 0;
-    for cert in rustls_pki_types::CertificateDer::pem_slice_iter(&pem) {
-        let cert = cert
-            .map_err(|e| Status::failed_precondition(format!("parsing web TLS CA bundle: {e}")))?;
-        roots.add(cert).map_err(|e| {
-            Status::failed_precondition(format!("adding web TLS CA certificate: {e}"))
-        })?;
-        count += 1;
-    }
-    if count == 0 {
-        return Err(Status::failed_precondition(
-            "web TLS CA bundle contains no certificates",
-        ));
-    }
-    let config = rustls::ClientConfig::builder_with_provider(limen_tunnel::tls::provider())
-        .with_safe_default_protocol_versions()
-        .map_err(|e| Status::failed_precondition(format!("web TLS configuration: {e}")))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let config = web_tls(target).await?;
     let server_name = target
         .tls_server_name
         .as_deref()
@@ -647,6 +675,7 @@ fn admit_kafka(
         slot,
     );
     config.guard = delegated(checked);
+    config.logins = std::sync::Arc::clone(&worker.logins);
     kafka::prepare(&worker.broker, grants, config).map_err(|e| {
         // The detail names the account: it stays in the log.
         tracing::warn!(error = %e, resource = %grant.resource, "couldn't prepare the Kafka session");
@@ -716,6 +745,7 @@ async fn admit_redis(worker: &Worker, checked: &Checked) -> Result<redis::Prepar
         target,
     );
     config.guard = delegated(checked);
+    config.logins = std::sync::Arc::clone(&worker.logins);
     // Connect, TLS, login, and the command table each have their own limit;
     // this one bounds them together so the proxy isn't kept waiting.
     tokio::time::timeout(
@@ -917,7 +947,27 @@ async fn admit_db(
         .await
         .map_err(Status::failed_precondition)?
         .guarded(delegated(checked));
-    let (login_user, password) = if spec.iam_auth {
+    let (login_user, password) = if spec.iam_auth
+        && spec.cloud != limen_policy::discovery::Provider::Aws
+    {
+        // Policy refuses this too; a token must never leave in plain text.
+        if !target.uses_tls() {
+            return Err(Status::failed_precondition(
+                "a cloud token is only sent over TLS",
+            ));
+        }
+        crate::db::iam::cloud_login(
+            worker.logins(),
+            spec,
+            engine == Engine::Mysql,
+            &grant.principal,
+        )
+        .await
+        .map_err(|e| {
+            tracing::error!(resource = %grant.resource, role = %grant.principal, error = %e, "cloud database sign-in failed");
+            Status::unavailable("couldn't get a cloud identity for this database role")
+        })?
+    } else if spec.iam_auth {
         iam_login(worker, engine, spec, grant).await?
     } else {
         let dir = spec.password_dir.as_deref().ok_or_else(|| {
@@ -1042,30 +1092,35 @@ async fn admit_ssh(
                 .map_err(|e| Status::internal(e.to_string()))?,
         )
     };
+    let request = IssueSessionCertificatesRequest {
+        grant: Some(signed.clone()),
+        user_public_key: user_key
+            .public_key()
+            .to_openssh()
+            .map_err(|e| Status::internal(e.to_string()))?,
+        host_public_key: host_key
+            .public_key()
+            .to_openssh()
+            .map_err(|e| Status::internal(e.to_string()))?,
+    };
     let channel = worker
         .control_plane()
         .map_err(|e| Status::internal(e.to_string()))?;
-    let certs = SshCertificatesClient::new(channel)
-        .issue_session_certificates(IssueSessionCertificatesRequest {
-            grant: Some(signed.clone()),
-            user_public_key: user_key
-                .public_key()
-                .to_openssh()
-                .map_err(|e| Status::internal(e.to_string()))?,
-            host_public_key: host_key
-                .public_key()
-                .to_openssh()
-                .map_err(|e| Status::internal(e.to_string()))?,
-        })
-        .await
-        .map_err(|s| {
-            if s.code() == tonic::Code::PermissionDenied {
-                s
-            } else {
-                Status::unavailable(format!("control plane: {}", s.message()))
-            }
-        })?
-        .into_inner();
+    // The proxy this goes through may be shutting down: reconnect once.
+    let certs = retry_if_went_away("session certificates", || {
+        let mut client = SshCertificatesClient::new(channel.clone());
+        let request = request.clone();
+        async move { client.issue_session_certificates(request).await }
+    })
+    .await
+    .map_err(|s| {
+        if s.code() == tonic::Code::PermissionDenied {
+            s
+        } else {
+            Status::unavailable(format!("control plane: {}", s.message()))
+        }
+    })?
+    .into_inner();
     let user_cert = Certificate::from_openssh(&certs.user_certificate)
         .map_err(|e| Status::internal(e.to_string()))?;
     let host_cert = Certificate::from_openssh(&certs.host_certificate)
@@ -1089,6 +1144,7 @@ async fn admit_ssh(
     Ok(SshSessionConfig {
         tap: Some(worker.live.tap(&grant.session_id)),
         notify_observed,
+        recording_limit: worker.config.max_recording_bytes,
         recording_path: worker
             .recordings_dir()
             .join(format!("{}.cast", grant.session_id)),
@@ -1104,4 +1160,42 @@ async fn admit_ssh(
         host_key,
         host_cert,
     })
+}
+
+/// A grant's session id names the recording file (`<id>.cast`) and is parsed
+/// back as a UUID for audit events, so it must be one, in the form the proxy
+/// writes. Anything else (`../x`, an absolute path) is refused before it
+/// reaches a path or drops out of the audit trail.
+fn check_session_id(id: &str) -> Result<(), Status> {
+    match uuid::Uuid::parse_str(id) {
+        Ok(u) if u.hyphenated().to_string() == id => Ok(()),
+        _ => Err(Status::invalid_argument(
+            "the grant's session id is not a UUID",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_canonical_uuid_is_a_session_id() {
+        let id = uuid::Uuid::now_v7();
+        assert!(check_session_id(&id.to_string()).is_ok());
+        for bad in [
+            String::new(),
+            "s1".to_owned(),
+            "../../../../tmp/x".to_owned(),
+            "/var/lib/limen/x".to_owned(),
+            id.to_string().to_uppercase(),
+            id.simple().to_string(),
+            id.braced().to_string(),
+            id.urn().to_string(),
+            format!("{id}/../x"),
+        ] {
+            let err = check_session_id(&bad).expect_err(&bad);
+            assert_eq!(err.code(), tonic::Code::InvalidArgument, "{bad}");
+        }
+    }
 }

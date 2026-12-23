@@ -27,6 +27,9 @@ use std::time::Duration;
 use tokio::sync::{Notify, watch};
 
 const HEADER: u64 = 8;
+/// A segment remembers where every `MARK_EVERY`th record starts, so a read
+/// seeks near its first record instead of scanning the segment from the start.
+const MARK_EVERY: u64 = 64;
 /// A single event is small; refuse anything absurd.
 pub const MAX_RECORD: usize = 1024 * 1024;
 
@@ -93,6 +96,22 @@ struct Segment {
     count: u64,
     bytes: u64,
     path: PathBuf,
+    /// Byte offset of record `first + i * MARK_EVERY`, for each `i`.
+    marks: Vec<u64>,
+}
+
+/// Where each [`MARK_EVERY`]th of `records`, laid out one after another from
+/// the start of a segment, begins.
+fn marks_of(records: &[Vec<u8>]) -> Vec<u64> {
+    let mut marks = Vec::new();
+    let mut pos = 0;
+    for (i, r) in records.iter().enumerate() {
+        if (i as u64).is_multiple_of(MARK_EVERY) {
+            marks.push(pos);
+        }
+        pos += HEADER + r.len() as u64;
+    }
+    marks
 }
 
 #[derive(Debug)]
@@ -293,6 +312,7 @@ impl Spool {
                 count: records.len() as u64,
                 bytes: valid_end,
                 path,
+                marks: marks_of(&records),
             });
         }
 
@@ -309,6 +329,7 @@ impl Spool {
                 count: 0,
                 bytes: 0,
                 path,
+                marks: Vec::new(),
             });
         }
         let active_path = &segments
@@ -460,8 +481,25 @@ impl Spool {
         self.check_broken()?;
         let index = {
             let mut st = self.lock();
-            let used: u64 = st.segments.iter().map(|s| s.bytes).sum();
-            if used + HEADER + payload.len() as u64 > self.config.max_bytes {
+            let mut used: u64 = st.segments.iter().map(|s| s.bytes).sum();
+            let need = HEADER + payload.len() as u64;
+            // Commits never delete the active segment, so a spool whose
+            // segments are larger than its limit could fill with records
+            // every consumer has shipped and refuse appends for good. When
+            // everything is shipped, close that segment and delete it.
+            if used + need > self.config.max_bytes
+                && st.segments.last().is_some_and(|s| s.bytes > 0)
+                && st.offsets.values().all(|o| *o >= st.next)
+            {
+                self.roll(&mut st).map_err(|e| match e {
+                    SpoolError::Io(io) => self.mark_broken(&io),
+                    other => other,
+                })?;
+                let next = st.next;
+                Self::delete_shipped(&mut st, next);
+                used = st.segments.iter().map(|s| s.bytes).sum();
+            }
+            if used + need > self.config.max_bytes {
                 return Err(SpoolError::Full {
                     used,
                     max: self.config.max_bytes,
@@ -486,6 +524,9 @@ impl Spool {
             st.next += 1;
             st.dirty = true;
             let seg = st.segments.last_mut().ok_or(SpoolError::Closed)?;
+            if seg.count.is_multiple_of(MARK_EVERY) {
+                seg.marks.push(seg.bytes);
+            }
             seg.count += 1;
             seg.bytes += buf.len() as u64;
             if seg.bytes >= self.config.segment_bytes {
@@ -531,6 +572,7 @@ impl Spool {
             count: 0,
             bytes: 0,
             path,
+            marks: Vec::new(),
         });
         // Everything in the old segment is durable now.
         self.synced.send_if_modified(|v| {
@@ -553,31 +595,84 @@ impl Spool {
 
     /// Up to `max` durable records starting at record `start` (or at the
     /// oldest retained record, if `start` was already deleted).
+    ///
+    /// Reads only the records it returns (from the nearest mark before
+    /// `start`), and without holding the lock appends need: reading a whole
+    /// segment under it for every batch slowed every append behind it.
     pub fn read_from(&self, start: u64, max: usize) -> Result<Vec<(u64, Vec<u8>)>, SpoolError> {
-        let synced = *self.synced.borrow();
-        let st = self.lock();
-        let mut out = Vec::new();
-        for seg in &st.segments {
-            if Self::end(seg) <= start || seg.first >= synced || out.len() >= max {
-                continue;
+        // A segment can be deleted between planning and reading, once every
+        // consumer has passed it; planning again then skips it.
+        let mut attempts = 0;
+        loop {
+            match self.read_planned(start, max) {
+                Err(SpoolError::Io(e))
+                    if e.kind() == std::io::ErrorKind::NotFound && attempts < 3 =>
+                {
+                    attempts += 1;
+                }
+                other => return other,
             }
-            let mut file = File::open(&seg.path)?;
-            let want = Self::end(seg).min(synced) - seg.first;
-            let (records, _, _) = scan(&mut file, &seg.path, Some(want))?;
+        }
+    }
+
+    fn read_planned(&self, start: u64, max: usize) -> Result<Vec<(u64, Vec<u8>)>, SpoolError> {
+        struct Part {
+            path: PathBuf,
+            /// Record number at `pos`.
+            index: u64,
+            pos: u64,
+            /// Records to read past before the first one wanted.
+            skip: u64,
+            want: u64,
+        }
+        let synced = *self.synced.borrow();
+        let plan = {
+            let st = self.lock();
+            let mut left = max as u64;
+            let mut plan = Vec::new();
+            for seg in &st.segments {
+                let end = Self::end(seg).min(synced);
+                let from = start.max(seg.first);
+                if left == 0 || from >= end {
+                    continue;
+                }
+                let mark = (from - seg.first) / MARK_EVERY;
+                let pos = *usize::try_from(mark)
+                    .ok()
+                    .and_then(|m| seg.marks.get(m))
+                    .ok_or_else(|| corrupt(&seg.path, "no mark for a record it holds"))?;
+                let index = seg.first + mark * MARK_EVERY;
+                let want = (end - from).min(left);
+                left -= want;
+                plan.push(Part {
+                    path: seg.path.clone(),
+                    index,
+                    pos,
+                    skip: from - index,
+                    want,
+                });
+            }
+            plan
+        };
+        let mut out = Vec::new();
+        for part in plan {
+            let mut file = File::open(&part.path)?;
+            file.seek(std::io::SeekFrom::Start(part.pos))?;
+            let need = part.skip + part.want;
+            let (records, _, _) = scan(&mut file, &part.path, Some(need))?;
             // Everything below `synced` was fsynced, so a segment that now
             // holds fewer records was damaged after the fact. Returning what
             // is left would leave a gap that a consumer commits past.
-            if records.len() as u64 != want {
+            if records.len() as u64 != need {
                 return Err(corrupt(
-                    &seg.path,
+                    &part.path,
                     "segment holds fewer records than were written to it",
                 ));
             }
-            for (i, payload) in records.into_iter().enumerate() {
-                let index = seg.first + i as u64;
-                if index >= start && index < synced && out.len() < max {
-                    out.push((index, payload));
-                }
+            #[allow(clippy::cast_possible_truncation)] // at most `max` records
+            let skip = part.skip as usize;
+            for (i, payload) in records.into_iter().enumerate().skip(skip) {
+                out.push((part.index + i as u64, payload));
             }
         }
         Ok(out)
@@ -604,6 +699,12 @@ impl Spool {
         st.offsets.insert(consumer.to_owned(), upto);
 
         let min = st.offsets.values().copied().min().unwrap_or(upto);
+        Self::delete_shipped(&mut st, min);
+        Ok(())
+    }
+
+    /// Delete the closed segments that hold only records below `min`.
+    fn delete_shipped(st: &mut State, min: u64) {
         // The offset is durable now, so a segment that can't be deleted is
         // not a failed commit (the caller would ship the batch again). It
         // stays listed, so `used_bytes` still counts it and the next commit
@@ -623,7 +724,6 @@ impl Spool {
             }
             st.segments.remove(0);
         }
-        Ok(())
     }
 
     /// The first record some consumer has not yet handled: everything from
@@ -721,6 +821,42 @@ mod tests {
         c
     }
 
+    /// Reads seek to a mark near their first record; whatever the start and
+    /// size, they return the same records a scan from the start would, before
+    /// and after a restart rebuilds the marks.
+    #[tokio::test]
+    async fn reads_from_any_record_match_what_was_written() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut c = config(dir.path());
+        c.segment_bytes = 8 * 1024;
+        let payload = |i: u64| format!("event-{i}-{}", "x".repeat((i % 37) as usize)).into_bytes();
+        let total = 1000;
+        let check = |spool: &Spool| {
+            for start in [0, 1, 63, 64, 65, 127, 128, 500, 998, 999, 1000] {
+                for max in [1, 7, 64, 200, 5000] {
+                    let got = spool.read_from(start, max).expect("read");
+                    let want: Vec<(u64, Vec<u8>)> =
+                        (start..total).take(max).map(|i| (i, payload(i))).collect();
+                    assert_eq!(got, want, "start {start}, max {max}");
+                }
+            }
+        };
+        {
+            let spool = Spool::open(c.clone()).expect("open");
+            spool.start();
+            for i in 0..total {
+                spool.append(&payload(i)).await.expect("append");
+            }
+            let segments = std::fs::read_dir(dir.path().join("segments"))
+                .expect("ls")
+                .count();
+            assert!(segments > 2, "the records span several segments");
+            check(&spool);
+        }
+        let spool = Spool::open(c).expect("reopen");
+        check(&spool);
+    }
+
     #[tokio::test]
     async fn append_read_commit_and_segment_cleanup() {
         let dir = tempfile::tempdir().expect("dir");
@@ -796,6 +932,53 @@ mod tests {
             spool.append(b"after").await.expect("append"),
             5,
             "numbering continues after the torn tail"
+        );
+    }
+
+    /// A limit below the segment size: the active segment fills the spool
+    /// before it rolls, and once every consumer has shipped it, appends go
+    /// on instead of failing for good (also after a restart).
+    #[tokio::test]
+    async fn a_shipped_active_segment_does_not_keep_the_spool_full() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut c = config(dir.path());
+        c.segment_bytes = 16 * 1024 * 1024;
+        c.max_bytes = 200;
+        let spool = Spool::open(c.clone()).expect("open");
+        spool.start();
+        let mut written = 0;
+        while spool.append(&[1; 40]).await.is_ok() {
+            written += 1;
+        }
+        assert_eq!(written, 4);
+        assert!(matches!(
+            spool.append(&[1; 40]).await,
+            Err(SpoolError::Full { .. })
+        ));
+        // Only one consumer has shipped: still full.
+        spool.commit("a", written).expect("commit a");
+        assert!(matches!(
+            spool.append(&[1; 40]).await,
+            Err(SpoolError::Full { .. })
+        ));
+        spool.commit("b", written).expect("commit b");
+        assert_eq!(spool.append(&[2; 40]).await.expect("append"), written);
+        assert_eq!(
+            spool.read("a", 10).expect("read"),
+            vec![(written, vec![2; 40])]
+        );
+
+        // Full again, everything shipped, then a restart.
+        while spool.append(&[3; 40]).await.is_ok() {}
+        let next = spool.min_offset() + spool.pending("a");
+        spool.commit_all(next).expect("commit");
+        drop(spool);
+        let spool = Spool::open(c).expect("reopen");
+        spool.start();
+        assert_eq!(spool.append(&[4; 40]).await.expect("append"), next);
+        assert_eq!(
+            spool.read("b", 10).expect("read"),
+            vec![(next, vec![4; 40])]
         );
     }
 
@@ -1207,5 +1390,116 @@ mod tests {
         spool.commit_all(second_end).expect("commit");
         assert_eq!(spool.lock().segments.len(), segments - 2);
         assert!(!stuck.exists());
+    }
+
+    /// A consumer's offset never moves past the records that exist. If a
+    /// commit beyond the end were kept, the records appended next would get
+    /// numbers below the offset and never be shipped: audit lost without an
+    /// error.
+    #[tokio::test]
+    async fn a_commit_past_the_end_does_not_skip_later_records() {
+        let dir = tempfile::tempdir().expect("dir");
+        let spool = Spool::open(config(dir.path())).expect("open");
+        spool.start();
+        for i in 0..3 {
+            spool
+                .append(format!("event-{i}").as_bytes())
+                .await
+                .expect("append");
+        }
+        spool.commit("a", 1_000).expect("commit past the end");
+        assert_eq!(spool.pending("a"), 0);
+        let offset_file = dir.path().join("offsets").join("a");
+        assert_eq!(
+            std::fs::read_to_string(&offset_file)
+                .expect("offset")
+                .trim(),
+            "3",
+            "the stored offset is clamped to the end"
+        );
+        assert_eq!(spool.append(b"after").await.expect("append"), 3);
+        assert_eq!(spool.pending("a"), 1);
+        assert_eq!(
+            spool.read("a", 10).expect("read"),
+            vec![(3, b"after".to_vec())],
+            "the record written after the commit is still delivered"
+        );
+
+        // A stale commit does not move a consumer back (or rewrite its file).
+        spool.commit("a", 1).expect("stale commit");
+        assert_eq!(spool.pending("a"), 1);
+        assert_eq!(
+            std::fs::read_to_string(&offset_file)
+                .expect("offset")
+                .trim(),
+            "3"
+        );
+    }
+
+    /// An offset file that claims more than the spool holds (records dropped
+    /// as a torn tail, or a volume restored from an older copy) is clamped on
+    /// open, so new records are still read.
+    #[tokio::test]
+    async fn an_offset_on_disk_past_the_end_is_clamped_on_open() {
+        let dir = tempfile::tempdir().expect("dir");
+        {
+            let spool = Spool::open(config(dir.path())).expect("open");
+            spool.start();
+            spool.append(b"event-0").await.expect("append");
+        }
+        std::fs::write(dir.path().join("offsets").join("a"), "999").expect("write offset");
+        let spool = Spool::open(config(dir.path())).expect("reopen");
+        spool.start();
+        assert_eq!(spool.pending("a"), 0);
+        assert_eq!(spool.append(b"event-1").await.expect("append"), 1);
+        assert_eq!(
+            spool.read("a", 10).expect("read"),
+            vec![(1, b"event-1".to_vec())]
+        );
+        // The other consumer, with no offset file, starts at the oldest record.
+        assert_eq!(spool.read("b", 10).expect("read").len(), 2);
+    }
+
+    /// An offset file that is not a number fails the open: guessing (start
+    /// over, or skip to the end) would either flood or silently drop records.
+    #[tokio::test]
+    async fn an_unreadable_offset_file_fails_the_open() {
+        let dir = tempfile::tempdir().expect("dir");
+        {
+            let spool = Spool::open(config(dir.path())).expect("open");
+            spool.start();
+            spool.append(b"event-0").await.expect("append");
+        }
+        for bad in ["", "abc", "-1", "1.5", "18446744073709551616"] {
+            std::fs::write(dir.path().join("offsets").join("b"), bad).expect("write offset");
+            assert!(
+                matches!(
+                    Spool::open(config(dir.path())),
+                    Err(SpoolError::Corrupt { ref reason, .. }) if reason == "bad offset"
+                ),
+                "offset file {bad:?} must fail the open"
+            );
+        }
+    }
+
+    /// A consumer the spool was not opened with can neither read nor commit,
+    /// and a commit for it leaves no offset file behind.
+    #[tokio::test]
+    async fn an_unknown_consumer_is_refused() {
+        let dir = tempfile::tempdir().expect("dir");
+        let spool = Spool::open(config(dir.path())).expect("open");
+        spool.start();
+        spool.append(b"event-0").await.expect("append");
+        assert!(matches!(
+            spool.read("c", 10),
+            Err(SpoolError::UnknownConsumer(ref c)) if c == "c"
+        ));
+        assert!(matches!(
+            spool.commit("c", 1),
+            Err(SpoolError::UnknownConsumer(ref c)) if c == "c"
+        ));
+        assert!(!dir.path().join("offsets").join("c").exists());
+        assert_eq!(spool.pending("c"), 0);
+        assert_eq!(spool.min_offset(), 0, "known consumers are unaffected");
     }
 }

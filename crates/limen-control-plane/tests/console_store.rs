@@ -340,9 +340,18 @@ async fn database_sessions_list_their_statements() {
         store::db_statements(&db, old, 10).await.expect("old").len(),
         1
     );
-    limen_control_plane::db::cleanup(&db)
-        .await
-        .expect("cleanup");
+    let day = std::time::Duration::from_hours(24);
+    limen_control_plane::retention::run(
+        &db,
+        &limen_control_plane::retention::Periods {
+            activity: day * 30,
+            sessions: day * 400,
+            evidence: day * 400,
+            policy_changes: day * 90,
+        },
+    )
+    .await
+    .expect("retention");
     assert!(
         store::db_statements(&db, old, 10)
             .await
@@ -1032,4 +1041,228 @@ async fn broker_sessions_list_their_operations() {
         store::db_session_counts(&db, s).await.expect("counts"),
         (3, 1)
     );
+}
+
+/// A client can put a NUL character in anything a protocol carries (`SELECT
+/// 'a\0b'` over MySQL, a Redis key, an SSH command). Postgres refuses it in
+/// `text` and `jsonb`; before this was handled, one such event failed its batch
+/// on every retry and the console consumer held the audit spool until it filled.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_with_a_nul_character_is_stored_with_the_rest_of_its_batch() {
+    let Some(db) = fresh_db().await else { return };
+    let id = Uuid::now_v7();
+    let mut statement = event(
+        EventKind::DbQuery,
+        id,
+        "dev\0eloper",
+        json!({ "statement": "SELECT 'a\u{0}b'", "k\u{0}ey": ["x\u{0}"], "resource": "db-1" }),
+    );
+    statement.session_id = Some(id);
+    store::project_events(&db, &[start(id), statement, end(id)])
+        .await
+        .expect("a NUL character must not fail the batch");
+    let session = store::session(&db, id).await.expect("get").expect("row");
+    assert_eq!(
+        session.duration_ms,
+        Some(1500),
+        "the events after it were stored"
+    );
+    let stored: Vec<String> = sqlx::query_scalar("SELECT summary FROM audit_events")
+        .fetch_all(&db)
+        .await
+        .expect("audit_events");
+    assert_eq!(stored.len(), 3);
+    assert!(stored.iter().all(|s| !s.contains('\0')));
+}
+
+const GRANT: &str = "0199d1c0-0000-7000-8000-000000000001";
+
+/// A web event of request `id`, `seconds` after a shared start.
+fn web(
+    kind: EventKind,
+    id: Uuid,
+    login: Option<&str>,
+    seconds: i64,
+    extra: &serde_json::Value,
+) -> Event {
+    let mut data = json!({ "resource": "wiki", "host": "wiki.example.com", "method": "GET", "path": "/a", "actor_type": "user" });
+    if let Some(login) = login {
+        data["login_id"] = json!(login);
+    }
+    for (k, v) in extra.as_object().expect("object") {
+        data[k] = v.clone();
+    }
+    let mut e = event(kind, id, DEVELOPER, data);
+    e.time = *T0.get_or_init(time::OffsetDateTime::now_utc) + time::Duration::seconds(seconds);
+    e
+}
+
+/// Everything the proxy writes for one answered request.
+fn web_exchange(id: Uuid, login: Option<&str>, seconds: i64) -> Vec<Event> {
+    vec![
+        web(EventKind::WebRequest, id, login, seconds, &json!({})),
+        web(
+            EventKind::SessionStart,
+            id,
+            login,
+            seconds,
+            &json!({ "kind": "web", "worker_id": "w1", "proxy_id": "p1", "request_ids": [GRANT] }),
+        ),
+        web(
+            EventKind::WebResponse,
+            id,
+            login,
+            seconds,
+            &json!({ "status": 200, "bytes_in": 10, "bytes_out": 100, "duration_ms": 0, "reason": "complete" }),
+        ),
+        web(
+            EventKind::SessionEnd,
+            id,
+            login,
+            seconds,
+            &json!({ "kind": "web", "worker_id": "w1", "reason": "ended", "duration_ms": 0, "bytes_in": 900, "bytes_out": 900 }),
+        ),
+    ]
+}
+
+async fn all_sessions(db: &limen_control_plane::db::Db) -> Vec<store::SessionRow> {
+    store::list_sessions(
+        db,
+        &SessionFilter {
+            limit: 50,
+            ..SessionFilter::default()
+        },
+    )
+    .await
+    .expect("sessions")
+}
+
+/// ADR-0062: a page load is dozens of requests, and one session.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_login_on_one_web_app_is_one_session_however_its_events_arrive() {
+    let Some(db) = fresh_db().await else { return };
+    let ids = [Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()];
+    let mut events: Vec<Event> = (0i64..)
+        .zip(ids)
+        .flat_map(|(n, id)| web_exchange(id, Some("login-a"), n * 30))
+        .collect();
+    events.extend(web_exchange(Uuid::now_v7(), Some("login-b"), 0));
+
+    // Backwards, then all of it again.
+    events.reverse();
+    store::project_events(&db, &events).await.expect("first");
+    events.reverse();
+    store::project_events(&db, &events).await.expect("again");
+
+    let sessions = all_sessions(&db).await;
+    assert_eq!(sessions.len(), 2, "{sessions:#?}");
+    let a = sessions
+        .iter()
+        .find(|s| s.duration_ms == Some(60_000))
+        .expect("the 60 second session");
+    assert_eq!(a.kind.as_deref(), Some("web"));
+    assert_eq!(a.resource.as_deref(), Some("wiki"));
+    assert_eq!(a.username.as_deref(), Some(DEVELOPER));
+    assert_eq!(a.worker_id.as_deref(), Some("w1"));
+    assert_eq!(
+        (a.bytes_in, a.bytes_out),
+        (Some(30), Some(300)),
+        "each response counts once"
+    );
+    assert!(a.active);
+    let grants: Vec<String> =
+        sqlx::query_scalar("SELECT request_ids FROM sessions WHERE session_id = $1")
+            .bind(a.session_id)
+            .fetch_one(&db)
+            .await
+            .expect("grants");
+    assert_eq!(grants, [GRANT]);
+
+    assert_eq!(
+        store::web_session_counts(&db, a.session_id)
+            .await
+            .expect("counts"),
+        (3, 0)
+    );
+    assert_eq!(
+        store::web_requests(&db, a.session_id, 50)
+            .await
+            .expect("requests")
+            .len(),
+        3
+    );
+    // An audit event names the request: its link still finds the session.
+    let by_request = store::session(&db, ids[1]).await.expect("lookup");
+    assert_eq!(by_request.map(|s| s.session_id), Some(a.session_id));
+
+    sqlx::query("INSERT INTO login_revocations (login_id, username) VALUES ('login-a', $1)")
+        .bind(DEVELOPER)
+        .execute(&db)
+        .await
+        .expect("logout");
+    let after = store::session(&db, a.session_id).await.expect("lookup");
+    assert!(!after.expect("session").active, "a logout ends it at once");
+}
+
+/// A proxy still on the last release does not name the login.
+#[tokio::test(flavor = "multi_thread")]
+async fn web_requests_of_an_older_proxy_are_one_session_a_day() {
+    let Some(db) = fresh_db().await else { return };
+    let midnight = time::macros::datetime!(2026-12-02 00:00 UTC);
+    let (late, early) = (Uuid::now_v7(), Uuid::now_v7());
+    let mut events = web_exchange(late, None, 0);
+    // Asked before midnight, answered after it: still one session.
+    for e in &mut events {
+        e.time = midnight - time::Duration::seconds(1);
+    }
+    events[2].time = midnight + time::Duration::seconds(1);
+    let mut next_day = web_exchange(early, None, 0);
+    for e in &mut next_day {
+        e.time = midnight + time::Duration::hours(9);
+    }
+    events.extend(next_day);
+    store::project_events(&db, &events).await.expect("project");
+    assert_eq!(all_sessions(&db).await.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_websocket_keeps_its_web_session_live_and_counts_once() {
+    let Some(db) = fresh_db().await else { return };
+    let id = Uuid::now_v7();
+    // Opened an hour ago, and nothing else since.
+    let opened = [
+        web(
+            EventKind::WebRequest,
+            id,
+            Some("login-a"),
+            -3600,
+            &json!({ "websocket": true }),
+        ),
+        web(
+            EventKind::WebResponse,
+            id,
+            Some("login-a"),
+            -3600,
+            &json!({ "status": 101, "bytes_in": 1, "bytes_out": 0, "duration_ms": 5, "reason": "websocket_upgrade" }),
+        ),
+    ];
+    store::project_events(&db, &opened).await.expect("open");
+    assert!(all_sessions(&db).await[0].active);
+
+    let closed = web(
+        EventKind::WebSocket,
+        id,
+        Some("login-a"),
+        -1800,
+        &json!({ "bytes_in": 50, "bytes_out": 70, "duration_ms": 1_800_000, "reason": "closed" }),
+    );
+    store::project_events(&db, std::slice::from_ref(&closed))
+        .await
+        .expect("close");
+    store::project_events(&db, &[opened[1].clone(), closed])
+        .await
+        .expect("again");
+    let s = &all_sessions(&db).await[0];
+    assert!(!s.active);
+    assert_eq!((s.bytes_in, s.bytes_out), (Some(50), Some(70)));
 }

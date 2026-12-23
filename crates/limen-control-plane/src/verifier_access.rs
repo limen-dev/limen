@@ -4,11 +4,15 @@
 //! verifies the chain itself against the CA it already trusts.
 
 use limen_audit::{Context, EventKind};
+use limen_cloud::Identity;
+use limen_cloud::azure::{self, Azure};
+use limen_cloud::gcp::{self, Gcp};
 use limen_proto::v1::VerifierAccessResponse;
 use serde_json::json;
 use tonic::Status;
 
 use crate::state::AppState;
+use crate::store::StoreSpec;
 
 /// AWS accepts 15 minutes to 12 hours for an assumed role.
 const MIN_TTL_SECS: u64 = 900;
@@ -29,14 +33,107 @@ fn session_name(username: &str) -> String {
     format!("limen-verify-{safe}").chars().take(64).collect()
 }
 
+/// Audit a grant before it is made: no event, no credentials.
+async fn record(state: &AppState, username: &str, bucket: &str, mode: &str) -> Result<(), Status> {
+    state
+        .audit
+        .emit(
+            EventKind::AuditVerifyAccess,
+            Context {
+                user: Some(username.to_owned()),
+                session_id: None,
+            },
+            json!({ "bucket": bucket, "mode": mode }),
+        )
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "audit unavailable; refusing verifier access");
+            Status::unavailable("audit unavailable")
+        })?;
+    metrics::counter!("limen_audit_verifier_access_total").increment(1);
+    Ok(())
+}
+
+/// A read-only token for a Cloud Storage bucket or a Blob Storage container,
+/// as an identity that exists for this. The control plane never hands out its
+/// own token, which can write.
+async fn grant_token(
+    state: &AppState,
+    username: &str,
+    spec: &StoreSpec,
+) -> Result<VerifierAccessResponse, Status> {
+    let cfg = &state.config;
+    let endpoint = cfg.audit_s3_endpoint.as_deref();
+    let broken = |e: String| {
+        tracing::error!(error = %e, "could not get a verifier token");
+        Status::unavailable("could not get verifier credentials")
+    };
+    let mut out = VerifierAccessResponse {
+        prefix: cfg.audit_s3_prefix.clone(),
+        endpoint: cfg
+            .audit_verifier_s3_endpoint
+            .clone()
+            .or_else(|| cfg.audit_s3_endpoint.clone())
+            .unwrap_or_default(),
+        ..VerifierAccessResponse::default()
+    };
+    let (identity, lifetime) = match spec {
+        StoreSpec::Gcs(bucket) => {
+            let account = cfg.audit_verifier_service_account.clone().ok_or_else(|| {
+                Status::failed_precondition(
+                    "verification access is not set up: give the control plane a verifier service account (LIMEN_AUDIT_VERIFIER_SERVICE_ACCOUNT)",
+                )
+            })?;
+            "gcs".clone_into(&mut out.store);
+            out.bucket.clone_from(bucket);
+            let identity = Identity::Gcp {
+                client: Gcp::new(endpoint).map_err(broken)?,
+                scope: gcp::STORAGE_READ,
+                service_account: Some(account),
+            };
+            // Google allows an impersonated token an hour by default.
+            let ttl = cfg.audit_verifier_ttl.as_secs().clamp(300, 3600);
+            (identity, std::time::Duration::from_secs(ttl))
+        }
+        StoreSpec::Azure { account, container } => {
+            let id = cfg.audit_verifier_azure_client_id.as_deref().ok_or_else(|| {
+                Status::failed_precondition(
+                    "verification access is not set up: give the control plane a verifier managed identity (LIMEN_AUDIT_VERIFIER_AZURE_CLIENT_ID)",
+                )
+            })?;
+            "azure".clone_into(&mut out.store);
+            out.account.clone_from(account);
+            out.bucket.clone_from(container);
+            let identity = Identity::Azure {
+                client: Azure::from_env(endpoint)
+                    .map_err(broken)?
+                    .with_client_id(id),
+                resource: azure::STORAGE,
+            };
+            (identity, cfg.audit_verifier_ttl)
+        }
+        StoreSpec::S3(_) => return Err(Status::internal("S3 access is granted with a role")),
+    };
+    record(state, username, &spec.root(), "token").await?;
+    let token = identity.fetch(lifetime).await.map_err(broken)?;
+    let expires = time::OffsetDateTime::now_utc() + token.lifetime;
+    out.expires_unix = expires.unix_timestamp();
+    out.bearer_token.clone_from(token.secret.expose());
+    Ok(out)
+}
+
 /// Issue credentials for `username`, who has already been checked to be an
 /// admin or an auditor. The grant is audited first: no event, no credentials.
 pub async fn grant(state: &AppState, username: &str) -> Result<VerifierAccessResponse, Status> {
     let cfg = &state.config;
-    let Some(bucket) = cfg.audit_s3_bucket.clone() else {
-        return Err(Status::failed_precondition(
-            "this control plane has no audit bucket to verify",
-        ));
+    let bucket = match cfg.audit_store() {
+        Some(StoreSpec::S3(bucket)) => bucket,
+        Some(spec) => return grant_token(state, username, &spec).await,
+        None => {
+            return Err(Status::failed_precondition(
+                "this control plane has no audit bucket to verify",
+            ));
+        }
     };
     let role = cfg.audit_verifier_role_arn.clone();
     let fixed = cfg
@@ -56,25 +153,13 @@ pub async fn grant(state: &AppState, username: &str) -> Result<VerifierAccessRes
         ));
     }
 
-    state
-        .audit
-        .emit(
-            EventKind::AuditVerifyAccess,
-            Context {
-                user: Some(username.to_owned()),
-                session_id: None,
-            },
-            json!({
-                "bucket": bucket,
-                "mode": if role.is_some() { "role" } else { "static" },
-            }),
-        )
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "audit unavailable; refusing verifier access");
-            Status::unavailable("audit unavailable")
-        })?;
-    metrics::counter!("limen_audit_verifier_access_total").increment(1);
+    record(
+        state,
+        username,
+        &bucket,
+        if role.is_some() { "role" } else { "static" },
+    )
+    .await?;
 
     let shared = aws_config::defaults(aws_config::BehaviorVersion::latest())
         .load()

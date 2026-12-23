@@ -349,6 +349,24 @@ async fn invalid_names_are_refused() {
         .await
         .expect_err("reserved label");
     assert_eq!(err.code(), Code::InvalidArgument);
+    // The CA cannot sign an empty label value, so a token carrying one could
+    // never enroll anything: refused when it is made.
+    let err = f
+        .admin_client()
+        .create_join_token(forwarded(
+            CreateJoinTokenRequest {
+                kind: "worker".into(),
+                ttl_seconds: 300,
+                labels: HashMap::from([("pool".to_owned(), String::new())]),
+                dns_names: vec![],
+                name: String::new(),
+            },
+            Some(&f.admin),
+        ))
+        .await
+        .expect_err("empty label value");
+    assert_eq!(err.code(), Code::InvalidArgument);
+    assert!(err.message().contains("needs a value"), "{err:?}");
 }
 
 #[tokio::test]

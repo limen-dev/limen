@@ -1,21 +1,10 @@
-// Behaviour every page shares: theme, header, reveal-on-scroll, the ⌘K palette.
+// Behaviour every page shares: header, reveal-on-scroll, the ⌘K palette.
 // Plain DOM, no framework and no third-party requests.
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T | null;
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const root = document.documentElement;
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, reduce ? 0 : ms));
-
-/* ---------- theme (shares the docs' storage key) ---------- */
-$('#theme')?.addEventListener('click', () => {
-  const next = root.dataset.theme === 'light' ? 'dark' : 'light';
-  root.dataset.theme = next;
-  try {
-    localStorage.setItem('starlight-theme', next);
-  } catch {
-    /* private mode: the choice just lasts for this page */
-  }
-});
 
 /* ---------- smooth scrolling for links within the page, and only those ---------- */
 document.addEventListener('click', (e) => {
@@ -164,22 +153,7 @@ addEventListener('keydown', (e) => {
     palette.hidden ? openPalette() : closePalette();
   }
 });
-if (!/Mac|iPhone|iPad/.test(navigator.platform)) {
-  document.querySelectorAll('.kbd-btn kbd').forEach((k) => (k.textContent = 'Ctrl K'));
-}
-// Name the button from the text that is shown (WCAG 2.5.3); the phone layout shows only the icon.
-// The shown text ("Search", "Ctrl K") comes from two elements; checkers that compare it with the name join
-// them with no space, so one is put between them (the button is a flex box, so it takes no room).
-// public/docs-a11y.js does the same for the docs' search button; keep the two in step.
-const searchButton = $('#open-palette');
-if (searchButton && !searchButton.dataset.spaced) {
-  searchButton.querySelector(':scope > span')?.after(' ');
-  searchButton.dataset.spaced = '1';
-}
-const nameSearch = () =>
-  searchButton?.setAttribute('aria-label', searchButton.innerText.replace(/\s+/g, ' ').trim() || 'Search');
-nameSearch();
-addEventListener('resize', nameSearch);
+if (!/Mac|iPhone|iPad/.test(navigator.platform)) $('#open-palette')?.setAttribute('title', 'Search (Ctrl K)');
 
 /* ---------- which section is on screen ---------- */
 {

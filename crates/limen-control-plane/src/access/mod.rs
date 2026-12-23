@@ -454,14 +454,50 @@ pub async fn decide(
         json!({ "request_id": id, "requester": req.requester, "role": req.role, "resource": req.resource, "comment": comment, "via": who.via }),
     )
     .await?;
-    let approvers: Vec<String> = store::approvals_in(&mut tx, id)
+    let earlier: Vec<String> = store::approvals_in(&mut tx, id)
         .await
         .map_err(|e| internal("reading approvals", e))?
         .into_iter()
         .filter(|a| a.decision == "approve")
         .map(|a| a.approver)
         .collect();
-    if i32::try_from(approvers.len()).unwrap_or(i32::MAX) >= req.approvals_required {
+    // An earlier approval counts only if its approver could still give it
+    // now: not locked since, and still an approver under today's policy and
+    // their latest groups. The current approver was checked above.
+    let mut approvers = Vec::with_capacity(earlier.len());
+    for approver in earlier {
+        if approver != who.username {
+            if db::is_locked(&state.db, &approver)
+                .await
+                .map_err(|e| internal("checking locks", e))?
+            {
+                continue;
+            }
+            let their_groups = store::user_groups(&state.db, &approver)
+                .await
+                .map_err(|e| internal("reading groups", e))?
+                .unwrap_or_default();
+            if !policy.may_approve(
+                &req.role,
+                &approver,
+                their_groups.iter().map(String::as_str),
+            ) {
+                continue;
+            }
+        }
+        approvers.push(approver);
+    }
+    // As many approvals as the request was made with, or as today's policy
+    // asks, whichever is more: tightening a role binds the requests already
+    // waiting on it.
+    let required_now = policy
+        .role(&req.role)
+        .and_then(|r| r.spec.request.as_ref())
+        .map_or(0, |s| {
+            i32::try_from(s.approvals_required).unwrap_or(i32::MAX)
+        });
+    let required = req.approvals_required.max(required_now);
+    if i32::try_from(approvers.len()).unwrap_or(i32::MAX) >= required {
         // The grant never outlasts what the role allows *now*.
         let limit = policy
             .role(&req.role)
@@ -662,6 +698,14 @@ pub async fn list_requests(
             store::list_requests(&state.db, None, status, limit).await
         }
         "approvable" => {
+            // The queue holds pending requests only; any other status would
+            // be silently ignored and list pending ones under its name.
+            if status.is_some_and(|s| s != "pending") {
+                return Err(Status::invalid_argument(
+                    "the approvable scope lists pending requests only; \
+                     use scope all (or mine) to filter by another status",
+                ));
+            }
             let groups = store::user_groups(&state.db, who.username)
                 .await
                 .map_err(|e| internal("reading groups", e))?
@@ -710,8 +754,10 @@ pub async fn list_requests(
     Ok(out)
 }
 
-/// One request, as the caller may see it: their own, one they may decide, or
-/// anyone's for an admin or auditor. Anything else reads as missing.
+/// One request, as the caller may see it: their own, one they may decide or
+/// have decided, or anyone's for an admin or auditor. Anything else reads as
+/// missing. Someone who approved or denied it keeps seeing it: the console
+/// sends them back to it to show what their decision did.
 pub async fn get_request(
     state: &AppState,
     who: &Who<'_>,
@@ -722,11 +768,18 @@ pub async fn get_request(
         .await
         .map_err(|e| internal("reading request", e))?
         .ok_or_else(|| Status::not_found("no such request"))?;
-    let info = info(state, &row, who).await?;
+    let approvals = store::approvals_of(&state.db, &[row.id])
+        .await
+        .map_err(|e| internal("reading approvals", e))?;
+    let decided = approvals
+        .iter()
+        .any(|a| limen_core::identity::same_username(&a.approver, who.username));
+    let info = build_info(state, &row, who, &approvals).await?;
     if row.requester.eq_ignore_ascii_case(who.username)
         || who.is_admin
         || who.is_auditor
         || info.can_decide
+        || decided
     {
         Ok(info)
     } else {

@@ -80,7 +80,7 @@ macro_rules! trace_span {
 #[derive(Debug, Clone, Args)]
 pub struct LogArgs {
     /// Log verbosity (a `tracing` filter such as `info` or `info,h2=debug`).
-    #[arg(long, env = "LIMEN_LOG_LEVEL", default_value = "info")]
+    #[arg(long, env = "LIMEN_LOG_LEVEL", default_value = "info", value_parser = parse_log_filter)]
     pub log_level: String,
 
     /// Log output format.
@@ -297,6 +297,27 @@ pub enum LogFormat {
     Json,
 }
 
+/// Check a `--log-level` filter before it is used.
+///
+/// `EnvFilter` reads a bare word that is not a level as a target name, so a
+/// typo such as `warning` becomes `warning=trace`: every other target, `error`
+/// included, would be dropped without a word. A directive without `=` must
+/// therefore be a level; one with `=` must parse.
+fn parse_log_filter(s: &str) -> Result<String, String> {
+    use tracing::level_filters::LevelFilter;
+    for d in s.split(',').map(str::trim).filter(|d| !d.is_empty()) {
+        if !d.contains('=') && !d.contains('[') && d.parse::<LevelFilter>().is_err() {
+            return Err(format!(
+                "{d:?} is not a log level; use off, error, warn, info, debug, or trace (optionally with target=level directives)"
+            ));
+        }
+    }
+    EnvFilter::builder()
+        .parse(s)
+        .map_err(|e| format!("invalid log filter {s:?}: {e}"))?;
+    Ok(s.to_owned())
+}
+
 /// Install the global tracing subscriber. Respects `RUST_LOG`, defaulting to `info`.
 ///
 /// Calling it more than once is harmless: later calls are ignored.
@@ -451,6 +472,36 @@ mod tests {
         let cli = Cli::parse_from(["x"]);
         assert_eq!(cli.log.log_level, "info");
         assert_eq!(cli.log.format(), LogFormat::Text);
+    }
+
+    #[test]
+    fn log_level_accepts_levels_and_directives() {
+        for ok in [
+            "info",
+            "WARN",
+            "info,h2=debug",
+            "warn,rustls_platform_verifier=off",
+            "limen_worker=debug",
+        ] {
+            let cli = Cli::try_parse_from(["x", "--log-level", ok]);
+            assert_eq!(
+                cli.map(|c| c.log.log_level).ok().as_deref(),
+                Some(ok),
+                "{ok}"
+            );
+        }
+    }
+
+    #[test]
+    fn log_level_refuses_a_word_that_would_silence_every_log() {
+        // `EnvFilter::new("warning")` is `warning=trace`: no default level, so
+        // even `error!` from every other target is dropped.
+        for bad in ["warning", "inf", "info,verbose", "info,h2=loud"] {
+            assert!(
+                Cli::try_parse_from(["x", "--log-level", bad]).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

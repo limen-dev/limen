@@ -2,10 +2,13 @@
 //! evaluator (ADR-0008).
 
 pub mod bot;
+pub mod cloud;
+pub mod connect;
 pub mod delegation;
 pub mod discovery;
 pub mod duration;
 pub mod model;
+pub mod origin;
 pub mod replay;
 pub mod schema;
 pub mod shadow;
@@ -767,7 +770,9 @@ impl Policy {
                     .iter()
                     .chain(&q.approvers)
                     .any(|g| groups.contains(g.as_str()))
-                    || q.approver_users.iter().any(|u| u == username)
+                    || q.approver_users
+                        .iter()
+                        .any(|u| limen_core::identity::same_username(u, username))
             })
         })
     }
@@ -785,7 +790,10 @@ impl Policy {
         let Some(request) = self.roles.get(role).and_then(|r| r.spec.request.as_ref()) else {
             return false;
         };
-        request.approver_users.iter().any(|u| u == username)
+        request
+            .approver_users
+            .iter()
+            .any(|u| limen_core::identity::same_username(u, username))
             || groups
                 .into_iter()
                 .any(|g| request.approvers.iter().any(|a| a == g))
@@ -803,7 +811,10 @@ impl Policy {
         let already: BTreeSet<String> = self.accessible(held).into_iter().map(|r| r.name).collect();
         let mut out: BTreeMap<String, RequestableResource> = BTreeMap::new();
         for role in eligible.iter().filter(|r| !held.contains(r)) {
-            for res in self.accessible(std::slice::from_ref(role)) {
+            // A granted role is added to the held ones, whose deny rules
+            // still apply (as in `evaluate_eligible`).
+            let with_role: Vec<String> = held.iter().chain([role]).cloned().collect();
+            for res in self.accessible(&with_role) {
                 if already.contains(&res.name) {
                     continue;
                 }
@@ -1727,6 +1738,19 @@ fn validate_role(role: &RoleDoc) -> Result<(), PolicyError> {
                         format!("invalid value {v:?} in {field}"),
                     ));
                 }
+                // `NAME` or `NAME SUB`. Redis's own ACL form `NAME|SUB`, or
+                // more words, would never match a command: a deny that
+                // silently does nothing.
+                if let Some(v) = values
+                    .iter()
+                    .find(|v| v.contains('|') || v.split_whitespace().count() > 2)
+                {
+                    return Err(invalid(
+                        "role",
+                        name,
+                        format!("{field} entry {v:?} must be NAME or \"NAME SUB\""),
+                    ));
+                }
             }
             if let Some(k) = redis
                 .keys
@@ -1904,6 +1928,27 @@ fn validate_request(
             role,
             "a requestable role needs request.approvers or request.approver_users",
         ));
+    } else if request.approvers.is_empty() {
+        // Named approvers only: each person counts once (usernames compare
+        // case-insensitively), so asking for more approvals than there are
+        // people leaves every request pending until it lapses.
+        let people: BTreeSet<String> = request
+            .approver_users
+            .iter()
+            .map(|u| u.to_lowercase())
+            .collect();
+        if usize::try_from(request.approvals_required).is_ok_and(|n| n > people.len()) {
+            return Err(invalid(
+                "role",
+                role,
+                format!(
+                    "request.approvals_required is {} but request.approver_users names \
+                     only {} different people",
+                    request.approvals_required,
+                    people.len()
+                ),
+            ));
+        }
     }
     if let Some(pattern) = &request.ticket_pattern {
         if !request.require_reason {
@@ -2201,6 +2246,65 @@ fn check_delegated(
     Ok(())
 }
 
+/// The cloud identities of a cache or broker.
+fn validate_login(resource: &ResourceDoc) -> Result<(), String> {
+    if let Some(t) = &resource.spec.redis {
+        cloud::check_server(t.cloud, t.iam_auth, t.tls, &t.identities)?;
+    }
+    for (target, kafka) in [
+        (&resource.spec.kafka, true),
+        (&resource.spec.rabbitmq, false),
+    ] {
+        if let Some(t) = target {
+            cloud::check_broker(t, kafka)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_db_target(name: &str, resource: &ResourceDoc) -> Result<(), PolicyError> {
+    let db_target = resource
+        .spec
+        .postgres
+        .as_ref()
+        .or(resource.spec.mysql.as_ref())
+        .or(resource.spec.redshift.as_ref());
+    if let Some(target) = db_target {
+        if target.engine != model::MysqlEngine::Mysql && resource.spec.mysql.is_none() {
+            return Err(invalid(
+                "resource",
+                name,
+                "engine is only for mysql targets",
+            ));
+        }
+        cloud::check_database(
+            target,
+            resource.spec.mysql.is_some(),
+            resource.spec.redshift.is_some(),
+        )
+        .map_err(|e| invalid("resource", name, e))?;
+        for spec in &target.bootstrap {
+            if !valid_db_role(&spec.role) {
+                return Err(invalid(
+                    "resource",
+                    name,
+                    format!(
+                        "bootstrap role {:?} must be limen_ followed by lowercase letters, digits, or underscores",
+                        spec.role
+                    ),
+                ));
+            }
+        }
+        if !target.iam_auth
+            && let Some(dir) = &target.password_dir
+            && dir.is_empty()
+        {
+            return Err(invalid("resource", name, "password_dir must not be empty"));
+        }
+    }
+    Ok(())
+}
+
 fn validate_resource(resource: &ResourceDoc) -> Result<(), PolicyError> {
     let name = &resource.metadata.name;
     validate_name("resource", name, name)?;
@@ -2307,32 +2411,8 @@ fn validate_resource(resource: &ResourceDoc) -> Result<(), PolicyError> {
             "sasl applies to Kafka resources only; a RabbitMQ broker user logs in with a password",
         ));
     }
-    let db_target = resource
-        .spec
-        .postgres
-        .as_ref()
-        .or(resource.spec.mysql.as_ref())
-        .or(resource.spec.redshift.as_ref());
-    if let Some(target) = db_target {
-        for spec in &target.bootstrap {
-            if !valid_db_role(&spec.role) {
-                return Err(invalid(
-                    "resource",
-                    name,
-                    format!(
-                        "bootstrap role {:?} must be limen_ followed by lowercase letters, digits, or underscores",
-                        spec.role
-                    ),
-                ));
-            }
-        }
-        if !target.iam_auth
-            && let Some(dir) = &target.password_dir
-            && dir.is_empty()
-        {
-            return Err(invalid("resource", name, "password_dir must not be empty"));
-        }
-    }
+    validate_db_target(name, resource)?;
+    validate_login(resource).map_err(|e| invalid("resource", name, e))?;
     if let Some(target) = &resource.spec.mongodb {
         validate_mongo_target(name, target)?;
     }

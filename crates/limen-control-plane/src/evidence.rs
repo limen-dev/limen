@@ -123,6 +123,20 @@ pub async fn export(
     }
     let mut sections: BTreeMap<String, Value> = BTreeMap::new();
     let mut notes: Vec<String> = Vec::new();
+    for (what, kept) in [
+        ("sessions", state.config.session_retention),
+        (
+            "access requests, grants, reviews, overrides and lifted locks",
+            state.config.evidence_retention,
+        ),
+    ] {
+        if !kept.is_zero() && from < OffsetDateTime::now_utc() - kept {
+            notes.push(format!(
+                "{what} are kept for {} days, and this period starts earlier: older ones are missing here but remain in the audit trail",
+                kept.as_secs() / 86_400
+            ));
+        }
+    }
 
     // Requests, with who approved.
     let reqs = rows(state, "SELECT r.id, r.requester, r.role, r.resource, r.reason, r.duration_secs, r.status, r.break_glass, r.approvals_required, r.created_at, r.decided_at,

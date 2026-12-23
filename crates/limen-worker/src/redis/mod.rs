@@ -28,6 +28,7 @@ use std::time::Duration;
 
 use anyhow::bail;
 use limen_audit::{Context, Emitter, EventKind};
+use limen_policy::discovery::Provider;
 use limen_policy::{RedisGrant, RedisTarget};
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -40,6 +41,7 @@ use self::codec::{
 };
 use self::rules::{KeySpecs, Rules};
 use self::target::{BoxedStream, Settings};
+use crate::backlog::Backlog;
 use crate::ssh::SessionOutcome;
 
 /// The most a single request or reply may take in memory.
@@ -80,6 +82,8 @@ pub struct SessionConfig {
     /// When to log in to the target again (IAM only). A field so tests can shorten it.
     pub reauth_after: Duration,
     pub reauth_deadline: Duration,
+    /// Tokens of the users' identities on Google Cloud and Azure.
+    pub logins: Arc<limen_cloud::Logins>,
     /// What the worker may dial, for a resource from a profile (ADR-0042).
     pub guard: Option<limen_policy::model::Delegated>,
 }
@@ -111,17 +115,21 @@ impl Prepared {
 pub async fn prepare(
     settings: &Settings,
     grants: Vec<RedisGrant>,
-    config: SessionConfig,
+    mut config: SessionConfig,
 ) -> anyhow::Result<Prepared> {
     let connected = target::connect(
         settings,
         &config.resource,
+        &config.logins,
         &config.target,
         &config.redis_user,
         &config.session_id,
         config.guard.as_ref(),
     )
     .await?;
+    if let Some(expires) = connected.expires {
+        (config.reauth_after, config.reauth_deadline) = renewal(expires);
+    }
     let specs = KeySpecs::from_command_info(&connected.command_info)
         .map_err(|e| anyhow::anyhow!("reading the target's command table: {e}"))?;
     Ok(Prepared {
@@ -154,7 +162,9 @@ struct Out {
 }
 
 /// More than this waiting for a client that isn't reading ends the session
-/// (the server's own output-buffer limit plays the same part).
+/// (the server's own output-buffer limit plays the same part). Reading from
+/// the target pauses long before ([`crate::backlog::PAUSE_AT`]); the room
+/// above that is for one reply of the largest size Redis has.
 const MAX_CLIENT_BACKLOG: usize = 512 * 1024 * 1024;
 
 struct Shared {
@@ -164,7 +174,7 @@ struct Shared {
     /// sends a long pipeline before reading must not stop us reading it.
     to_client: mpsc::UnboundedSender<Vec<u8>>,
     /// Bytes handed to `to_client` and not yet written.
-    client_backlog: AtomicUsize,
+    client_backlog: Backlog,
     /// Held while queueing a request and handing it to the target writer, so
     /// the queue and the wire never disagree about order.
     order: Mutex<()>,
@@ -187,8 +197,7 @@ impl Shared {
     }
 
     fn send_to_client(&self, bytes: Vec<u8>) -> anyhow::Result<()> {
-        let backlog = self.client_backlog.fetch_add(bytes.len(), Ordering::SeqCst) + bytes.len();
-        if backlog > MAX_CLIENT_BACKLOG {
+        if self.client_backlog.queued(bytes.len()) > MAX_CLIENT_BACKLOG {
             bail!("the client isn't reading its replies");
         }
         self.to_client
@@ -233,8 +242,13 @@ impl Shared {
 
     /// Wait until every `SELECT` sent has been answered.
     async fn selects_settled(&self) -> anyhow::Result<()> {
-        let started = tokio::time::Instant::now();
+        let mut started = tokio::time::Instant::now();
         while self.selects_pending.load(Ordering::SeqCst) > 0 {
+            // The answer may be behind replies the client hasn't read yet:
+            // that is not the server failing to answer.
+            if self.client_backlog.is_paused() {
+                started = tokio::time::Instant::now();
+            }
             if started.elapsed() > SELECT_WAIT {
                 bail!("the Redis server did not answer SELECT");
             }
@@ -309,7 +323,7 @@ where
             queue: VecDeque::new(),
         }),
         to_client,
-        client_backlog: AtomicUsize::new(0),
+        client_backlog: Backlog::default(),
         order: Mutex::new(()),
         to_target,
         subscribed: AtomicBool::new(false),
@@ -345,9 +359,7 @@ where
             }
             client_write.write_all(&bytes).await?;
             client_write.flush().await?;
-            shared
-                .client_backlog
-                .fetch_sub(bytes.len(), Ordering::SeqCst);
+            shared.client_backlog.wrote(bytes.len());
         }
         anyhow::Ok(())
     };
@@ -387,7 +399,7 @@ where
         let owed_replies_arrive = async {
             loop {
                 let queued = !target_is_gone && !shared.out().queue.is_empty();
-                if !queued && shared.client_backlog.load(Ordering::SeqCst) == 0 {
+                if !queued && shared.client_backlog.bytes() == 0 {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -723,6 +735,10 @@ where
         if buf.len() > MAX_FRAME {
             bail!("the Redis server's reply was too large");
         }
+        tokio::select! {
+            () = shared.client_backlog.room() => {}
+            () = shared.to_client.closed() => bail!("the client connection closed"),
+        }
         let n = reader.read(&mut chunk).await?;
         if n == 0 {
             return Ok(());
@@ -731,21 +747,39 @@ where
     }
 }
 
-/// Log in to the target again before an IAM connection hits its 12-hour limit.
+/// When to log in again, and by when it must have worked, for a token that
+/// expires at `expires`. Azure wants the new one three minutes before.
+fn renewal(expires: std::time::Instant) -> (Duration, Duration) {
+    let left = expires.saturating_duration_since(std::time::Instant::now());
+    let after = left
+        .saturating_sub(Duration::from_mins(15))
+        .max(left / 2)
+        .min(left);
+    (
+        after,
+        left.saturating_sub(Duration::from_mins(3)).max(after),
+    )
+}
+
+/// Log in to the target again before the server drops the connection:
+/// `ElastiCache` after 12 hours, Azure when the token expires.
 /// Never inside `MULTI`, a subscription, or while commands are in flight.
 async fn reauth_loop(shared: Arc<Shared>, config: &SessionConfig) -> anyhow::Result<()> {
-    if !config.target.iam_auth {
+    // Memorystore keeps a connection whose token has expired.
+    if !config.target.iam_auth || config.target.cloud == Provider::Gcp {
         return std::future::pending().await;
     }
-    tokio::time::sleep(config.reauth_after).await;
-    let started = tokio::time::Instant::now();
+    let (mut after, mut deadline) = (config.reauth_after, config.reauth_deadline);
+    tokio::time::sleep(after).await;
+    let mut started = tokio::time::Instant::now();
     loop {
-        let token = match target::iam_token(&config.target, &config.redis_user).await {
-            Ok(token) => token,
+        let login = target::identity_login(&config.logins, &config.target, &config.redis_user);
+        let login = match login.await {
+            Ok(login) => login,
             Err(e) => {
                 // A passing credential error (the metadata service, say)
                 // shouldn't end the session while there is time to retry.
-                if started.elapsed() > config.reauth_deadline.saturating_sub(config.reauth_after) {
+                if started.elapsed() > deadline.saturating_sub(after) {
                     return Err(e);
                 }
                 tracing::warn!(session = %config.session_id, error = %e, "couldn't sign an IAM token; will retry");
@@ -768,8 +802,8 @@ async fn reauth_loop(shared: Arc<Shared>, config: &SessionConfig) -> anyhow::Res
             if ready {
                 let auth = encode_command(&[
                     b"AUTH".as_slice(),
-                    config.redis_user.as_bytes(),
-                    token.expose().as_bytes(),
+                    login.user.as_bytes(),
+                    login.password.expose().as_bytes(),
                 ]);
                 shared
                     .to_target
@@ -784,10 +818,14 @@ async fn reauth_loop(shared: Arc<Shared>, config: &SessionConfig) -> anyhow::Res
         if sent {
             tracing::info!(session = %config.session_id, "re-authenticated to the Redis server");
             // Done until the next window.
-            tokio::time::sleep(config.reauth_after).await;
+            if let Some(expires) = login.expires {
+                (after, deadline) = renewal(expires);
+            }
+            tokio::time::sleep(after).await;
+            started = tokio::time::Instant::now();
             continue;
         }
-        if started.elapsed() > config.reauth_deadline.saturating_sub(config.reauth_after) {
+        if started.elapsed() > deadline.saturating_sub(after) {
             bail!("credential_expired: couldn't re-authenticate before the server's limit");
         }
         tokio::time::sleep(REAUTH_RETRY).await;
@@ -811,6 +849,7 @@ impl SessionConfig {
             target,
             reauth_after: REAUTH_AFTER,
             reauth_deadline: REAUTH_DEADLINE,
+            logins: Arc::default(),
             guard: None,
         }
     }

@@ -134,7 +134,7 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> ProxyRe
         .map_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), |a| a.ip());
     let route = match resolve_route(
         &snapshot.policy,
-        peer.as_ref(),
+        peer.as_ref().and_then(|p| p.server_name.as_deref()),
         &req,
         web_public_port(proxy),
     ) {
@@ -352,6 +352,7 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> ProxyRe
         "websocket": websocket,
         "client_addr": client_addr,
         "policy_version": snapshot.version,
+        "login_id": identity.login_id,
     });
     if let Err(e) = proxy
         .audit
@@ -412,7 +413,7 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> ProxyRe
             };
             if emit_response(
                 proxy,
-                &identity.username,
+                &identity,
                 session_id,
                 &route,
                 &original_method,
@@ -469,7 +470,7 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> ProxyRe
             tracing::warn!(error = %e, resource = %route.resource, "web upstream HTTP connection failed");
             if emit_response(
                 proxy,
-                &identity.username,
+                &identity,
                 session_id,
                 &route,
                 &original_method,
@@ -498,7 +499,7 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> ProxyRe
             tracing::warn!(error = %e, resource = %route.resource, "web upstream request failed");
             if emit_response(
                 proxy,
-                &identity.username,
+                &identity,
                 session_id,
                 &route,
                 &original_method,
@@ -522,7 +523,7 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> ProxyRe
         let status = upstream_response.status();
         if emit_response(
             proxy,
-            &identity.username,
+            &identity,
             session_id,
             &route,
             &original_method,
@@ -543,6 +544,7 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> ProxyRe
         };
         let proxy = proxy.clone();
         let username = identity.username;
+        let login_id = identity.login_id;
         let resource = route.resource;
         let host = route.target.host;
         let bytes_in = Arc::new(AtomicU64::new(0));
@@ -598,6 +600,7 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> ProxyRe
                         "duration_ms": started.elapsed().as_millis(),
                         "reason": reason,
                         "actor_type": "user",
+                        "login_id": login_id,
                     }),
                 )
                 .await
@@ -624,6 +627,7 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> ProxyRe
             "actor_type": "user",
             "status": status.as_u16(),
             "bytes_in": upload.load(Ordering::Relaxed),
+            "login_id": identity.login_id,
         }),
         status,
         session_id,
@@ -653,13 +657,16 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> ProxyRe
     Response::from_parts(parts, tonic::body::Body::new(response_body))
 }
 
-fn resolve_route(
+/// The web resource a request is for. The TLS server name and the request's
+/// host (the `Host` header and the URI authority, which must agree) both have
+/// to name it: a connection opened for one app can't carry another's requests.
+/// `Err` is a request whose host can't be read or doesn't match its SNI.
+fn resolve_route<B>(
     policy: &limen_policy::Policy,
-    peer: Option<&limen_tunnel::PeerInfo>,
-    req: &Request<Incoming>,
+    sni: Option<&str>,
+    req: &Request<B>,
     public_port: u16,
 ) -> Result<Option<WebRoute>, ()> {
-    let sni = peer.and_then(|peer| peer.server_name.as_deref());
     let host = request_host(req, public_port)?;
     let route = policy.resources().find_map(|resource| {
         let target = resource.spec.web.as_ref()?;
@@ -685,7 +692,7 @@ fn resolve_route(
     Ok(Some(route))
 }
 
-fn request_host(req: &Request<Incoming>, public_port: u16) -> Result<Option<String>, ()> {
+fn request_host<B>(req: &Request<B>, public_port: u16) -> Result<Option<String>, ()> {
     let values: Vec<_> = req.headers().get_all(header::HOST).iter().collect();
     if values.len() > 1 {
         return Err(());
@@ -1028,10 +1035,18 @@ fn sanitize_request_headers(
 /// A header value for text that comes from the identity provider. A header
 /// can't carry control characters (a NUL, a line break, DEL), but a username
 /// (an email or `preferred_username`) may hold them, and the claim isn't
-/// validated. A value that doesn't fit is sent percent-encoded (UTF-8) instead
-/// of panicking in the request path; one that fits is sent as it is.
+/// validated. A value that doesn't fit, or that holds a `%`, is sent
+/// percent-encoded (UTF-8) instead of panicking in the request path; one that
+/// fits is sent as it is. Encoding every `%` keeps this one-to-one: otherwise
+/// a user literally named `a%00b` would get the same `X-Limen-User` as one
+/// named `a`, NUL, `b`.
 fn header_text(text: &str) -> HeaderValue {
-    HeaderValue::from_str(text).unwrap_or_else(|_| {
+    let fits = (!text.contains('%'))
+        // `from_bytes`, not `from_str`: `http` 1.6 made `from_str` reject
+        // non-ASCII text, which `from_bytes` still carries as it is.
+        .then(|| HeaderValue::from_bytes(text.as_bytes()).ok())
+        .flatten();
+    fits.unwrap_or_else(|| {
         use std::fmt::Write as _;
         let mut out = String::with_capacity(text.len() * 3);
         for b in text.bytes() {
@@ -1163,6 +1178,9 @@ fn sanitize_hop_headers(headers: &mut HeaderMap, preserve_upgrade: bool) {
     }
     headers.remove(header::CONNECTION);
     headers.remove(HeaderName::from_static("keep-alive"));
+    // Not standard, but the same hop-only header the kube and console relays
+    // drop: it never reaches the app or the browser.
+    headers.remove(HeaderName::from_static("proxy-connection"));
     if !preserve_upgrade {
         headers.remove(header::UPGRADE);
     } else if headers.contains_key(header::UPGRADE) {
@@ -1322,6 +1340,7 @@ async fn redeem_handoff(
                 "path": uri.path(),
                 "actor_type": "user",
                 "handoff": true,
+                "login_id": identity.login_id,
             }),
         )
         .await
@@ -1331,7 +1350,7 @@ async fn redeem_handoff(
     }
     if emit_response(
         proxy,
-        &identity.username,
+        &identity,
         session_id,
         route,
         &method,
@@ -1426,6 +1445,20 @@ impl PreAuthDenials {
         }
         PreAuth::Skip
     }
+
+    /// Put back a count that [`Self::check`] handed out but that could not be
+    /// written, so the next summary for `source` still reports it.
+    fn restore(&self, source: IpAddr, suppressed: u64) {
+        let source = crate::source::source_key(source);
+        let mut counts = self
+            .suppressed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if counts.len() < MAX_TRACKED_SOURCES || counts.contains_key(&source) {
+            let count = counts.entry(source).or_insert(0);
+            *count = count.saturating_add(suppressed);
+        }
+    }
 }
 
 static PREAUTH_DENIALS: std::sync::LazyLock<PreAuthDenials> = std::sync::LazyLock::new(|| {
@@ -1459,6 +1492,7 @@ async fn preauth_allowed(proxy: &Proxy, source: IpAddr) -> Result<bool, Box<Prox
             .map(|_| true)
             .map_err(|e| {
                 tracing::error!(error = %e, "failed to audit suppressed web denials");
+                PREAUTH_DENIALS.restore(source, suppressed);
                 Box::new(plain(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "audit is unavailable",
@@ -1541,7 +1575,7 @@ fn with_clear_cookie(mut response: ProxyResponse) -> ProxyResponse {
 #[allow(clippy::too_many_arguments)] // Carries the outcome fields for one response event.
 async fn emit_response(
     proxy: &Proxy,
-    username: &str,
+    identity: &UserIdentity,
     session_id: Uuid,
     route: &WebRoute,
     method: &Method,
@@ -1556,7 +1590,7 @@ async fn emit_response(
         .emit(
             EventKind::WebResponse,
             AuditContext {
-                user: Some(username.to_owned()),
+                user: Some(identity.username.clone()),
                 session_id: Some(session_id),
             },
             json!({
@@ -1569,6 +1603,7 @@ async fn emit_response(
                 "bytes_out": bytes_out,
                 "duration_ms": started.elapsed().as_millis(),
                 "reason": reason,
+                "login_id": identity.login_id,
             }),
         )
         .await
@@ -1828,6 +1863,118 @@ pub mod fuzz {
 
 #[cfg(test)]
 mod tests {
+    /// Which web resource a request reaches: SNI and host must both name it.
+    mod routing {
+        use super::super::*;
+
+        const POLICY: &str = "kind: resource\nversion: v1\nmetadata: { name: app-a }\nspec:\n  web: { address: 'a.internal:80', host: a.apps.example.com, insecure_dev: true }\n---\nkind: resource\nversion: v1\nmetadata: { name: app-b }\nspec:\n  web: { address: 'b.internal:80', host: b.apps.example.com, insecure_dev: true }\n";
+
+        fn route(
+            sni: Option<&str>,
+            uri: &str,
+            hosts: &[&str],
+            port: u16,
+        ) -> Result<Option<String>, ()> {
+            let policy = limen_policy::Policy::parse_yaml([("p.yaml", POLICY)]).expect("policy");
+            let mut req = Request::builder().uri(uri);
+            for h in hosts {
+                req = req.header(header::HOST, *h);
+            }
+            let req = req.body(()).expect("request");
+            resolve_route(&policy, sni, &req, port).map(|r| r.map(|r| r.resource))
+        }
+
+        #[test]
+        fn sni_and_host_name_the_same_app() {
+            let a = Some("a.apps.example.com");
+            let ok = |r: Result<Option<String>, ()>| r.expect("routed").expect("an app");
+            assert_eq!(ok(route(a, "/", &["a.apps.example.com"], 8443)), "app-a");
+            assert_eq!(ok(route(a, "/", &["A.Apps.Example.COM"], 8443)), "app-a");
+            assert_eq!(
+                ok(route(
+                    Some("A.APPS.example.com"),
+                    "/",
+                    &["a.apps.example.com:443"],
+                    8443
+                )),
+                "app-a"
+            );
+            assert_eq!(
+                ok(route(a, "/", &["a.apps.example.com:8443"], 8443)),
+                "app-a"
+            );
+            // HTTP/2: the authority is in the URI, with no Host header.
+            assert_eq!(
+                ok(route(a, "https://a.apps.example.com/x", &[], 8443)),
+                "app-a"
+            );
+        }
+
+        #[test]
+        fn one_apps_connection_cannot_carry_anothers_requests() {
+            // In either order of the resources: b is found by its host, a by SNI.
+            assert_eq!(
+                route(
+                    Some("a.apps.example.com"),
+                    "/",
+                    &["b.apps.example.com"],
+                    8443
+                ),
+                Err(())
+            );
+            assert_eq!(
+                route(
+                    Some("b.apps.example.com"),
+                    "/",
+                    &["a.apps.example.com"],
+                    8443
+                ),
+                Err(())
+            );
+            // No SNI at all.
+            assert_eq!(route(None, "/", &["a.apps.example.com"], 8443), Err(()));
+            // SNI names an app, but no host is given.
+            assert_eq!(route(Some("a.apps.example.com"), "/", &[], 8443), Err(()));
+        }
+
+        #[test]
+        fn an_ambiguous_or_odd_host_is_refused() {
+            let a = Some("a.apps.example.com");
+            // The Host header and the URI authority disagree.
+            assert_eq!(
+                route(
+                    a,
+                    "https://b.apps.example.com/",
+                    &["a.apps.example.com"],
+                    8443
+                ),
+                Err(())
+            );
+            // Two Host headers.
+            assert_eq!(
+                route(a, "/", &["a.apps.example.com", "a.apps.example.com"], 8443),
+                Err(())
+            );
+            // A port other than 443 and the public one, userinfo, a trailing dot.
+            assert_eq!(route(a, "/", &["a.apps.example.com:8080"], 8443), Err(()));
+            assert_eq!(route(a, "/", &["u@a.apps.example.com"], 8443), Err(()));
+            assert_eq!(route(a, "/", &["a.apps.example.com."], 8443), Err(()));
+        }
+
+        #[test]
+        fn a_host_no_app_has_is_not_routed() {
+            assert_eq!(
+                route(
+                    Some("c.apps.example.com"),
+                    "/",
+                    &["c.apps.example.com"],
+                    8443
+                ),
+                Ok(None)
+            );
+        }
+    }
+
     /// The outcome of a proxied response is audited as `complete`, and fails
     /// closed, on HTTP/1 too, where hyper drops a body with a known length as
     /// soon as it is written, without polling for its end.
@@ -1994,6 +2141,30 @@ mod tests {
         assert_eq!(limiter.check(a), PreAuth::Audit { suppressed: 2 });
     }
 
+    /// A summary that could not be written is put back, so the count of
+    /// skipped denials isn't lost when the audit sink is briefly down.
+    #[test]
+    fn an_unwritten_preauth_summary_is_counted_again() {
+        use super::{PreAuth, PreAuthDenials};
+        use std::net::IpAddr;
+        use std::num::NonZeroU32;
+        let quota = governor::Quota::with_period(std::time::Duration::from_millis(100))
+            .expect("period")
+            .allow_burst(NonZeroU32::new(1).expect("burst"));
+        let limiter = PreAuthDenials::new(quota);
+        let a: IpAddr = "192.0.2.1".parse().expect("ip");
+        assert_eq!(limiter.check(a), PreAuth::Audit { suppressed: 0 });
+        assert_eq!(limiter.check(a), PreAuth::Skip);
+        assert_eq!(limiter.check(a), PreAuth::Skip);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert_eq!(limiter.check(a), PreAuth::Audit { suppressed: 2 });
+        // Writing that summary failed: the two skipped denials are put back.
+        limiter.restore(a, 2);
+        assert_eq!(limiter.check(a), PreAuth::Skip);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert_eq!(limiter.check(a), PreAuth::Audit { suppressed: 3 });
+    }
+
     #[test]
     fn preauth_denials_share_a_bucket_across_an_ipv6_prefix() {
         use super::{PreAuth, PreAuthDenials};
@@ -2031,6 +2202,14 @@ mod tests {
         assert_eq!(header_text("100%\u{7f}"), "100%25%7F");
         assert_eq!(header_text("a\r\nx-evil: 1"), "a%0D%0Ax-evil:%201");
         assert_eq!(header_text(""), "");
+        // `%` is always encoded, so no two names share a header value.
+        assert_eq!(header_text("100%"), "100%25");
+        assert_eq!(header_text("a%00b"), "a%2500b");
+        assert_ne!(
+            header_text("a%00b"),
+            header_text("a\0b"),
+            "a literal escape is not the name it spells"
+        );
     }
 
     use super::*;
@@ -2170,6 +2349,29 @@ mod tests {
     }
 
     #[test]
+    fn hop_sanitization_drops_proxy_connection_and_keep_alive() {
+        for websocket in [false, true] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                HeaderName::from_static("proxy-connection"),
+                HeaderValue::from_static("keep-alive"),
+            );
+            headers.insert(
+                HeaderName::from_static("keep-alive"),
+                HeaderValue::from_static("timeout=5"),
+            );
+            headers.insert(
+                HeaderName::from_static("x-app"),
+                HeaderValue::from_static("kept"),
+            );
+            sanitize_hop_headers(&mut headers, websocket);
+            assert!(!headers.contains_key("proxy-connection"), "{websocket}");
+            assert!(!headers.contains_key("keep-alive"), "{websocket}");
+            assert_eq!(headers["x-app"], "kept");
+        }
+    }
+
+    #[test]
     fn response_sanitization_removes_upgrade_from_regular_responses() {
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -2187,5 +2389,257 @@ mod tests {
         assert!(!headers.contains_key(header::CONNECTION));
         assert!(!headers.contains_key(header::UPGRADE));
         assert!(!headers.contains_key("x-remove-me"));
+    }
+
+    /// An `X-Limen-Identity` assertion with these header and payload JSON
+    /// values and a 64-byte (ES256-sized) signature. The proxy checks the
+    /// shape and claims; the app checks the signature against the JWKS.
+    fn assertion(header: &serde_json::Value, payload: &serde_json::Value) -> String {
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        format!(
+            "{}.{}.{}",
+            b64(header.to_string().as_bytes()),
+            b64(payload.to_string().as_bytes()),
+            b64(&[7u8; 64])
+        )
+    }
+
+    /// A session and the identity in its user certificate, agreeing, with an
+    /// assertion built like the control plane builds it (`web_auth.rs`).
+    fn web_session() -> (WebAppSession, UserIdentity, serde_json::Value) {
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        let identity = UserIdentity {
+            username: "developer@example.com".to_owned(),
+            roles: vec!["phase12-web".to_owned(), "viewer".to_owned()],
+            login_id: "0196d1c0-0000-7000-8000-000000000001".to_owned(),
+            not_after: OffsetDateTime::now_utc() + time::Duration::hours(1),
+            bot: false,
+            ci: std::collections::BTreeMap::new(),
+        };
+        let payload = json!({
+            "iss": "urn:limen:control-plane",
+            "sub": identity.username,
+            "aud": "app.apps.test",
+            "iat": now,
+            "exp": now + 300,
+            "roles": identity.roles,
+            "login_id": identity.login_id,
+        });
+        let session = WebAppSession {
+            username: identity.username.clone(),
+            roles: identity.roles.clone(),
+            login_id: identity.login_id.clone(),
+            resource: "app".to_owned(),
+            host: "app.apps.test".to_owned(),
+            expires_at_unix: now + 300,
+            identity_assertion: assertion(&jwt_header(), &payload),
+            ..WebAppSession::default()
+        };
+        (session, identity, payload)
+    }
+
+    fn jwt_header() -> serde_json::Value {
+        json!({"alg": "ES256", "typ": "JWT", "kid": "cp-key-1"})
+    }
+
+    /// The assertion an app trusts must name the same person, login, roles
+    /// and app host as the session it rides in, and must not outlive it. Each
+    /// mismatch alone is refused, so a session can't carry someone else's
+    /// identity (or one minted for another app) into the identity headers.
+    #[test]
+    fn the_identity_assertion_must_describe_this_session_exactly() {
+        let (session, identity, payload) = web_session();
+        let host = "app.apps.test";
+        assert!(
+            identity_assertion_matches(&session, &identity, host),
+            "the assertion the control plane builds is accepted"
+        );
+
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        let with = |key: &str, value: serde_json::Value| {
+            let mut p = payload.clone();
+            p[key] = value;
+            WebAppSession {
+                identity_assertion: assertion(&jwt_header(), &p),
+                ..session.clone()
+            }
+        };
+        let cases = [
+            ("another issuer", with("iss", json!("urn:someone-else"))),
+            ("another person", with("sub", json!("admin@example.com"))),
+            (
+                "the person in another case",
+                with("sub", json!("Developer@example.com")),
+            ),
+            ("another app", with("aud", json!("other.apps.test"))),
+            ("an audience list", with("aud", json!([host]))),
+            ("another login", with("login_id", json!("some-other-login"))),
+            (
+                "an extra role",
+                with("roles", json!(["phase12-web", "viewer", "admin"])),
+            ),
+            ("a missing role", with("roles", json!(["phase12-web"]))),
+            (
+                "reordered roles",
+                with("roles", json!(["viewer", "phase12-web"])),
+            ),
+            (
+                "roles as a string",
+                with("roles", json!("phase12-web,viewer")),
+            ),
+            ("no roles claim", with("roles", serde_json::Value::Null)),
+            ("already expired", with("exp", json!(now - 1))),
+            ("expiring right now", with("exp", json!(now))),
+            (
+                "outliving the session",
+                with("exp", json!(session.expires_at_unix + 1)),
+            ),
+            (
+                "an expiry as text",
+                with("exp", json!((now + 60).to_string())),
+            ),
+            ("no expiry", with("exp", serde_json::Value::Null)),
+        ];
+        for (what, s) in &cases {
+            assert!(
+                !identity_assertion_matches(s, &identity, host),
+                "{what} must be refused"
+            );
+        }
+        // The same assertion, presented for a different app host.
+        assert!(!identity_assertion_matches(
+            &session,
+            &identity,
+            "other.apps.test"
+        ));
+        // An expiry exactly at the session's end is still inside it.
+        let at_end = with("exp", json!(session.expires_at_unix));
+        assert!(identity_assertion_matches(&at_end, &identity, host));
+    }
+
+    /// Only a compact ES256 JWT with a key id passes: no `none` or HMAC
+    /// algorithm, no missing or extra parts, nothing that isn't base64url JSON.
+    #[test]
+    fn the_identity_assertion_must_be_a_well_formed_es256_jwt() {
+        let (session, identity, payload) = web_session();
+        let host = "app.apps.test";
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        let with_header = |h: serde_json::Value| assertion(&h, &payload);
+        let good = session.identity_assertion.clone();
+        let parts: Vec<&str> = good.split('.').collect();
+        let bad = [
+            (
+                "alg none",
+                with_header(json!({"alg": "none", "typ": "JWT", "kid": "k"})),
+            ),
+            (
+                "alg HS256",
+                with_header(json!({"alg": "HS256", "typ": "JWT", "kid": "k"})),
+            ),
+            ("no typ", with_header(json!({"alg": "ES256", "kid": "k"}))),
+            ("no kid", with_header(json!({"alg": "ES256", "typ": "JWT"}))),
+            (
+                "empty kid",
+                with_header(json!({"alg": "ES256", "typ": "JWT", "kid": ""})),
+            ),
+            ("two parts", format!("{}.{}", parts[0], parts[1])),
+            ("four parts", format!("{good}.{}", parts[2])),
+            ("empty signature", format!("{}.{}.", parts[0], parts[1])),
+            (
+                "short signature",
+                format!("{}.{}.{}", parts[0], parts[1], b64(&[7u8; 63])),
+            ),
+            (
+                "long signature",
+                format!("{}.{}.{}", parts[0], parts[1], b64(&[7u8; 65])),
+            ),
+            (
+                "padded base64",
+                format!("{}.{}=.{}", parts[0], parts[1], parts[2]),
+            ),
+            (
+                "payload not JSON",
+                format!("{}.{}.{}", parts[0], b64(b"not json"), parts[2]),
+            ),
+            ("empty", String::new()),
+        ];
+        for (what, a) in bad {
+            let s = WebAppSession {
+                identity_assertion: a,
+                ..session.clone()
+            };
+            assert!(
+                !identity_assertion_matches(&s, &identity, host),
+                "{what} must be refused"
+            );
+        }
+    }
+
+    fn cookies(values: &[&'static str]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for v in values {
+            headers.append(header::COOKIE, HeaderValue::from_static(v));
+        }
+        headers
+    }
+
+    /// The session cookie is read by its exact name, and two of them (one
+    /// planted by a sibling host, say, next to the real one) make the request
+    /// unreadable rather than letting either one win.
+    #[test]
+    fn the_session_cookie_is_read_once_by_its_exact_name() {
+        let read = |values: &[&'static str]| cookie_value(&cookies(values), APP_COOKIE);
+        assert_eq!(read(&["__Host-limen_app=abc"]), Ok(Some("abc".to_owned())));
+        assert_eq!(
+            read(&["a=1; __Host-limen_app=abc; b=2"]),
+            Ok(Some("abc".to_owned()))
+        );
+        assert_eq!(read(&[]), Ok(None));
+        // The sign-in cookie shares a prefix but is another cookie, and the
+        // name doesn't match in another case or without its prefix.
+        assert_eq!(read(&["__Host-limen_app_login=n"]), Ok(None));
+        assert_eq!(read(&["__host-limen_app=abc"]), Ok(None));
+        assert_eq!(read(&["limen_app=abc"]), Ok(None));
+        assert_eq!(read(&["x__Host-limen_app=abc"]), Ok(None));
+        // A value that holds `=` is kept whole.
+        assert_eq!(read(&["__Host-limen_app=a=b"]), Ok(Some("a=b".to_owned())));
+        // Two of them, in one header or across two, are refused.
+        assert_eq!(read(&["__Host-limen_app=a; __Host-limen_app=b"]), Err(()));
+        assert_eq!(read(&["__Host-limen_app=a", "__Host-limen_app=b"]), Err(()));
+        assert_eq!(read(&["__Host-limen_app=a; __Host-limen_app=a"]), Err(()));
+        // A cookie header that isn't text is refused, not skipped.
+        let mut opaque = cookies(&["__Host-limen_app=abc"]);
+        opaque.append(
+            header::COOKIE,
+            HeaderValue::from_bytes(b"x=\xff").expect("opaque header value"),
+        );
+        assert_eq!(cookie_value(&opaque, APP_COOKIE), Err(()));
+    }
+
+    /// Neither Limen cookie (the session, or the sign-in nonce) reaches the
+    /// app, from any `Cookie` header; the app's own cookies do.
+    #[test]
+    fn limen_cookies_never_reach_the_app() {
+        let forwarded = |values: &[&'static str]| {
+            filtered_cookie(&cookies(values)).map(|v| v.to_str().expect("text").to_owned())
+        };
+        assert_eq!(
+            forwarded(&[
+                "__Host-limen_app=secret; a=1",
+                "__Host-limen_app_login=nonce; b=2",
+            ])
+            .as_deref(),
+            Some("a=1; b=2")
+        );
+        assert_eq!(
+            forwarded(&["__Host-limen_app=secret", "__Host-limen_app_login=nonce"]),
+            None,
+            "with only Limen cookies, no Cookie header is sent"
+        );
+        assert_eq!(forwarded(&["  ;  ; "]), None);
+        assert_eq!(
+            forwarded(&["app=1;;app2=2"]).as_deref(),
+            Some("app=1; app2=2")
+        );
     }
 }

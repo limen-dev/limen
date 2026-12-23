@@ -50,7 +50,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Terraform
-        uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           install_args: terraform helm kubeconform terraform-docs helm-docs
 
@@ -59,16 +59,16 @@ jobs:
 
       - name: Terraform validate
         run: |
-          for dir in deploy/terraform/modules/audit deploy/terraform/modules/datadog deploy/terraform/modules/foundation deploy/terraform/modules/discovery deploy/terraform/modules/ecs deploy/terraform/modules/ec2 deploy/terraform/examples/audit deploy/terraform/examples/complete deploy/terraform/examples/kubernetes; do
+          for dir in deploy/terraform/modules/audit deploy/terraform/modules/datadog deploy/terraform/modules/foundation deploy/terraform/modules/discovery deploy/terraform/modules/ecs deploy/terraform/modules/ec2 deploy/terraform/modules/gcp-* deploy/terraform/modules/azure-* deploy/terraform/examples/audit deploy/terraform/examples/complete deploy/terraform/examples/kubernetes; do
             terraform -chdir="$dir" init -backend=false -input=false
             terraform -chdir="$dir" validate
           done
 
-      # Plans the audit, ECS and EC2 modules with a mocked AWS provider: `validate` cannot see an
+      # Plans the modules that have tests with mocked providers: `validate` cannot see an
       # expression that fails only for one component (a worker has no service port).
       - name: Terraform plan tests (mocked provider)
         run: |
-          for dir in deploy/terraform/modules/audit deploy/terraform/modules/ecs deploy/terraform/modules/ec2; do
+          for dir in deploy/terraform/modules/audit deploy/terraform/modules/ecs deploy/terraform/modules/ec2 deploy/terraform/modules/gcp-* deploy/terraform/modules/azure-*; do
             terraform -chdir="$dir" init -backend=false -input=false
             terraform -chdir="$dir" test
           done

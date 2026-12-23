@@ -27,7 +27,7 @@ mod tests;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
@@ -45,6 +45,7 @@ use self::proto::{
 };
 use self::rules::Rules;
 use self::wire::{api, error, parse_request_header, response_message};
+use crate::backlog::Backlog;
 use crate::broker::{Credential, Settings};
 use crate::ssh::SessionOutcome;
 
@@ -57,6 +58,7 @@ const OPEN: Duration = Duration::from_secs(25);
 /// How long what is queued for the client gets to go out when the session ends.
 const FLUSH_WAIT: Duration = Duration::from_secs(2);
 /// More than this waiting for a client that isn't reading ends the session.
+/// Reading from the broker pauses long before ([`crate::backlog::PAUSE_AT`]).
 const MAX_CLIENT_BACKLOG: usize = 512 * 1024 * 1024;
 /// `Produce` and `Fetch` traffic on a topic is logged at first contact and
 /// then once per window, with the counts since.
@@ -76,6 +78,8 @@ pub struct SessionConfig {
     /// What the worker may dial, for a resource from a profile (ADR-0042).
     /// Brokers the cluster names are checked too.
     pub guard: Option<limen_policy::model::Delegated>,
+    /// Tokens of the users' identities on Google Cloud and Azure.
+    pub logins: Arc<limen_cloud::Logins>,
 }
 
 impl SessionConfig {
@@ -97,6 +101,7 @@ impl SessionConfig {
             slot,
             dedupe_window: DEDUPE_WINDOW,
             guard: None,
+            logins: Arc::default(),
         }
     }
 }
@@ -138,10 +143,19 @@ pub fn prepare(
         .credential(&config.resource, &config.kafka_user)
         .cloned();
     let mech = upstream::mechanism(&config.target);
-    let needs_password = matches!(
-        mech,
-        KafkaSasl::Plain | KafkaSasl::ScramSha256 | KafkaSasl::ScramSha512
-    );
+    let identity = upstream::uses_identity(&config.target);
+    if identity && !config.target.identities.contains_key(&config.kafka_user) {
+        bail!(
+            "no cloud identity is mapped to {:?} on {:?}",
+            config.kafka_user,
+            config.resource
+        );
+    }
+    let needs_password = !identity
+        && matches!(
+            mech,
+            KafkaSasl::Plain | KafkaSasl::ScramSha256 | KafkaSasl::ScramSha512
+        );
     let credential = match credential {
         Some(c) if !needs_password || c.password.is_some() => c,
         None if !needs_password => Credential::default(),
@@ -313,7 +327,7 @@ enum Pending {
 struct Shared {
     out: std::sync::Mutex<VecDeque<Pending>>,
     to_client: mpsc::UnboundedSender<Vec<u8>>,
-    client_backlog: Arc<AtomicUsize>,
+    client_backlog: Arc<Backlog>,
     to_broker: mpsc::Sender<Vec<u8>>,
     rules: Arc<Rules>,
     /// The cluster's real brokers, as last seen.
@@ -336,8 +350,7 @@ impl Shared {
     }
 
     fn send_to_client(&self, bytes: Vec<u8>) -> anyhow::Result<()> {
-        let backlog = self.client_backlog.fetch_add(bytes.len(), Ordering::SeqCst) + bytes.len();
-        if backlog > MAX_CLIENT_BACKLOG {
+        if self.client_backlog.queued(bytes.len()) > MAX_CLIENT_BACKLOG {
             bail!("the client isn't reading its responses");
         }
         self.bytes_out
@@ -398,6 +411,7 @@ async fn broker_address(prepared: &Prepared) -> anyhow::Result<(String, Vec<Brok
     };
     let mut brokers = upstream::cluster_brokers(
         &prepared.settings,
+        &c.logins,
         &c.resource,
         &c.kafka_user,
         &c.target,
@@ -441,6 +455,7 @@ where
         OPEN,
         upstream::connect(
             &prepared.settings,
+            &c.logins,
             &c.target,
             &prepared.credential,
             &address,
@@ -533,7 +548,7 @@ where
     let (broker_read, mut broker_write) = tokio::io::split(up.stream);
     let (to_client, mut for_client) = mpsc::unbounded_channel::<Vec<u8>>();
     let (to_broker, mut for_broker) = mpsc::channel::<Vec<u8>>(64);
-    let backlog = Arc::new(AtomicUsize::new(0));
+    let backlog = Arc::new(Backlog::default());
     let shared = Arc::new(Shared {
         out: std::sync::Mutex::default(),
         to_client,
@@ -559,7 +574,7 @@ where
             }
             client_write.write_all(&bytes).await?;
             client_write.flush().await?;
-            backlog.fetch_sub(bytes.len(), Ordering::SeqCst);
+            backlog.wrote(bytes.len());
         }
         let _ = client_write.shutdown().await;
         anyhow::Ok(())
@@ -1477,8 +1492,13 @@ fn metadata_request(
             &json!({ "topics": requested.map(|_| &visible), "all_topics": requested.is_none(), "requests": c.requests }),
         ));
     }
-    // Automatic topic creation is a create: only for a role that may.
-    let allow_create = rules.has_class(KafkaClass::Admin);
+    // Automatic topic creation is a create: only when the role may create
+    // every topic named (CreateTopics checks admin per topic, so must this).
+    let allow_create = requested.is_some()
+        && !visible.is_empty()
+        && visible
+            .iter()
+            .all(|n| rules.topic(KafkaClass::Admin, n, None).is_ok());
     let new_body = proto::rewrite_metadata_request(
         version,
         body,
@@ -1523,6 +1543,10 @@ where
     R: AsyncRead + Unpin,
 {
     loop {
+        tokio::select! {
+            () = shared.client_backlog.room() => {}
+            () = shared.to_client.closed() => bail!("the client connection closed"),
+        }
         let Some(msg) = reader.next().await? else {
             return Ok(());
         };
@@ -1627,6 +1651,7 @@ async fn transform_response<'a>(
                     // The client hasn't asked for Metadata on this connection yet.
                     let fresh = upstream::cluster_brokers(
                         &cx.settings,
+                        &cx.config.logins,
                         &cx.config.resource,
                         &cx.config.kafka_user,
                         &cx.config.target,

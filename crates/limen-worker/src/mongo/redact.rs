@@ -309,6 +309,10 @@ fn value_for_key(out: &mut Out, key: &str, value: Value<'_>, mut ctx: Ctx) {
         ctx.scope = Scope::default();
         ctx.data = true;
     }
+    // A name is the value of its own key, not of everything below it:
+    // `$unionWith: {coll, pipeline}` names `coll`, while the pipeline under
+    // it holds literals (`$eq: ["$email", "ada@…"]`) like any other.
+    ctx.scope.names = false;
     if !ctx.data {
         if KEPT_SCALARS.contains(&key) {
             ctx.scope.scalars = true;
@@ -607,6 +611,42 @@ mod tests {
         assert!(text.contains(r#""from":"customers""#), "{text}");
         assert!(text.contains(r#""as":"?""#), "{text}");
         assert!(text.contains(r#""$out":"stolen""#), "{text}");
+    }
+
+    #[test]
+    fn a_name_key_does_not_unmask_the_pipeline_below_it() {
+        let project = Builder::new().doc(
+            "$project",
+            &Builder::new().doc(
+                "flag",
+                &Builder::new().str_array("$eq", &["$email", "ada@example.com"]),
+            ),
+        );
+        let union = Builder::new().doc(
+            "$unionWith",
+            &Builder::new()
+                .str("coll", "users")
+                .docs_array("pipeline", &[project.finish()]),
+        );
+        let merge = Builder::new().doc(
+            "$merge",
+            &Builder::new()
+                .doc("into", &Builder::new().str("db", "audit").str("coll", "x"))
+                .doc("let", &Builder::new().str("secret", "s3cr3t")),
+        );
+        let doc = Builder::new()
+            .str("aggregate", "invoices")
+            .docs_array("pipeline", &[union.finish(), merge.finish()])
+            .finish();
+        let text = summary(&doc, false);
+        assert!(!text.contains("ada@example.com"), "{text}");
+        assert!(!text.contains("s3cr3t"), "{text}");
+        // The names themselves still show.
+        assert!(text.contains(r#""coll":"users""#), "{text}");
+        assert!(
+            text.contains(r#""into":{"db":"audit","coll":"x"}"#),
+            "{text}"
+        );
     }
 
     #[test]

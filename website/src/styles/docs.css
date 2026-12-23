@@ -72,8 +72,16 @@ header.header {
   -webkit-backdrop-filter: blur(14px) saturate(1.4);
   border-bottom-color: var(--lm-line);
 }
-.site-title { font-weight: 650; letter-spacing: -0.01em; }
-.site-title img { height: 1.6rem; width: auto; }
+.docs-bar { height: 100%; display: flex; align-items: center; gap: 1rem; }
+.docs-bar .nav-links, .docs-bar .nav-actions { display: none; }
+.docs-bar .docs-search { margin-left: auto; }
+@media (min-width: 50rem) {
+  /* The search box starts where the text does. */
+  .docs-bar .brand { min-width: calc(var(--sl-sidebar-width) - var(--sl-nav-pad-x) + 0.5rem); }
+  .docs-bar .docs-search { margin: 0 auto 0 0; flex: 0 1 22rem; }
+  .docs-bar .nav-actions { display: flex; }
+}
+@media (min-width: 72rem) { .docs-bar .nav-links { display: flex; } }
 
 .sl-markdown-content h1, h1#_top {
   letter-spacing: -0.03em;
@@ -146,6 +154,11 @@ header.header {
 .sl-markdown-content a:has(> img[src*='mermaid-']) { background: transparent; border-color: transparent; box-shadow: none; padding: 0; margin-block: 1rem; }
 :root[data-theme='dark'] .sl-markdown-content a:has(> img[src*='mermaid-'][src*='.light.']),
 :root:not([data-theme='dark']) .sl-markdown-content a:has(> img[src*='mermaid-'][src*='.dark.']) { display: none; }
+
+/* Console screenshots: sync-docs.mjs writes a light and a dark copy, and only the one for the theme shows. */
+.sl-markdown-content img.shot { width: 100%; height: auto; border: 1px solid var(--lm-line-strong); border-radius: 12px; box-shadow: var(--lm-shadow); }
+:root[data-theme='dark'] .sl-markdown-content img.shot-light,
+:root:not([data-theme='dark']) .sl-markdown-content img.shot-dark { display: none; }
 
 /* Diagram frames */
 .diagram { background: #fff; border: 1px solid var(--lm-line); border-radius: 14px; padding: 1rem; box-shadow: var(--lm-shadow); }

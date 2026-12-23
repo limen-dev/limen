@@ -1,3 +1,5 @@
+# The limen.io labels say where a resource is, for the console to show. These run
+# in local containers and say AWS so the lists look real; drop or correct them in a copy.
 kind: role
 version: v1
 metadata: { name: phase12-web }
@@ -14,7 +16,7 @@ spec:
 ---
 kind: resource
 version: v1
-metadata: { name: web-demo, labels: { env: phase12 } }
+metadata: { name: web-demo, labels: { env: phase12, limen.io/source: ec2, limen.io/region: eu-west-1 } }
 spec:
   web:
     address: "web-target:8080"
@@ -25,7 +27,7 @@ spec:
 ---
 kind: resource
 version: v1
-metadata: { name: web-demo-other, labels: { env: phase12 } }
+metadata: { name: web-demo-other, labels: { env: phase12, limen.io/source: ec2, limen.io/region: eu-west-1 } }
 spec:
   web:
     address: "web-target:8080"

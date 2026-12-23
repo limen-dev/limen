@@ -259,6 +259,15 @@ impl Report {
 impl Policy {
     /// The roles a `who` holds, and the roles it could request.
     fn roles_of(&self, who: &Who) -> Result<(Vec<String>, Vec<String>), String> {
+        // `evaluate` drops a role it doesn't know, so a typo here would make
+        // a "deny" case pass for the wrong reason (as for resources).
+        if let Some(role) = who
+            .roles
+            .iter()
+            .find(|r| !limen_core::identity::is_builtin_role(r) && !self.roles.contains_key(*r))
+        {
+            return Err(format!("no role named {role}"));
+        }
         let mut held: BTreeSet<String> = who.roles.iter().cloned().collect();
         let groups = who.groups.iter().map(String::as_str);
         held.extend(self.roles_for_groups(groups.clone(), &[]));

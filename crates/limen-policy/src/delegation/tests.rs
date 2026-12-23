@@ -104,8 +104,12 @@ const PROFILE_ONLY: &[(&str, &[&str])] = &[
     (
         "postgres",
         &[
+            "engine",
             "region",
             "iam_auth",
+            "cloud",
+            "identities",
+            "admin_identity",
             "admin_secret_arn",
             "cluster_identifier",
             "workgroup",
@@ -121,7 +125,16 @@ const PROFILE_ONLY: &[(&str, &[&str])] = &[
     ),
     (
         "redis",
-        &["region", "iam_auth", "cache_name", "tls", "audit"],
+        &[
+            "engine",
+            "region",
+            "iam_auth",
+            "cloud",
+            "identities",
+            "cache_name",
+            "tls",
+            "audit",
+        ],
     ),
     ("kubernetes", &["cluster_name"]),
     (
@@ -143,7 +156,18 @@ const PROFILE_ONLY: &[(&str, &[&str])] = &[
         "opensearch",
         &["region", "aws", "serverless", "tls", "audit"],
     ),
-    ("rabbitmq", &["region", "aws", "tls", "sasl", "hosts"]),
+    (
+        "rabbitmq",
+        &[
+            "region",
+            "aws",
+            "cloud",
+            "identities",
+            "tls",
+            "sasl",
+            "hosts",
+        ],
+    ),
     (
         "web",
         &[
@@ -709,6 +733,18 @@ fn a_worker_follows_only_hosts_near_the_one_it_was_given() {
         // Compose and in-cluster style names.
         ("kafka-1:9092", "kafka-2", true),
         ("kafka-1:9092", "kafka-2.evil.net", false),
+        // The worker's own loopback is not a neighbour of a bare name.
+        ("kafka-1:9092", "localhost", false),
+        ("kafka-1:9092", "LOCALHOST.", false),
+        ("kafka-1:9092", "127.0.0.1", false),
+        ("kafka-1:9092", "[::1]:9092", false),
+        ("mongo-0:27017", "evil.localhost", false),
+        // Nor is a bare "name" the resolver reads as a loopback address.
+        ("kafka-1:9092", "2130706433", false),
+        ("kafka-1:9092", "0x7f000001:9092", false),
+        ("mongo-0:27017", "0", false),
+        ("kafka.default.svc:9092", "1.kafka.default.svc", true),
+        ("localhost:9092", "localhost", true),
         ("kafka.default.svc:9092", "broker-0.kafka.default.svc", true),
         ("kafka.default.svc:9092", "broker-0.kafka.other.svc", false),
         // Below a top-level domain is not "nearby".
@@ -747,6 +783,11 @@ fn a_worker_follows_only_hosts_near_the_one_it_was_given() {
     let hosts = vec!["*.public.example.com".to_owned(), "203.0.113.7".to_owned()];
     assert!(may_follow(msk, "b0.public.example.com", &hosts));
     assert!(may_follow(msk, "203.0.113.7", &hosts));
+    assert!(may_follow(
+        "kafka-1:9092",
+        "localhost",
+        &["localhost".to_owned()]
+    ));
     assert!(!may_follow(
         msk,
         "b-2.cluster.abc.c2.kafka.us-east-1.amazonaws.com",

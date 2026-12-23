@@ -58,6 +58,10 @@ if $keep && curl -sf "http://localhost:$LIMEN_PORT_HEALTH/readyz" >/dev/null; th
 else
   "$here/setup.sh" --yes --stacks ssh,kube || fail "setup.sh"
 fi
+# A bastion that developers are refused. Nothing answers there: only the refusal is shown.
+login "$ADMIN"
+limen admin apply "$root/examples/policy/placeholders/ssh.yaml" --source demo-dx >/dev/null || fail "apply the bastion"
+limen logout >/dev/null 2>&1 || true
 rm -rf "$LIMEN_HOME"
 pass "stack up on $LIMEN_SERVER"
 

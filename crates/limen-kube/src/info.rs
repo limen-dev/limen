@@ -50,14 +50,97 @@ pub fn percent_decode(s: &str) -> String {
 /// percent-decoded, and only `0` and `false` (any case) are off. Anything
 /// else, `no` and a bare `?watch` included, is on.
 fn query_flag(query: &str, name: &str) -> bool {
-    for pair in query.split('&') {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if percent_decode(&key.replace('+', " ")) == name {
-            let value = percent_decode(&value.replace('+', " "));
-            return value != "0" && !value.eq_ignore_ascii_case("false");
+    query_value(query, name).is_some_and(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+}
+
+/// The first value of the query parameter `name`, as the API server reads it
+/// (see [`query_pairs`]).
+fn query_value(query: &str, name: &str) -> Option<String> {
+    query_pairs(query)
+        .into_iter()
+        .find_map(|(key, value)| (key == name).then_some(value))
+}
+
+/// The query string parsed as the API server parses it (`Request.URL.Query()`,
+/// which is Go's `url.ParseQuery` with its error dropped): pairs split on `&`,
+/// `+` is a space, and a pair that has a `;`, or a bad `%` escape in its key
+/// or value, is left out rather than kept as text. Keeping such a pair would
+/// let `?command=echo;&command=rm` be audited as a command the server never
+/// ran.
+#[must_use]
+pub fn query_pairs(query: &str) -> Vec<(String, String)> {
+    query
+        .split('&')
+        .filter(|pair| !pair.is_empty() && !pair.contains(';'))
+        .filter_map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            Some((form_unescape(key)?, form_unescape(value)?))
+        })
+        .collect()
+}
+
+/// Go's `url.QueryUnescape`: `+` is a space and `%` must start two hex
+/// digits; anything else is an error (`None`).
+fn form_unescape(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                let hex = s.get(i + 1..i + 3)?;
+                if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
         }
     }
-    false
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// The name a list or watch is narrowed to by `fieldSelector`, as the API
+/// server records it: `fields.Selector.RequiresExactMatch("metadata.name")`
+/// on the parsed selector, kept only when it is a valid path segment name
+/// (`path.IsValidPathSegmentName`). Terms are sorted before the first match
+/// is taken, as `fields.ParseSelector` does. A selector that does not parse,
+/// or one with escapes (`\`), gives no name rather than a guess.
+fn field_selector_name(selector: &str) -> Option<String> {
+    if selector.contains('\\') {
+        return None;
+    }
+    let mut terms: Vec<&str> = selector.split(',').filter(|t| !t.is_empty()).collect();
+    terms.sort_unstable();
+    let mut name = None;
+    for term in terms {
+        // The first operator in the term splits it; `!=` before `==` before `=`.
+        let (field, op, value) = term.char_indices().find_map(|(i, _)| {
+            ["!=", "==", "="].into_iter().find_map(|op| {
+                term[i..]
+                    .starts_with(op)
+                    .then(|| (&term[..i], op, &term[i + op.len()..]))
+            })
+        })?;
+        if name.is_none() && field == "metadata.name" && op != "!=" {
+            name = Some(value);
+        }
+    }
+    let name = name?;
+    let valid = !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.contains('%');
+    valid.then(|| name.to_owned())
 }
 
 /// The long-lived stream subresources of pods.
@@ -148,6 +231,13 @@ impl RequestInfo {
                 "list"
             }
             .into();
+            // `kubectl get pod web --watch` lists with a `metadata.name`
+            // field selector; the API server records `web` as the name.
+            if let Some(name) =
+                query_value(query, "fieldSelector").and_then(|s| field_selector_name(&s))
+            {
+                info.name = name;
+            }
         } else if info.verb == "delete" && info.name.is_empty() {
             info.verb = "deletecollection".into();
         }
@@ -178,6 +268,45 @@ mod tests {
     fn a_signed_escape_is_not_decoded() {
         assert_eq!(percent_decode("a%+fb"), "a%+fb");
         assert_eq!(percent_decode("a%2Fb"), "a/b");
+    }
+
+    /// Pairs Go's `url.ParseQuery` drops (a `;`, a bad escape) are dropped
+    /// here too, so the next pair is the one the API server acts on.
+    #[test]
+    fn query_pairs_the_api_server_drops_are_dropped() {
+        let pairs = |q: &str| query_pairs(q);
+        assert_eq!(
+            pairs("command=echo;&command=rm&a=b+c&%63md=x"),
+            [
+                ("command".to_owned(), "rm".to_owned()),
+                ("a".to_owned(), "b c".to_owned()),
+                ("cmd".to_owned(), "x".to_owned()),
+            ]
+        );
+        assert_eq!(
+            pairs("a=%zz&b=%4&c=100%&d=%+f&e=ok"),
+            [("e".to_owned(), "ok".to_owned())]
+        );
+        assert_eq!(
+            pairs("&&flag&=v"),
+            [
+                ("flag".to_owned(), String::new()),
+                (String::new(), "v".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dropped_pair_does_not_name_or_flag_the_request() {
+        let i = parse(
+            "GET",
+            "/api/v1/namespaces/dev/pods?fieldSelector=metadata.name%3Dx;&fieldSelector=metadata.name%3Dsecret",
+        );
+        assert_eq!((i.verb.as_str(), i.name.as_str()), ("list", "secret"));
+        let i = parse("GET", "/api/v1/pods?watch=%zz&watch=false");
+        assert_eq!(i.verb, "list");
+        let i = parse("GET", "/api/v1/pods?watch=1;&watch=0");
+        assert_eq!(i.verb, "list");
     }
 
     use super::*;
@@ -335,6 +464,56 @@ mod tests {
             parse("GET", "/api/v1/namespaces/dev/pods/web?watch=true").verb,
             "get"
         );
+    }
+
+    /// The API server takes the name of a list or watch from an exact
+    /// `metadata.name` field selector (`RequestInfoFactory.NewRequestInfo`).
+    #[test]
+    fn a_name_field_selector_names_a_list_or_watch() {
+        let i = parse(
+            "GET",
+            "/api/v1/namespaces/dev/pods?fieldSelector=metadata.name%3Dweb&watch=true",
+        );
+        assert_eq!((i.verb.as_str(), i.name.as_str()), ("watch", "web"));
+        let i = parse(
+            "GET",
+            "/api/v1/namespaces/dev/pods?fieldSelector=status.phase%3DRunning,metadata.name%3D%3Dweb",
+        );
+        assert_eq!((i.verb.as_str(), i.name.as_str()), ("list", "web"));
+        let i = parse("GET", "/api/v1/pods?fieldSelector=metadata.name=web");
+        assert_eq!(i.name, "web");
+        // Multibyte text is split on characters, never mid-character.
+        let i = parse(
+            "GET",
+            "/api/v1/pods?fieldSelector=%C3%A9t%C3%A9%3D%3Dx,metadata.name%3D%C3%A9",
+        );
+        assert_eq!(i.name, "\u{e9}");
+        // Not an exact match, not the name field, not a valid name, or no
+        // selector that parses: no name.
+        for query in [
+            "fieldSelector=metadata.name%21%3Dweb",
+            "fieldSelector=status.phase%3DRunning",
+            "fieldSelector=metadata.name%3D",
+            "fieldSelector=metadata.name%3D..",
+            "fieldSelector=metadata.name%3Da%252Fb",
+            "fieldSelector=metadata.name%3Da%5C%2Cb",
+            "fieldSelector=metadata.name%3Dweb,bogus",
+            "metadata.name=web",
+        ] {
+            let i = parse("GET", &format!("/api/v1/namespaces/dev/pods?{query}"));
+            assert_eq!((i.verb.as_str(), i.name.as_str()), ("list", ""), "{query}");
+        }
+        // A named get and a delete keep their own meaning.
+        let i = parse(
+            "GET",
+            "/api/v1/namespaces/dev/pods/api?fieldSelector=metadata.name%3Dweb",
+        );
+        assert_eq!((i.verb.as_str(), i.name.as_str()), ("get", "api"));
+        let i = parse(
+            "DELETE",
+            "/api/v1/namespaces/dev/pods?fieldSelector=metadata.name%3Dweb",
+        );
+        assert_eq!((i.verb.as_str(), i.name.as_str()), ("deletecollection", ""));
     }
 
     #[test]

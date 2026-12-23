@@ -22,7 +22,7 @@ Each ADR's status line gives its approval date.
 | [0015](0015-database-credentials.md) | One IAM-authenticated DB role per policy role | Accepted |
 | [0016](0016-join-methods.md) | How proxies and workers join: single-use, IAM (planned), static tokens | Accepted |
 | [0017](0017-web-console.md) | Web console: read-mostly, server-rendered, built into the control plane | Accepted |
-| [0018](0018-data-store-protocols.md) | Search, document, and messaging protocols (OpenSearch/Elasticsearch, MongoDB/Atlas/DocumentDB, Redshift, RabbitMQ, Kafka) | Proposed |
+| [0018](0018-data-store-protocols.md) | Search, document, and messaging protocols (OpenSearch/Elasticsearch, MongoDB/Atlas/DocumentDB, Redshift, RabbitMQ, Kafka) | Accepted |
 | [0019](0019-machine-identities.md) | Machine identities (bots) for CI and automation | Accepted |
 | [0020](0020-scale-out.md) | Scale-out: many control planes, proxies, and workers | Accepted |
 | [0021](0021-docs-site-and-homepage.md) | Documentation site and project homepage | Accepted |
@@ -35,7 +35,7 @@ Each ADR's status line gives its approval date.
 | [0028](0028-policy-tooling.md) | Policy tooling: test, simulate, diff, explain | Accepted (built in Phase 13) |
 | [0029](0029-access-reviews-and-evidence.md) | Access reviews and compliance evidence packs | Accepted (built in Phase 13) |
 | [0030](0030-live-session-watch.md) | Watching a live session (read-only) | Accepted (built in Phase 13) |
-| [0031](0031-positioning.md) | Positioning: access you can prove (provable, explainable, justified, agent-ready, open) | Proposed |
+| [0031](0031-positioning.md) | Positioning: access for AI agents and people, that you can prove | Accepted (amended 2026-12-19: lead with agents) |
 | [0032](0032-ai-agents-as-principals.md) | AI agents as principals: a bot flavour with accountable owners and per-action approval | Proposed |
 | [0033](0033-sql-database-access.md) | SQL database access: PostgreSQL, MySQL, Aurora, Redshift (Phase 6) | Accepted |
 | [0034](0034-redis-and-valkey-access.md) | Redis and Valkey access (Phase 7): RESP codec in the worker, ACL users, redacted values | Accepted |
@@ -60,5 +60,12 @@ Each ADR's status line gives its approval date.
 | [0053](0053-scheduled-self-test.md) | Scheduled self-test and controls report: a test principal no issuer will vouch for, checks named by the path they exercise, a signed self-attestation anchored in the audit trail, skipped never a pass | Proposed |
 | [0054](0054-motion-in-the-cli-and-console.md) | Motion in the CLI and console: a scroll cue for the sidebar, spinners that end in a result, Ctrl-C-safe waits, optional view transitions; short, reduced-motion safe, never on stdout | Accepted |
 | [0055](0055-console-resource-ux.md) | Console resources and navigation: connect first, status and last use on every resource, tabs, relative times, an attention card, a command palette; no new state, no inline script | Accepted |
+| [0056](0056-resource-change-history.md) | Resource change history: created and deleted events for policy resources, an `origin` on every resource event, a link on the resource page; a view over audit, no new state | Accepted |
+| [0057](0057-google-cloud-and-azure.md) | Google Cloud and Azure: what maps to each AWS integration, one cloud identity per database role, hand-written token clients, discovery, CA keys and audit storage per provider, in stages | Accepted |
+| [0058](0058-connect-a-cloud-account.md) | Connecting a whole cloud account: one command writes the read-only access and the discovery document, `regions: [all]`, accepting everything new at once, showing why a scan failed | Accepted |
+| [0059](0059-guided-resource-setup.md) | Guided resource setup in the console: a catalogue and step-by-step forms over the same write path, copy for Git, a connection test limited to saved resources | Accepted |
+| [0060](0060-history-retention.md) | How long the database keeps history: four periods as flags, nothing in use deleted, the audit bucket's own rule untouched, features that read history refuse a window longer than what is kept | Accepted |
+| [0061](0061-mass-refusal-brake-and-server-unlock.md) | A brake on mass IdP refusals (nobody else is locked once five people are refused at once), and `limen-control-plane unlock-user` to lift a lock from the server, audited | Accepted |
+| [0062](0062-less-storage-per-action.md) | Less storage per audited action: one web session per login and app, no unused word index, cleanup time per table | Accepted |
 
 ADR-0013 and ADR-0014 are marked Accepted because the owner decided them directly during Phase 0 clarification. ADR-0018 to ADR-0022 and ADR-0025 to ADR-0032 were requested by the owner on 2026-10-14 and initially marked `Proposed`; ADR-0022 was accepted when the owner approved its Phase 12 implementation defaults.

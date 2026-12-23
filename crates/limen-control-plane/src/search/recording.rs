@@ -141,14 +141,18 @@ pub fn extract(cast: &[u8]) -> Extracted {
         let Ok(Value::Array(ev)) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        let (Some(dt), Some("o"), Some(data)) = (
-            ev.first().and_then(Value::as_f64),
+        let Some(dt) = ev.first().and_then(Value::as_f64) else {
+            continue;
+        };
+        // Every event moves the clock (a v3 interval counts from the previous
+        // event of any kind), but only output reaches the screen.
+        now = if relative { now + dt } else { dt };
+        let (Some("o"), Some(data)) = (
             ev.get(1).and_then(Value::as_str),
             ev.get(2).and_then(Value::as_str),
         ) else {
             continue;
         };
-        now = if relative { now + dt } else { dt };
         for c in data.chars() {
             screen.feed(c, now, &mut finished);
         }
@@ -242,6 +246,28 @@ mod tests {
             "the chunk starts at its first line"
         );
         assert!(!got.truncated);
+    }
+
+    #[test]
+    fn other_events_still_move_the_clock() {
+        // A v3 interval counts from the previous event of any kind: a resize
+        // or input between outputs carries part of the time between them.
+        let c = cast(&[
+            ("o", 1.0, "a\r\n"),
+            ("r", 59.0, "100x30"),
+            ("i", 5.0, "x"),
+            ("m", 0.5, "mark"),
+            ("o", 1.0, &"b".repeat(CHUNK)),
+            ("o", 0.0, "\r\nc\r\n"),
+        ]);
+        let got = extract(&c);
+        assert_eq!(got.chunks.len(), 2, "{:?}", got.chunks);
+        assert!((got.chunks[0].t - 1.0).abs() < 1e-9);
+        assert!(
+            (got.chunks[1].t - 66.5).abs() < 1e-9,
+            "the second chunk starts at 66.5s, not {}",
+            got.chunks[1].t
+        );
     }
 
     #[test]

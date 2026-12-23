@@ -222,6 +222,16 @@ pub async fn unlock_user(
     actor: Actor<'_>,
     username: &str,
 ) -> Result<bool, Status> {
+    unlock_user_because(state, actor, username, None).await
+}
+
+/// [`unlock_user`], with a reason in the audit event.
+pub async fn unlock_user_because(
+    state: &AppState,
+    actor: Actor<'_>,
+    username: &str,
+    reason: Option<&str>,
+) -> Result<bool, Status> {
     let username = username.trim();
     // Unlocking restores privilege, so it must not stand unless the audit event
     // is written: the audit write happens inside the transaction, and a failure
@@ -240,7 +250,10 @@ pub async fn unlock_user(
             EventKind::UserUnlock,
             actor,
             None,
-            json!({ "target_user": username }),
+            match reason {
+                Some(reason) => json!({ "target_user": username, "reason": reason }),
+                None => json!({ "target_user": username }),
+            },
         )
         .await?;
     }
@@ -267,14 +280,16 @@ pub async fn kill_session(
     let session_id = Uuid::parse_str(session_id.trim())
         .map_err(|_| Status::invalid_argument("session_id must be a session UUID"))?;
     let reason = clean_reason(reason)?;
-    // A kubectl console session groups a login's requests and has no
+    // A kubectl or web console session groups a login's requests and has no
     // connection of its own to end; killing its derived id would do nothing.
+    // One web request, by its own id, can be ended.
     if let Ok(Some(row)) = crate::console::store::session(&state.db, session_id).await
-        && row.kind.as_deref() == Some("kubectl")
+        && row.session_id == session_id
+        && let Some(kind @ ("kubectl" | "web")) = row.kind.as_deref()
     {
-        return Err(Status::failed_precondition(
-            "a kubectl session has no connection to end; lock the user, or have them run `limen logout`",
-        ));
+        return Err(Status::failed_precondition(format!(
+            "a {kind} session has no connection to end; lock the user, or have them run `limen logout`",
+        )));
     }
     let killed = db::kill_session(&state.db, &session_id.to_string(), &reason, actor.username)
         .await
@@ -346,6 +361,9 @@ pub async fn create_join_token(
     }
     let labels =
         Labels::try_from(labels.clone()).map_err(|e| Status::invalid_argument(e.to_string()))?;
+    labels
+        .check_certifiable()
+        .map_err(|e| Status::invalid_argument(e.to_string()))?;
     let name = name
         .filter(|n| !n.is_empty())
         .map(NamePattern::parse)

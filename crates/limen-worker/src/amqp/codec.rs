@@ -39,6 +39,7 @@ pub mod ids {
     pub const CHANNEL_CLOSE: u16 = 40;
     pub const CHANNEL_CLOSE_OK: u16 = 41;
     pub const CHANNEL_OPEN: u16 = 10;
+    pub const QUEUE_DECLARE: u16 = 10;
     pub const QUEUE_DECLARE_OK: u16 = 11;
     pub const BASIC_DELIVER: u16 = 60;
     pub const BASIC_GET_OK: u16 = 71;

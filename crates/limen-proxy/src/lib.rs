@@ -17,7 +17,7 @@ pub use web::fuzz as web_fuzz;
 
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -48,6 +48,8 @@ use tunnels::{Tunnel, Tunnels};
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONNECTIONS: usize = 20_000;
+/// How long to wait after a failed accept before the next.
+const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(100);
 /// Open connections one source (an IPv4 address, or an IPv6 /64) may hold.
 const MAX_CONNECTIONS_PER_SOURCE: usize = 2_000;
 /// An unauthenticated HTTP/2 connection (login, enrollment) is short; one
@@ -69,6 +71,9 @@ pub struct Proxy {
     pub tunnels: Tunnels,
     accept_limiter: Arc<DefaultKeyedRateLimiter<IpAddr>>,
     active: Arc<AtomicUsize>,
+    /// Of `active`, the worker tunnels that are up: what a drain does not
+    /// wait for, since they close once the sessions they carry have.
+    tunnels_up: Arc<AtomicUsize>,
     sources: source::SourceCounts,
     last_report_ok: Arc<AtomicI64>,
     pub(crate) policy: limen_session::snapshot::PolicyCache,
@@ -149,6 +154,7 @@ impl Proxy {
                 tunnels: Tunnels::default(),
                 accept_limiter: Arc::new(RateLimiter::keyed(quota)),
                 active: Arc::new(AtomicUsize::new(0)),
+                tunnels_up: Arc::new(AtomicUsize::new(0)),
                 sources: source::SourceCounts::default(),
                 last_report_ok: Arc::new(AtomicI64::new(0)),
                 policy,
@@ -305,7 +311,9 @@ pub async fn run(
         ));
     }
     background.spawn(report_tunnels(proxy.clone(), shutdown.clone()));
-    background.spawn(policy_refresh(proxy.clone(), shutdown.clone()));
+    // Runs through the drain too (it is stopped with the other background jobs
+    // at the end): a lock or revocation must still end the sessions left open.
+    background.spawn(policy_refresh(proxy.clone()));
     // Sessions go on writing audit events (their `session.end`) until the
     // drain is over, so the shipper outlives the shutdown signal: `flush`
     // (ship what is left, then stop) once the connections are done, and
@@ -346,7 +354,11 @@ pub async fn run(
             accepted = listener.accept() => match accepted {
                 Ok(pair) => pair,
                 Err(e) => {
+                    // Out of file descriptors (EMFILE) fails every accept at
+                    // once until a connection closes: pause instead of
+                    // spinning a core and flooding the log.
                     tracing::warn!(error = %e, "accept failed");
+                    tokio::time::sleep(ACCEPT_ERROR_PAUSE).await;
                     continue;
                 }
             },
@@ -380,13 +392,21 @@ pub async fn run(
             drop(source_slot);
         });
     }
+    // Close the port now: a worker or CLI dialing the shared name gets
+    // "refused" and tries the next proxy, rather than waiting in our backlog
+    // until the drain is over.
+    drop(listener);
     tracing::info!(
         connections = proxy.active.load(Ordering::SeqCst),
         "shutting down: draining"
     );
     let deadline =
         tokio::time::Instant::now() + Duration::from_secs(proxy.config.drain_timeout_secs);
-    while proxy.active.load(Ordering::SeqCst) > 0 && tokio::time::Instant::now() < deadline {
+    // Worker tunnels stay up through the drain, for the sessions they carry;
+    // the drain ends once only they are left.
+    while proxy.active.load(Ordering::SeqCst) > proxy.tunnels_up.load(Ordering::SeqCst)
+        && tokio::time::Instant::now() < deadline
+    {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     // Whatever is still open after the drain period is cut off.
@@ -531,6 +551,15 @@ async fn serve_http1(
     }
 }
 
+/// Counts a worker tunnel in `Proxy::tunnels_up` until dropped.
+struct TunnelUp(Arc<AtomicUsize>);
+
+impl Drop for TunnelUp {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// A worker dialed in. Verify it, flip roles, and keep the tunnel until it dies.
 async fn accept_tunnel(
     proxy: &Proxy,
@@ -577,17 +606,23 @@ async fn accept_tunnel(
             return;
         }
     };
+    let sessions = Arc::new(AtomicU32::new(0));
     proxy.tunnels.insert(Tunnel {
         worker_id: worker.id.clone(),
         labels: worker.labels.clone(),
         tunnel_id: tunnel_id.clone(),
         connected_at: time::OffsetDateTime::now_utc(),
         channel,
+        sessions: Arc::clone(&sessions),
     });
     proxy
         .tunnels
         .record_ping(&worker.id, first.active_sessions, first.max_sessions);
     tracing::info!(worker = %worker.id, worker_name = limen_core::names::from_labels(&worker.labels), tunnel = %tunnel_id, remote = ?peer.remote_addr, "tunnel up");
+    proxy.tunnels_up.fetch_add(1, Ordering::SeqCst);
+    let _up = TunnelUp(Arc::clone(&proxy.tunnels_up));
+    let mut draining = false;
+    let mut idle = tokio::time::interval(Duration::from_millis(100));
 
     let mut tick = tokio::time::interval(Duration::from_secs(proxy.config.ping_interval_secs));
     tick.tick().await;
@@ -596,7 +631,20 @@ async fn accept_tunnel(
     let reason = loop {
         tokio::select! {
             result = &mut connection => break format!("connection closed: {result:?}"),
-            _ = shutdown.changed() => break "proxy shutting down".to_owned(),
+            // Shutting down: take no new sessions on this tunnel. It closes as
+            // soon as it carries none, so the worker reconnects through
+            // another proxy, and is cut with whatever is left once the drain
+            // period is over. (Slots are taken under the pool's lock, so after
+            // the removal the count can only fall.)
+            _ = shutdown.changed(), if !draining => {
+                draining = true;
+                proxy.tunnels.remove(&tunnel_id);
+            }
+            _ = idle.tick(), if draining => {
+                if sessions.load(Ordering::SeqCst) == 0 {
+                    break "proxy shutting down".to_owned();
+                }
+            }
             _ = revocation.tick() => {
                 if proxy.policy.latest().is_some_and(|s| s.restrictions.is_revoked(&worker.id)) {
                     break "worker revoked".to_owned();
@@ -658,14 +706,11 @@ async fn apply_renewals(proxy: Proxy) {
 }
 
 /// Fetch a fresh signed policy snapshot every 10 seconds (ADR-0011).
-async fn policy_refresh(proxy: Proxy, mut shutdown: watch::Receiver<bool>) {
+async fn policy_refresh(proxy: Proxy) {
     let mut tick =
         tokio::time::interval(Duration::from_secs(proxy.config.policy_refresh_secs.max(1)));
     loop {
-        tokio::select! {
-            _ = tick.tick() => {}
-            _ = shutdown.changed() => return,
-        }
+        tick.tick().await;
         let result = async {
             let signed = retry_if_went_away("policy snapshot", || {
                 let mut client =
@@ -699,14 +744,17 @@ async fn policy_refresh(proxy: Proxy, mut shutdown: watch::Receiver<bool>) {
     }
 }
 
-/// Tell the control plane which tunnels this proxy holds (ADR-0004).
+/// Tell the control plane which tunnels this proxy holds (ADR-0004). When the
+/// proxy starts to shut down it reports none, so its peers stop sending
+/// sessions here at once and not when the registry lease ends.
 async fn report_tunnels(proxy: Proxy, mut shutdown: watch::Receiver<bool>) {
     let mut tick = tokio::time::interval(Duration::from_secs(proxy.config.report_interval_secs));
-    loop {
+    let mut leaving = false;
+    while !leaving {
         tokio::select! {
             _ = tick.tick() => {}
             () = proxy.tunnels.changed.notified() => {}
-            _ = shutdown.changed() => return,
+            _ = shutdown.changed() => leaving = true,
         }
         #[allow(clippy::cast_precision_loss)]
         metrics::gauge!("limen_proxy_tunnels").set(proxy.tunnels.summaries().len() as f64);
@@ -714,6 +762,7 @@ async fn report_tunnels(proxy: Proxy, mut shutdown: watch::Receiver<bool>) {
             .tunnels
             .summaries()
             .into_iter()
+            .filter(|_| !leaving)
             .map(|t| TunnelReport {
                 worker_id: t.worker_id,
                 tunnel_id: t.tunnel_id,

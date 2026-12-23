@@ -9,11 +9,13 @@
 //! Passwords (secret mode) live in `<password_dir>/<role>`. They never appear
 //! in an event, a log line, or [`Action::detail`].
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use limen_audit::{Context, Emitter, EventKind};
 use limen_core::secret::Secret;
+use limen_policy::cloud::{CloudIdentity, database_user};
+use limen_policy::discovery::Provider;
 use limen_policy::model::{DbAccess, DbRoleSpec, DbTarget};
 use serde_json::json;
 
@@ -37,6 +39,9 @@ pub struct Plan {
     /// Secret mode: where role passwords live. `None` with `iam`.
     pub password_dir: Option<String>,
     pub iam: bool,
+    pub cloud: Provider,
+    /// Google Cloud and Azure: each role's identity.
+    pub identities: BTreeMap<String, CloudIdentity>,
 }
 
 impl Plan {
@@ -47,16 +52,49 @@ impl Plan {
         self
     }
 
+    /// The database user for a `limen_*` role.
+    fn user(&self, role: &str) -> Result<String, String> {
+        if !self.iam || self.cloud == Provider::Aws {
+            return Ok(role.to_owned());
+        }
+        self.identities
+            .get(role)
+            .map(|i| database_user(self.engine == Engine::Mysql, role, i))
+            .ok_or_else(|| format!("no cloud identity is mapped to {role}"))
+    }
+
+    /// A membership the cloud gives to users that log in with an identity.
+    /// Without it they can't log in.
+    fn login_group(&self, group: &str) -> bool {
+        let groups: &[&str] = match (self.iam, self.engine, self.cloud) {
+            (true, Engine::Postgres, Provider::Aws) => &["rds_iam"],
+            (true, Engine::Postgres | Engine::Mysql, Provider::Gcp) => &[
+                "cloudsqliamuser",
+                "cloudsqliamserviceaccount",
+                "alloydbiamuser",
+            ],
+            _ => &[],
+        };
+        groups.contains(&group)
+    }
+
     /// Build a plan from a resource, or say why it can't be reconciled.
     pub async fn from_spec(
         resource: &str,
         engine: Engine,
         spec: &DbTarget,
         allow_insecure: bool,
+        logins: &limen_cloud::Logins,
     ) -> Result<Self, String> {
+        let target = Target::from_spec(spec, allow_insecure).await?;
         let admin_user = spec
             .admin_user
             .clone()
+            .or_else(|| {
+                let admin = spec.admin_identity.as_ref()?;
+                admin.service_account.as_ref()?;
+                Some(database_user(engine == Engine::Mysql, "", admin))
+            })
             .ok_or("bootstrap needs admin_user (a dedicated login, never the master user)")?;
         if spec.admin_secret_arn.is_some() && spec.admin_password_file.is_none() {
             return Err(
@@ -64,11 +102,18 @@ impl Plan {
                     .into(),
             );
         }
-        let file = spec
-            .admin_password_file
-            .as_deref()
-            .ok_or("bootstrap needs admin_password_file")?;
-        let admin_password = secret::read(file).await?;
+        let admin_password = if let Some(admin) = &spec.admin_identity {
+            if !target.uses_tls() {
+                return Err("a cloud token is only sent over TLS".into());
+            }
+            super::iam::cloud_token(logins, admin).await?
+        } else {
+            let file = spec
+                .admin_password_file
+                .as_deref()
+                .ok_or("bootstrap needs admin_password_file")?;
+            secret::read(file).await?
+        };
         let admin_database = spec
             .default_database
             .clone()
@@ -86,13 +131,15 @@ impl Plan {
         Ok(Self {
             resource: resource.to_owned(),
             engine,
-            target: Target::from_spec(spec, allow_insecure).await?,
+            target,
             admin_user,
             admin_password,
             admin_database,
             roles: spec.bootstrap.clone(),
             password_dir: spec.password_dir.clone(),
             iam: spec.iam_auth,
+            cloud: spec.cloud,
+            identities: spec.identities.clone(),
         })
     }
 }
@@ -123,6 +170,9 @@ impl Report {
         self.actions.iter().filter(|a| a.error.is_some()).collect()
     }
 }
+
+/// Azure's functions for Entra roles exist in this database only.
+const ENTRA_DATABASE: &str = "postgres";
 
 /// Quote an identifier. PostgreSQL doubles embedded quotes.
 #[must_use]
@@ -324,17 +374,22 @@ impl Reconciler<'_> {
             if !limen_policy::valid_db_role(&spec.role) {
                 return Err(format!("{:?} is not a limen_* role", spec.role));
             }
-            let exists = self.role(&spec.role).await?;
+            let user = self.plan.user(&spec.role)?;
+            let Some(exists) = self.role(&spec.role, &user).await? else {
+                continue;
+            };
             for grant in &spec.grants {
-                self.grants(&spec.role, grant, exists).await?;
+                self.grants(&user, grant, exists).await?;
             }
         }
         Ok(())
     }
 
     /// Create the role or repair its attributes, membership, and password.
-    /// Returns whether it exists afterwards (in check mode, whether it did).
-    async fn role(&mut self, role: &str) -> Result<bool, String> {
+    /// Returns whether it exists afterwards (in check mode, whether it did),
+    /// or `None` if an admin has to act first. `role` is the database user,
+    /// which on Google Cloud isn't the `limen_*` name.
+    async fn role(&mut self, limen_role: &str, role: &str) -> Result<Option<bool>, String> {
         let db = self.plan.admin_database.clone();
         let q = quote_ident(role);
         let lit = quote_literal(role);
@@ -345,7 +400,7 @@ impl Reconciler<'_> {
             )
             .await?;
         let Some(row) = flags.first() else {
-            return self.create_role(role).await.map(|()| self.apply);
+            return self.create_role(limen_role, role).await;
         };
         let is = |i: usize| row.get(i).and_then(|v| v.as_deref()) == Some("t");
         let (login, risky) = (is(0), is(1) || is(2) || is(3) || is(4) || is(5));
@@ -360,7 +415,7 @@ impl Reconciler<'_> {
             .await?;
         }
         // Membership in other roles is how SET ROLE escalates (ADR-0033
-        // section 4). Only `rds_iam` is allowed, and only with IAM auth.
+        // section 4). Only what IAM auth itself needs is allowed.
         let members = self
             .query(
                 &db,
@@ -371,8 +426,7 @@ impl Reconciler<'_> {
             .iter()
             .filter_map(|r| r.first().and_then(Clone::clone))
         {
-            let allowed = self.plan.iam && self.plan.engine == Engine::Postgres && m == "rds_iam";
-            if !allowed {
+            if !self.plan.login_group(&m) {
                 self.act(
                     &db,
                     role,
@@ -383,7 +437,11 @@ impl Reconciler<'_> {
                 .await?;
             }
         }
-        if self.plan.iam {
+        if self.plan.iam && self.plan.cloud == Provider::Azure {
+            if !self.linked(limen_role, role).await? {
+                return Ok(None);
+            }
+        } else if self.plan.iam && self.plan.cloud == Provider::Aws {
             let has = self
                 .scalar(&db, &format!("SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles u ON u.oid = m.member WHERE u.rolname = {lit} AND r.rolname = 'rds_iam'"))
                 .await?;
@@ -397,13 +455,93 @@ impl Reconciler<'_> {
                 )
                 .await?;
             }
-        } else {
+        } else if !self.plan.iam {
             self.check_password(role).await?;
         }
-        Ok(true)
+        Ok(Some(true))
     }
 
-    async fn create_role(&mut self, role: &str) -> Result<(), String> {
+    /// Something only an admin can put right.
+    fn problem(&mut self, role: &str, error: String) {
+        self.report.actions.push(Action {
+            database: self.plan.admin_database.clone(),
+            role: role.to_owned(),
+            kind: "create_role",
+            detail: "this has to be done by an admin".into(),
+            applied: false,
+            error: Some(error),
+        });
+    }
+
+    /// Azure: whether the role logs in as the identity policy names. One that
+    /// belongs to another identity, or has a password, is left alone.
+    async fn linked(&mut self, limen_role: &str, role: &str) -> Result<bool, String> {
+        let object = self
+            .scalar(
+                ENTRA_DATABASE,
+                &format!(
+                    "SELECT objectid FROM pg_catalog.pgaadauth_list_principals(false) WHERE rolename = {}",
+                    quote_literal(role)
+                ),
+            )
+            .await?;
+        let want = self
+            .plan
+            .identities
+            .get(limen_role)
+            .and_then(|i| i.object_id.clone());
+        let same = matches!((&object, &want), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b));
+        if !same {
+            self.problem(
+                role,
+                format!(
+                    "the role exists but isn't linked to the identity in policy (it has {}); drop it and run this again",
+                    object.as_deref().unwrap_or("none")
+                ),
+            );
+        }
+        Ok(same)
+    }
+
+    /// The same results as [`Self::role`].
+    async fn create_role(&mut self, limen_role: &str, role: &str) -> Result<Option<bool>, String> {
+        match (self.plan.iam, self.plan.cloud) {
+            (true, Provider::Gcp) => {
+                // Only Google's API can, and the worker has no right to it.
+                self.problem(
+                    role,
+                    "the database user doesn't exist: create it with Terraform (google_sql_user or google_alloydb_user), or with gcloud sql users create --type=cloud_iam_service_account"
+                        .into(),
+                );
+                return Ok(None);
+            }
+            (true, Provider::Azure) => {
+                let object = self
+                    .plan
+                    .identities
+                    .get(limen_role)
+                    .and_then(|i| i.object_id.clone())
+                    .ok_or("the identity has no object_id")?;
+                let sql = format!(
+                    "SELECT * FROM pg_catalog.pgaadauth_create_principal_with_oid({}, {}, 'service', false, false)",
+                    quote_literal(role),
+                    quote_literal(&object)
+                );
+                self.act(
+                    ENTRA_DATABASE,
+                    role,
+                    "create_role",
+                    format!("created for the Entra identity {object}"),
+                    vec![sql],
+                )
+                .await?;
+            }
+            _ => self.create_local_role(role).await?,
+        }
+        Ok(Some(self.apply))
+    }
+
+    async fn create_local_role(&mut self, role: &str) -> Result<(), String> {
         let db = self.plan.admin_database.clone();
         let q = quote_ident(role);
         let attrs = "LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS";
@@ -647,12 +785,13 @@ impl Reconciler<'_> {
     ) -> Result<(), String> {
         let admin = self.plan.admin_user.clone();
         let (q, qs, qa) = (quote_ident(role), quote_ident(schema), quote_ident(&admin));
+        // An ACL quotes a name like `limen-ro@acme-prod.iam`.
+        let grantee = quote_literal(role);
         let current = |kind: &str| {
             format!(
-                "SELECT split_part(split_part(acl::text, '=', 2), '/', 1) FROM pg_default_acl d JOIN pg_namespace n ON n.oid = d.defaclnamespace JOIN pg_roles o ON o.oid = d.defaclrole, unnest(d.defaclacl) AS acl WHERE o.rolname = {} AND n.nspname = {} AND d.defaclobjtype = '{kind}' AND split_part(acl::text, '=', 1) = {}",
+                "SELECT split_part(split_part(acl::text, '=', 2), '/', 1) FROM pg_default_acl d JOIN pg_namespace n ON n.oid = d.defaclnamespace JOIN pg_roles o ON o.oid = d.defaclrole, unnest(d.defaclacl) AS acl WHERE o.rolname = {} AND n.nspname = {} AND d.defaclobjtype = '{kind}' AND split_part(acl::text, '=', 1) IN ({grantee}, quote_ident({grantee}))",
                 quote_literal(&admin),
                 quote_literal(schema),
-                quote_literal(role),
             )
         };
         let (tables_now, sequences_now) = if role_exists {

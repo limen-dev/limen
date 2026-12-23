@@ -1,0 +1,19 @@
+---
+// The docs' top bar: the homepage's logo, links and buttons, around Starlight's search box.
+import Search from 'virtual:starlight/components/Search';
+import Brand from './Brand.astro';
+import GitHubLink from './GitHubLink.astro';
+import NavLinks from './NavLinks.astro';
+import ThemeButton from './ThemeButton.astro';
+import { docsUrl } from '../data/site';
+---
+<div class="docs-bar">
+  <Brand />
+  <div class="docs-search print:hidden"><Search /></div>
+  <nav class="nav-links print:hidden" aria-label="Primary"><NavLinks docs /></nav>
+  <div class="nav-actions print:hidden">
+    <ThemeButton />
+    <GitHubLink />
+    <a class="nav-cta" href={docsUrl(import.meta.env.BASE_URL, 'quickstart/')}>Try it</a>
+  </div>
+</div>

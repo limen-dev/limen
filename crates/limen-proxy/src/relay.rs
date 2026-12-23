@@ -24,9 +24,9 @@ use crate::Proxy;
 /// proxies call it, directly. `PolicySync` and `SshCertificates` are for
 /// workers; the control plane rejects other callers. `Access`, `AuditSearch`,
 /// `Reviews` and `Controls` are for people (each call checks the caller's roles);
-/// `Discovery` and `Watch` are for workers. `ManagementService` is for
+/// `Discovery`, `Watch` and `ConnectionTests` are for workers. `ManagementService` is for
 /// admins and bot writers (ADR-0042); the control plane checks each call.
-const RELAYED_PREFIXES: [&str; 14] = [
+const RELAYED_PREFIXES: [&str; 15] = [
     "/limen.v1.AuditIngest/",
     "/limen.v1.Auth/",
     "/limen.v1.Resources/",
@@ -37,6 +37,7 @@ const RELAYED_PREFIXES: [&str; 14] = [
     "/limen.v1.Controls/",
     "/limen.v1.Discovery/",
     "/limen.v1.Watch/",
+    "/limen.v1.ConnectionTests/",
     "/limen.v1.Enrollment/",
     "/limen.v1.PolicySync/",
     "/limen.v1.SshCertificates/",

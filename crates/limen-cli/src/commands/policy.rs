@@ -137,8 +137,15 @@ async fn active(proxy: Option<&str>) -> anyhow::Result<Policy> {
         .await
         .map_err(|s| api::status_error(&s))?
         .into_inner();
-    let docs: Vec<Document> = serde_json::from_str(&resp.documents_json)?;
-    Policy::from_documents(docs).context("the active policy did not load")
+    stored(&resp.documents_json)
+}
+
+/// The active policy from the documents the control plane holds, loaded as
+/// the control plane and its components load them: a check added after a
+/// document was applied doesn't stop it loading (it shows in `warnings`).
+fn stored(documents_json: &str) -> anyhow::Result<Policy> {
+    let docs: Vec<Document> = serde_json::from_str(documents_json)?;
+    Policy::from_stored_documents(docs).context("the active policy did not load")
 }
 
 pub async fn run(proxy: Option<&str>, command: PolicyCommand) -> anyhow::Result<()> {
@@ -502,4 +509,27 @@ async fn replay_report(
         .into_inner();
     serde_json::from_str(&resp.replay_json)
         .context("the control plane did not return a replay (is it an older version?)")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_active_policy_loads_as_the_control_plane_holds_it() {
+        // A gitlab rule on `environment` without `environment_protected` is
+        // refused when applied today, but a control plane that stored it
+        // earlier still runs on it; the CLI must read it the same way.
+        let yaml = "kind: role\nversion: v1\nmetadata: { name: r }\nspec:\n  allow:\n    - resources: { kind: [ssh], labels: { \"*\": [\"*\"] } }\n      ssh: { logins: [ubuntu] }\n---\nkind: bot\nversion: v1\nmetadata: { name: b }\nspec:\n  roles: [r]\n  join:\n    method: gitlab\n    match: { project_path: acme/infra, environment: prod }\n";
+        let docs = Policy::parse_yaml_documents([("b.yaml", yaml)]).expect("parses");
+        assert!(Policy::from_documents(docs.clone()).is_err());
+        let json = serde_json::to_string(&docs).expect("serializes");
+        let policy = stored(&json).expect("the stored policy loads");
+        assert!(
+            policy
+                .warnings()
+                .iter()
+                .any(|w| w.contains("environment_protected"))
+        );
+    }
 }

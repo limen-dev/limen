@@ -38,6 +38,12 @@ pub async fn run(
             SuggestError::Window(window_days).to_string(),
         ));
     }
+    // Sessions already deleted would read as access nobody uses.
+    if !crate::retention::covers(state.config.session_retention, window_days) {
+        return Err(Status::failed_precondition(format!(
+            "the last {window_days} days of sessions are not all kept (--session-retention); use a shorter --window-days"
+        )));
+    }
     let loaded = state.policy.current();
     let now = OffsetDateTime::now_utc();
     let since = now - time::Duration::days(i64::from(window_days));

@@ -36,6 +36,8 @@ pub struct World {
     /// Make EC2 fail, to prove a failed scan counts nothing as missing.
     pub fail_ec2: bool,
     pub account: String,
+    /// The regions the account has enabled.
+    pub regions: Vec<String>,
 }
 
 pub type Shared = Arc<Mutex<World>>;
@@ -87,6 +89,13 @@ async fn query(
             "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIAEXAMPLE</AccessKeyId><SecretAccessKey>secret</SecretAccessKey><SessionToken>token</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>".to_owned(),
         )
         .into_response(),
+        "DescribeRegions" => {
+            let items = world.regions.iter().fold(String::new(), |mut acc, r| {
+                let _ = write!(acc, "<item><regionName>{r}</regionName><regionEndpoint>ec2.{r}.amazonaws.com</regionEndpoint></item>");
+                acc
+            });
+            xml(format!("<DescribeRegionsResponse><requestId>r</requestId><regionInfo>{items}</regionInfo></DescribeRegionsResponse>")).into_response()
+        }
         "DescribeInstances" => {
             if world.fail_ec2 {
                 return (StatusCode::SERVICE_UNAVAILABLE, "<Response><Errors><Error><Code>RequestLimitExceeded</Code><Message>slow down</Message></Error></Errors></Response>").into_response();
@@ -138,7 +147,7 @@ async fn query(
         .into_response(),
         "DescribeReplicationGroups" => xml(
             "<DescribeReplicationGroupsResponse><DescribeReplicationGroupsResult><ReplicationGroups>\
-             <ReplicationGroup><ReplicationGroupId>sessions</ReplicationGroupId><Status>available</Status><ClusterEnabled>false</ClusterEnabled><TransitEncryptionEnabled>true</TransitEncryptionEnabled><ARN>arn:aws:elasticache:eu-west-1:111122223333:replicationgroup:sessions</ARN><NodeGroups><NodeGroup><PrimaryEndpoint><Address>sessions.abc.euw1.cache.amazonaws.com</Address><Port>6379</Port></PrimaryEndpoint></NodeGroup></NodeGroups></ReplicationGroup>\
+             <ReplicationGroup><ReplicationGroupId>sessions</ReplicationGroupId><Engine>valkey</Engine><Status>available</Status><ClusterEnabled>false</ClusterEnabled><TransitEncryptionEnabled>true</TransitEncryptionEnabled><ARN>arn:aws:elasticache:eu-west-1:111122223333:replicationgroup:sessions</ARN><NodeGroups><NodeGroup><PrimaryEndpoint><Address>sessions.abc.euw1.cache.amazonaws.com</Address><Port>6379</Port></PrimaryEndpoint></NodeGroup></NodeGroups></ReplicationGroup>\
              <ReplicationGroup><ReplicationGroupId>sharded</ReplicationGroupId><Status>available</Status><ClusterEnabled>true</ClusterEnabled></ReplicationGroup>\
              </ReplicationGroups></DescribeReplicationGroupsResult></DescribeReplicationGroupsResponse>".to_owned(),
         )

@@ -282,15 +282,19 @@ pub(super) struct Backend {
     pub ready: Vec<u8>,
 }
 
+/// Ask the server for TLS (`SSLRequest`). Whether it agreed.
+pub(super) async fn ask_tls(tcp: &mut tokio::net::TcpStream) -> std::io::Result<bool> {
+    tcp.write_all(&[0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f]).await?;
+    Ok(tcp.read_u8().await? == b'S')
+}
+
 /// TCP, then the PostgreSQL TLS negotiation when the target uses TLS.
 async fn open(target: &Target) -> Result<BoxedIo> {
     let mut tcp = target.dial().await?;
     if !target.uses_tls() {
         return Ok(Box::new(tcp));
     }
-    tcp.write_all(&[0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f]).await?;
-    let answer = tcp.read_u8().await?;
-    if answer != b'S' {
+    if !ask_tls(&mut tcp).await? {
         return Err(Error::Refused(
             "the database doesn't accept TLS, and Limen won't connect without it".into(),
         ));
@@ -630,6 +634,9 @@ struct Pending {
     started: Instant,
     outcome: Outcome,
     done: bool,
+    /// How many sync points (`Q`, `S`, `F`) the client had sent before this
+    /// statement: the `ReadyForQuery` with that index is the one that ends it.
+    batch: u64,
 }
 
 #[derive(Debug, Default)]
@@ -640,6 +647,32 @@ struct Shared {
     /// Portals by name: the statement they were bound to, as it was at
     /// `Bind` (a later `Parse` may reuse the statement's name).
     portals: HashMap<Vec<u8>, (Vec<u8>, Uuid, Statement)>,
+    /// Sync points the client has sent: each gets one `ReadyForQuery`.
+    syncs: u64,
+    /// `ReadyForQuery` frames the target has sent since the handover.
+    readies: u64,
+}
+
+impl Shared {
+    fn open(&mut self, id: Uuid) {
+        let batch = self.syncs;
+        self.pending.push_back(Pending {
+            id,
+            started: Instant::now(),
+            outcome: Outcome::default(),
+            done: false,
+            batch,
+        });
+    }
+
+    /// The statements a `ReadyForQuery` ends: those sent before its sync
+    /// point, not ones a pipelining client has already sent after it.
+    fn ready(&mut self) -> Vec<Pending> {
+        let this = self.readies;
+        self.readies += 1;
+        let n = self.pending.iter().take_while(|p| p.batch <= this).count();
+        self.pending.drain(..n).collect()
+    }
 }
 
 async fn relay<S>(
@@ -768,12 +801,11 @@ where
             b'F' => {
                 // Fast-path function call (large objects).
                 let id = audit.action(Phase::FunctionCall, "function_call").await?;
-                lock(shared).pending.push_back(Pending {
-                    id,
-                    started: Instant::now(),
-                    outcome: Outcome::default(),
-                    done: false,
-                });
+                {
+                    let mut g = lock(shared);
+                    g.open(id);
+                    g.syncs += 1;
+                }
                 target.write_all(&[kind]).await?;
                 target.write_all(&be32(len)).await?;
                 copy_exact(client, target, body_len).await?;
@@ -798,14 +830,11 @@ async fn inspect(kind: u8, body: &[u8], shared: &Mutex<Shared>, audit: &Auditor)
                 let id = audit
                     .statement(Phase::Simple, &statement, None, None)
                     .await?;
-                lock(shared).pending.push_back(Pending {
-                    id,
-                    started: Instant::now(),
-                    outcome: Outcome::default(),
-                    done: false,
-                });
+                lock(shared).open(id);
             }
+            lock(shared).syncs += 1;
         }
+        b'S' => lock(shared).syncs += 1,
         b'P' => {
             let Some((name, rest)) = take_cstr(body) else {
                 return Ok(());
@@ -874,12 +903,7 @@ async fn inspect(kind: u8, body: &[u8], shared: &Mutex<Shared>, audit: &Auditor)
                     )
                     .await?
             };
-            lock(shared).pending.push_back(Pending {
-                id,
-                started: Instant::now(),
-                outcome: Outcome::default(),
-                done: false,
-            });
+            lock(shared).open(id);
         }
         b'C' => {
             // Close a statement ('S') or portal ('P').
@@ -899,9 +923,10 @@ async fn inspect(kind: u8, body: &[u8], shared: &Mutex<Shared>, audit: &Auditor)
     Ok(())
 }
 
-/// Target → client. `CommandComplete` and `ErrorResponse` settle the oldest
-/// open statement; `ReadyForQuery` writes the end events before it reaches
-/// the client.
+/// Target → client. `CommandComplete`, `ErrorResponse` and
+/// `FunctionCallResponse` settle the oldest open statement; `ReadyForQuery`
+/// writes the end events of the statements sent before its sync point, before
+/// it reaches the client.
 async fn target_to_client<S>(
     target: &mut ReadHalf<BoxedIo>,
     client_write: &ClientWriter<S>,
@@ -947,7 +972,7 @@ where
                         });
                     }
                     b'Z' => {
-                        let done: Vec<Pending> = lock(shared).pending.drain(..).collect();
+                        let done = lock(shared).ready();
                         for p in done {
                             audit.finished(p.id, p.started, &p.outcome).await?;
                         }
@@ -959,6 +984,13 @@ where
                 w.flush().await?;
             }
             _ => {
+                if kind == b'V' {
+                    // FunctionCallResponse: a fast-path call (`F`) succeeded.
+                    // Its body is the function's result, which may be large,
+                    // so it is streamed rather than read.
+                    let now = Instant::now();
+                    settle(shared, |o| o.finished = Some(now));
+                }
                 let mut w = client_write.lock().await;
                 w.write_all(&[kind]).await?;
                 w.write_all(&be32(len)).await?;
@@ -1026,6 +1058,123 @@ mod tests {
             .collect();
         assert_eq!(executes.len(), 1);
         assert_eq!(executes[0].data["statement"], "SELECT 'a'");
+    }
+
+    #[tokio::test]
+    async fn a_fast_path_call_answered_by_the_target_is_audited_as_ok() {
+        use limen_audit::{EventKind, FailureMode, MemorySink};
+        let sink = Arc::new(MemorySink::default());
+        let emitter = Emitter::new("worker", "w1", sink.clone(), FailureMode::FailClosed);
+        let audit = Auditor::new(
+            emitter,
+            Uuid::now_v7(),
+            "dev@example.com",
+            "db1",
+            super::super::Engine::Postgres,
+            "app",
+            "app",
+            false,
+        );
+        let shared = Mutex::new(Shared::default());
+        let id = audit
+            .action(Phase::FunctionCall, "function_call")
+            .await
+            .expect("audited");
+        {
+            let mut g = lock(&shared);
+            g.open(id);
+            g.syncs += 1;
+        }
+        // The target answers: FunctionCallResponse (a 4-byte result), then
+        // ReadyForQuery.
+        let mut answer = frame(b'V', &[0, 0, 0, 4, 1, 2, 3, 4]);
+        answer.extend(frame(b'Z', b"I"));
+        let (target_end, mut server) = tokio::io::duplex(1 << 16);
+        server.write_all(&answer).await.expect("write");
+        drop(server);
+        let (mut target, _unused) = split(Box::new(target_end) as BoxedIo);
+        let (client_end, mut client_peer) = tokio::io::duplex(1 << 16);
+        let (client_read, client_write) = split(client_end);
+        let client_write = Arc::new(tokio::sync::Mutex::new(client_write));
+        target_to_client(&mut target, &client_write, &shared, &audit)
+            .await
+            .expect("relayed");
+        // Both halves must go for the client end to close.
+        drop((client_read, client_write));
+        let mut relayed = Vec::new();
+        client_peer.read_to_end(&mut relayed).await.expect("read");
+        assert_eq!(relayed, answer, "the frames reach the client unchanged");
+        let ends: Vec<_> = sink
+            .events()
+            .into_iter()
+            .filter(|e| e.kind == EventKind::DbQueryEnd)
+            .collect();
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].data["query_id"], serde_json::json!(id));
+        assert_eq!(ends[0].data["status"], "ok");
+    }
+
+    /// A client that pipelines (libpq pipeline mode, pgx batches) sends the
+    /// next statement before the first one's `ReadyForQuery`. That frame ends
+    /// only the first; the second is ended by its own answer.
+    #[tokio::test]
+    async fn ready_for_query_ends_only_the_statements_before_its_sync_point() {
+        use limen_audit::{EventKind, FailureMode, MemorySink};
+        let sink = Arc::new(MemorySink::default());
+        let emitter = Emitter::new("worker", "w1", sink.clone(), FailureMode::FailClosed);
+        let audit = Auditor::new(
+            emitter,
+            Uuid::now_v7(),
+            "dev@example.com",
+            "db1",
+            super::super::Engine::Postgres,
+            "app",
+            "app",
+            false,
+        );
+        let shared = Mutex::new(Shared::default());
+        inspect(b'Q', b"SELECT 1\0", &shared, &audit)
+            .await
+            .expect("first");
+        inspect(b'Q', b"DROP TABLE t\0", &shared, &audit)
+            .await
+            .expect("second");
+        // Extended protocol: two Executes and one Sync. The first fails, so
+        // the server skips the second, which never completes.
+        for portal in [&b"\0"[..], &b"\0"[..]] {
+            let mut body = portal.to_vec();
+            body.extend_from_slice(&0u32.to_be_bytes());
+            inspect(b'E', &body, &shared, &audit)
+                .await
+                .expect("execute");
+        }
+        inspect(b'S', b"", &shared, &audit).await.expect("sync");
+
+        let mut answer = frame(b'C', b"SELECT 1\0");
+        answer.extend(frame(b'Z', b"I"));
+        answer.extend(error_frame("ERROR", "42501", "permission denied"));
+        answer.extend(frame(b'Z', b"I"));
+        answer.extend(error_frame("ERROR", "22012", "division by zero"));
+        answer.extend(frame(b'Z', b"I"));
+        let (target_end, mut server) = tokio::io::duplex(1 << 16);
+        server.write_all(&answer).await.expect("write");
+        drop(server);
+        let (mut target, _unused) = split(Box::new(target_end) as BoxedIo);
+        let (client_end, _client_peer) = tokio::io::duplex(1 << 16);
+        let (_client_read, client_write) = split(client_end);
+        let client_write = Arc::new(tokio::sync::Mutex::new(client_write));
+        target_to_client(&mut target, &client_write, &shared, &audit)
+            .await
+            .expect("relayed");
+        assert!(lock(&shared).pending.is_empty(), "all were ended");
+
+        let ends: Vec<_> = sink
+            .events()
+            .into_iter()
+            .filter(|e| e.kind == EventKind::DbQueryEnd)
+            .map(|e| e.data["status"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        assert_eq!(ends, ["ok", "error", "error", "not_completed"]);
     }
 
     #[test]

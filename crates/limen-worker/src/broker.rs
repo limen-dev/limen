@@ -42,14 +42,20 @@ impl std::fmt::Debug for Credential {
 #[serde(untagged)]
 enum RawCredential {
     Password(String),
-    Full {
-        #[serde(default)]
-        password: Option<String>,
-        #[serde(default)]
-        client_cert_file: Option<PathBuf>,
-        #[serde(default)]
-        client_key_file: Option<PathBuf>,
-    },
+    Full(RawFull),
+}
+
+/// A misspelled key (`client_cert`, `pasword`) is refused rather than read as
+/// "no certificate" or "no password", as in the search credentials file.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFull {
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    client_cert_file: Option<PathBuf>,
+    #[serde(default)]
+    client_key_file: Option<PathBuf>,
 }
 
 /// `(node id, host, port)` of each broker of a cluster, and when it was asked.
@@ -113,6 +119,12 @@ impl Settings {
     #[must_use]
     pub fn credential(&self, resource: &str, user: &str) -> Option<&Credential> {
         self.credentials.get(resource)?.get(user)
+    }
+
+    /// The TLS settings for a connection test: the same trust, no client
+    /// certificate (a test doesn't log in).
+    pub(crate) fn probe_tls(&self) -> Option<Arc<rustls::ClientConfig>> {
+        client_config(self.roots.clone()?, None).ok().map(Arc::new)
     }
 
     /// Open the connection to `endpoint` (`host:port`), with TLS if asked.
@@ -205,11 +217,11 @@ fn parse_credentials(text: &str) -> anyhow::Result<BTreeMap<String, BTreeMap<Str
                     password: Some(Secret::new(p)),
                     client_cert: None,
                 },
-                RawCredential::Full {
+                RawCredential::Full(RawFull {
                     password,
                     client_cert_file,
                     client_key_file,
-                } => Credential {
+                }) => Credential {
                     password: password.map(Secret::new),
                     client_cert: match (client_cert_file, client_key_file) {
                         (Some(c), Some(k)) => Some((c, k)),
@@ -320,6 +332,15 @@ mod tests {
         assert!(q["c"].password.is_none() && q["c"].client_cert.is_none());
         assert!(parse_credentials(r#"{"q": {"a": {"client_cert_file": "/c"}}}"#).is_err());
         assert!(parse_credentials("[]").is_err());
+        // Misspelled keys are refused, not read as an empty credential.
+        for typo in [
+            r#"{"q": {"a": {"client_cert": "/c", "client_key": "/k"}}}"#,
+            r#"{"q": {"a": {"pasword": "hunter2"}}}"#,
+            r#"{"q": {"a": {"password": "hunter2", "client_cert_file": "/c", "client_key_file": "/k", "ca_file": "/ca"}}}"#,
+        ] {
+            let err = parse_credentials(typo).expect_err(typo);
+            assert!(!format!("{err:#}").contains("hunter2"), "{err:#}");
+        }
     }
 
     #[test]

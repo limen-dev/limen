@@ -371,7 +371,7 @@ async fn start_stream(
         .unwrap_or_default()
         .to_owned();
     let tunnelled_spdy = negotiated.starts_with("SPDY/3.1+");
-    let readable = spdy || tunnelled_spdy || is_channel_protocol(&negotiated);
+    let readable = spdy || recordable_protocol(&negotiated);
     if !readable {
         tracing::warn!(protocol = %negotiated, "refusing a stream in a protocol the recorder cannot read");
         return failure(
@@ -627,28 +627,43 @@ fn forward_headers(
                 HeaderValue::from_str(upgrade).unwrap_or(HeaderValue::from_static("websocket"))
             }),
         );
-        // Only the binary channel protocols: the base64 variants
-        // (`base64.channel.k8s.io`, `v4.base64.channel.k8s.io`) are text
-        // frames the recorder does not read.
-        if let Some(offered) = client
-            .get(SEC_WEBSOCKET_PROTOCOL)
-            .and_then(|v| v.to_str().ok())
-        {
-            let kept: Vec<&str> = offered
-                .split(',')
-                .map(str::trim)
-                .filter(|p| !is_base64_protocol(p))
-                .collect();
-            if kept.is_empty() {
-                return Err("no binary channel protocol offered".into());
-            }
-            out.insert(
-                SEC_WEBSOCKET_PROTOCOL,
-                HeaderValue::from_str(&kept.join(", ")).map_err(|e| e.to_string())?,
-            );
+        if upgrade.eq_ignore_ascii_case("websocket") {
+            out.insert(SEC_WEBSOCKET_PROTOCOL, websocket_protocols(client)?);
         }
     }
     Ok(out)
+}
+
+/// The WebSocket subprotocols offered to the API server: only those the
+/// recorder reads. This is decided before the request goes out, because once
+/// the API server has answered `101` the command is already running. With no
+/// protocol offered (or one that isn't text) the API server would pick its
+/// default, which the recorder doesn't read, so that is refused too. The
+/// base64 variants (`base64.channel.k8s.io`, `v4.base64.channel.k8s.io`) are
+/// text frames the recorder does not read.
+fn websocket_protocols(client: &HeaderMap) -> Result<HeaderValue, String> {
+    let mut kept: Vec<&str> = Vec::new();
+    for value in client.get_all(SEC_WEBSOCKET_PROTOCOL) {
+        let offered = value
+            .to_str()
+            .map_err(|_| "the offered WebSocket protocols are not readable")?;
+        kept.extend(
+            offered
+                .split(',')
+                .map(str::trim)
+                .filter(|p| recordable_protocol(p)),
+        );
+    }
+    if kept.is_empty() {
+        return Err("no binary channel protocol offered".into());
+    }
+    HeaderValue::from_str(&kept.join(", ")).map_err(|e| e.to_string())
+}
+
+/// A stream protocol the recorder reads: a binary channel protocol, or SPDY
+/// tunnelled over a WebSocket.
+fn recordable_protocol(protocol: &str) -> bool {
+    protocol.starts_with("SPDY/3.1+") || is_channel_protocol(protocol)
 }
 
 /// `channel.k8s.io`, `v4.channel.k8s.io`, `v2.portforward.k8s.io`: the binary
@@ -670,37 +685,11 @@ fn is_base64_protocol(protocol: &str) -> bool {
 /// The values of query parameter `name`. Keys are decoded as well as values:
 /// the API server reads `?%63ommand=ls` as `command=ls`, so the audit must too.
 fn query_values(query: &str, name: &str) -> Vec<String> {
-    query
-        .split('&')
-        .filter_map(|kv| kv.split_once('='))
-        .filter(|(k, _)| percent_decode(k) == name)
-        .map(|(_, v)| percent_decode(v))
+    limen_kube::info::query_pairs(query)
+        .into_iter()
+        .filter(|(k, _)| k == name)
+        .map(|(_, v)| v)
         .collect()
-}
-
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'%' if bytes.get(i + 1..i + 3).is_some() => {
-                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
-                if hex.bytes().all(|b| b.is_ascii_hexdigit())
-                    && let Ok(b) = u8::from_str_radix(hex, 16)
-                {
-                    out.push(b);
-                    i += 3;
-                    continue;
-                }
-                out.push(b'%');
-            }
-            b'+' => out.push(b' '),
-            b => out.push(b),
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// A Kubernetes `Status`, which is what kubectl prints.
@@ -731,16 +720,28 @@ mod tests {
         );
     }
 
-    /// `%+f` is not an escape (Go's `url.PathUnescape` refuses it); it must not
-    /// decode to a control byte the upstream would never see.
+    /// The audited command is the one the API server runs: Go's
+    /// `url.ParseQuery` drops a pair with `;` or a bad escape (`%+f`, which
+    /// must not decode to a control byte either), so those are not audited.
     #[test]
-    fn a_signed_escape_is_not_decoded() {
-        assert_eq!(percent_decode("a%+fb"), "a% fb");
-        assert_eq!(percent_decode("a%2Fb"), "a/b");
+    fn the_audited_command_is_the_one_the_server_runs() {
+        assert_eq!(
+            query_values("command=echo;&command=rm&command=-rf", "command"),
+            ["rm", "-rf"]
+        );
+        assert_eq!(
+            query_values("command=a%+fb&command=ls%20-l&command=a+b", "command"),
+            ["ls -l", "a b"]
+        );
+        assert_eq!(
+            query_values("command=100%&command=%zz", "command"),
+            [] as [String; 0]
+        );
     }
 
     use super::{
-        is_base64_protocol, is_canonical, is_channel_protocol, percent_decode, query_values,
+        HeaderMap, HeaderValue, SEC_WEBSOCKET_PROTOCOL, is_base64_protocol, is_canonical,
+        is_channel_protocol, query_values, websocket_protocols,
     };
 
     #[test]
@@ -832,10 +833,38 @@ mod tests {
     }
 
     #[test]
-    fn decodes_query_values() {
-        assert_eq!(percent_decode("ls%20-l"), "ls -l");
-        assert_eq!(percent_decode("a+b"), "a b");
-        assert_eq!(percent_decode("100%"), "100%");
-        assert_eq!(percent_decode("%zz"), "%zz");
+    fn only_recordable_websocket_protocols_are_offered() {
+        let offer = |values: &[&[u8]]| {
+            let mut h = HeaderMap::new();
+            for v in values {
+                h.append(
+                    SEC_WEBSOCKET_PROTOCOL,
+                    HeaderValue::from_bytes(v).expect("value"),
+                );
+            }
+            websocket_protocols(&h)
+        };
+        assert_eq!(
+            offer(&[b"v5.channel.k8s.io, v4.base64.channel.k8s.io, base64.channel.k8s.io"]),
+            Ok(HeaderValue::from_static("v5.channel.k8s.io"))
+        );
+        assert_eq!(
+            offer(&[b"SPDY/3.1+portforward.k8s.io", b"v2.portforward.k8s.io"]),
+            Ok(HeaderValue::from_static(
+                "SPDY/3.1+portforward.k8s.io, v2.portforward.k8s.io"
+            ))
+        );
+        // The API server would pick its default (or a base64 protocol) for
+        // each of these, and the stream would run before the worker could
+        // refuse the answer.
+        assert!(offer(&[]).is_err(), "no protocol offered");
+        assert!(offer(&[b""]).is_err());
+        assert!(offer(&[b"base64.channel.k8s.io"]).is_err());
+        assert!(offer(&[b"something.else"]).is_err());
+        assert!(
+            offer(&[b"base64.channel.k8s.io, \xff"]).is_err(),
+            "an unreadable value is not passed through"
+        );
+        assert!(offer(&[b"v4.channel.k8s.io", b"\xff"]).is_err());
     }
 }
