@@ -737,6 +737,16 @@ async fn end_what_resources_allowed(
     .execute(&mut **tx)
     .await?
     .rows_affected();
+    let web = sqlx::query(crate::console::store::kill_web_requests!(
+        "w.resource = ANY($1)"
+    ))
+    .bind(&names)
+    .bind(reason)
+    .bind(by)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    let sessions = sessions + web;
     let revoked: Vec<uuid::Uuid> = sqlx::query_scalar(
         "UPDATE access_grants SET revoked_at = now(), revoked_by = $2, revoke_reason = $3
          WHERE resource = ANY($1) AND revoked_at IS NULL AND expires_at > now()

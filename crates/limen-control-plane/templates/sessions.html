@@ -46,7 +46,7 @@
     <p class="hint">The open sessions on this page. Each one is ended and audited on its own, with the same reason.</p>
     <div class="bulk-tools"><button type="button" class="secondary" data-check="all">Select all</button><button type="button" class="secondary" data-check="none">Clear</button></div>
     <ul class="bulk-list">
-    {% for s in sessions %}{% if s.active && !s.is_kubectl %}
+    {% for s in sessions %}{% if s.active && !s.is_kubectl && !s.is_web %}
       <li><label><input type="checkbox" name="id" value="{{ s.id }}"><span><b>{{ s.resource }}</b> · {{ s.user }} as <span class="mono">{{ s.login }}</span> · {{ s.started }}</span></label></li>
     {% endif %}{% endfor %}
     </ul>

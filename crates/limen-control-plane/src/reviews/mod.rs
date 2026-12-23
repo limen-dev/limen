@@ -622,6 +622,18 @@ pub async fn decide(
         .await
         .map_err(|e| internal("ending sessions", e))?
         .rows_affected();
+        let ended_web = sqlx::query(crate::console::store::kill_web_requests!(
+            "lower(w.username) = lower($1) AND w.resource = ANY($4)"
+        ))
+        .bind(&item.subject)
+        .bind("access removed in a review")
+        .bind(who.username)
+        .bind(&names)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| internal("ending web requests", e))?
+        .rows_affected();
+        let ended = ended + ended_web;
         audit(
             state,
             EventKind::AccessDenyOverride,

@@ -13,6 +13,8 @@ Limen deletes old history from its database for you. Set how long with flags on 
 
 `0s` keeps that kind for ever, except for search. Activity can't be kept longer than sessions, and the control plane won't start with a value outside these limits. Open sessions, active grants and active locks are never deleted.
 
+Requests to a web app count as one session per login and app, like `kubectl` requests to a cluster. The requests themselves are activity: after `--activity-retention` the session stays and its list of requests is empty.
+
 A shorter period also limits how far back [`policy suggest`](policy-tooling.md#remove-access-nobody-uses), [replay](policy-tooling.md#replay-recorded-sessions) and [evidence packs](access-reviews.md#evidence-packs) can look.
 
 ## The audit trail and recordings

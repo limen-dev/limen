@@ -956,6 +956,11 @@ async fn relay<IO>(
     let worker_id = worker.id.as_str();
     let mut start = json!({ "kind": kind, "actor_type": limen_core::identity::actor_type(&user.username), "resource": request.resource, principal_field: request.principal, "worker_id": worker_id, "proxy_id": proxy.id(), "client_addr": client_addr });
     add_names(&mut start, worker, proxy.name());
+    if kind == "web" {
+        // Which browser login the request belongs to: the console shows one
+        // session per login and app (ADR-0062).
+        start["login_id"] = json!(user.login_id);
+    }
     if !database.is_empty() {
         start["database"] = json!(database);
     }

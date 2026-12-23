@@ -240,6 +240,16 @@ async fn certifying_and_flagging_and_what_a_flag_does() {
         1
     );
 
+    let websocket = uuid::Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO web_requests (request_id, request_event_id, at, username, resource, host, method, path, status, outcome)
+         VALUES ($1, $1, now(), $2, 'web-1', 'h', 'GET', '/', 101, 'websocket_upgrade')",
+    )
+    .bind(websocket)
+    .bind(ONCALL.to_uppercase())
+    .execute(&r.h.state.db)
+    .await
+    .expect("websocket");
     let flagged = r
         .decide(&r.admin, &ops, false, "left the team")
         .await
@@ -286,7 +296,11 @@ async fn certifying_and_flagging_and_what_a_flag_does() {
     assert!(
         snap.restrictions
             .killed_sessions
-            .contains(&other_case.to_string()),
+            .contains(&other_case.to_string())
+            && snap
+                .restrictions
+                .killed_sessions
+                .contains(&websocket.to_string()),
         "a flag ends the person's sessions whatever the case of their name"
     );
 
