@@ -341,9 +341,10 @@ Workers renew their certs at 50% of a 24-hour TTL, so they survive control plane
 ## 11. Deployment
 - **Images:** multi-stage builds (`rust:1.99-bookworm` builder) on `gcr.io/distroless/cc-debian12:nonroot`.
 - **Terraform:**
-  - `modules/audit` and `modules/datadog`: built
-  - `modules/ecs` and `modules/ec2`: planned for Phase 15 (not yet in the repo)
-  - `examples/complete`: planned for Phase 15; `deploy/terraform/examples/audit` exists
+  - Modules ([list](../deploy/terraform/modules/README.md)): `audit`, `datadog`, `foundation`, `discovery`, `ecs` and `ec2` for AWS; a foundation, instances and identities module each for Google Cloud and Azure
+  - Examples: `complete`, `kubernetes` and `audit`, all on AWS
+  - Unverified: checked with `terraform validate` and, for most modules, mocked plans; never applied to a real cloud (#123)
+- **Helm:** the chart is in `deploy/helm/limen`. Unverified: linted and rendered in CI, never installed on a cluster (#85).
 - **Local:** `deploy/compose` runs Postgres (state), SeaweedFS (S3; MinIO no longer publishes images), Dex (OIDC), local-kms (KMS emulator; LocalStack now needs an account token), a fake Datadog intake, and targets (sshd, Postgres, MySQL, Redis), plus kind for Kubernetes.
 
 ## 12. Workspace layout
