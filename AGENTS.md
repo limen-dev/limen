@@ -12,7 +12,7 @@ Read the one that fits before you design a change. They say how this project dec
 - **Worktree only.** `git worktree add .claude/worktrees/<topic> -b <branch>`; edit, build and commit there. Never edit the main checkout or switch its branch.
 - **Approved work only.** Read `docs/design.md` §13 before changing behavior. Work on phases the owner approved; don't build ahead.
 - **Verify before claiming.** Run it, and say what you ran and what you didn't. Anything tested only against a local stand-in is `unverified`. A `SKIPPED` test is not a pass.
-- **Invariants:** secrets never logged (`limen_core::secret::Secret`), mTLS everywhere, audit fails closed, no `unsafe`. Never weaken one to make a test pass. `CONTRIBUTING.md` Rules has further project rules (dependencies, advisories, threat model, audit schema).
+- **Invariants** (full list in `docs/SECURITY.md`, "Never weaken"): secrets never logged (`limen_core::secret::Secret`), mTLS everywhere, audit fails closed, no `unsafe`. Never weaken one to make a test pass. Other project rules are in `CONTRIBUTING.md` Rules.
 - **Certificates.** Don't bypass browser warnings or touch trust stores. Dev CA: `deploy/compose/.state/internal-ca.pem` (`curl --cacert`).
 - **Ask before irreversible or outward-facing actions:** force-push, deleting data or branches, tagging, marking a PR ready, commenting. Look at the target before deleting or overwriting.
 
