@@ -31,7 +31,7 @@ Audit lives in S3 and Datadog, recordings in S3, and the console keeps a 30-day 
 ## As built (Phase 13)
 Accepted by the owner's request to build the phase. Differences:
 
-- **The query is parsed into typed filters and every value is bound.** Words are matched as case-insensitive substrings (with a `tsvector` prefix match narrowing the index for plain words); quoted phrases match as written.
+- **The query is parsed into typed filters and every value is bound.** Words are matched as case-insensitive substrings by the trigram index (the `tsvector` was never used and is gone since [ADR-0062](0062-less-storage-per-action.md)); quoted phrases match as written.
 - **Recording text** is extracted when the recording is stored (`--search-recordings`): output events only, ANSI sequences removed, lines rebuilt (backspace and carriage return applied), secret shapes masked, capped at 256 KiB per session, chunked with the time each chunk began so a hit can open the player at that moment.
 - **`audit.search` events are not indexed**, so a search does not find the searches for it. Closing events (`*.end`, `*.response`, summaries) are not indexed.
 - **Search history link:** `--search-history-url`, a template, instead of a saved Athena query the control plane would have to create.
