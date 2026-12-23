@@ -7,7 +7,7 @@
 | `proto/` | Protobuf definitions for the control plane API and the worker tunnel |
 | `deploy/` | `compose/` (the local dev stack, started by `setup.sh`), `docker/`, `grafana/` (dashboards and alert rules, generated for Athena and Trino), `helm/` (the chart), `kubernetes/`, `prometheus/` (alert rules), `terraform/` (modules for the audit store, Datadog monitors, discovery role, ECS, EC2 and the shared AWS foundation, plus examples) |
 | `demos/` | One demo per phase, which checks its exit criteria against a running stack |
-| `docs/` | Design, ADRs, threat model, policy and component references, guides (for users), runbooks (for operators) |
+| `docs/` | Principles ([product](docs/PRODUCT.md), [design](docs/DESIGN-PRINCIPLES.md), [security](docs/SECURITY.md)), design, ADRs, threat model, policy and component references, guides (for users), runbooks (for operators) |
 | `examples/` | Example policy documents |
 | `scripts/` | CLI installer (`install-cli.sh`), release smoke test and CI helpers |
 
