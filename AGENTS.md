@@ -2,6 +2,12 @@
 
 Self-hosted, Rust, identity-aware access (SSH, databases, Kubernetes, web apps). Layout, build and test commands, commit style and the PR checklist are in `CONTRIBUTING.md`; crate roles in `docs/design.md` §12; phase status in §13; decisions in `docs/adr/`; demos in `demos/README.md`. This file holds only what is specific to agents.
 
+## Principles
+Read the one that fits before you design a change. They say how this project decides; follow them over general habits.
+- `docs/PRODUCT.md`: who Limen is for, product principles, what we don't claim. For features, scope and public copy.
+- `docs/DESIGN-PRINCIPLES.md`: console and CLI look and behavior. For anything a user sees. (`docs/design.md` is the architecture.)
+- `docs/SECURITY.md`: what we protect, what we accept, how to decide. For auth, credentials, policy, audit, network input or a new entry point; then the matching boundary in `docs/threat-model.md`.
+
 ## Rules
 - **Worktree only.** `git worktree add .claude/worktrees/<topic> -b <branch>`; edit, build and commit there. Never edit the main checkout or switch its branch.
 - **Approved work only.** Read `docs/design.md` §13 before changing behavior. Work on phases the owner approved; don't build ahead.
