@@ -31,7 +31,7 @@
 {% if !watched.is_empty() %}
 <div class="notice warn"><svg class="i"><use href="/console/static/icons.svg?v={{ chrome.assets }}#eye"/></svg><span>Watched live:{% for (who, what, at) in watched %} {{ who }} {{ what }} at {{ at }};{% endfor %}</span></div>
 {% endif %}
-{% if chrome.is_admin && s.active && !s.is_kubectl %}
+{% if chrome.is_admin && s.active && !s.is_kubectl && !s.is_web %}
 <form method="post" action="/console/sessions/{{ s.id }}/kill" class="danger-zone">
   <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
   <input type="text" name="reason" placeholder="Reason (kept in the audit trail)" required maxlength="500" class="w-360">
@@ -72,7 +72,7 @@
   {% else if s.is_web %}
   <h2>Requests</h2>
   <p class="hint">
-    <strong>{{ web_request_total }}</strong> request{% if web_request_total != 1 %}s{% endif %}{% if web_request_problems != 0 %}, <strong>{{ web_request_problems }}</strong> failed{% endif %}.
+    <strong>{{ web_request_total }}</strong> request{% if web_request_total != 1 %}s{% endif %}{% if web_request_problems != 0 %}, <strong>{{ web_request_problems }}</strong> failed{% endif %} while this login was in use.
     The request path, response status, byte counts, and latency are retained. Query strings, headers, cookies, credentials, and bodies are never kept.
     {% if web_request_total > 500 %}Showing the first 500.{% endif %}
   </p>

@@ -352,6 +352,7 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> ProxyRe
         "websocket": websocket,
         "client_addr": client_addr,
         "policy_version": snapshot.version,
+        "login_id": identity.login_id,
     });
     if let Err(e) = proxy
         .audit
@@ -412,7 +413,7 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> ProxyRe
             };
             if emit_response(
                 proxy,
-                &identity.username,
+                &identity,
                 session_id,
                 &route,
                 &original_method,
@@ -469,7 +470,7 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> ProxyRe
             tracing::warn!(error = %e, resource = %route.resource, "web upstream HTTP connection failed");
             if emit_response(
                 proxy,
-                &identity.username,
+                &identity,
                 session_id,
                 &route,
                 &original_method,
@@ -498,7 +499,7 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> ProxyRe
             tracing::warn!(error = %e, resource = %route.resource, "web upstream request failed");
             if emit_response(
                 proxy,
-                &identity.username,
+                &identity,
                 session_id,
                 &route,
                 &original_method,
@@ -522,7 +523,7 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> ProxyRe
         let status = upstream_response.status();
         if emit_response(
             proxy,
-            &identity.username,
+            &identity,
             session_id,
             &route,
             &original_method,
@@ -543,6 +544,7 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> ProxyRe
         };
         let proxy = proxy.clone();
         let username = identity.username;
+        let login_id = identity.login_id;
         let resource = route.resource;
         let host = route.target.host;
         let bytes_in = Arc::new(AtomicU64::new(0));
@@ -598,6 +600,7 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> ProxyRe
                         "duration_ms": started.elapsed().as_millis(),
                         "reason": reason,
                         "actor_type": "user",
+                        "login_id": login_id,
                     }),
                 )
                 .await
@@ -624,6 +627,7 @@ pub(crate) async fn handle(proxy: &Proxy, mut req: Request<Incoming>) -> ProxyRe
             "actor_type": "user",
             "status": status.as_u16(),
             "bytes_in": upload.load(Ordering::Relaxed),
+            "login_id": identity.login_id,
         }),
         status,
         session_id,
@@ -1336,6 +1340,7 @@ async fn redeem_handoff(
                 "path": uri.path(),
                 "actor_type": "user",
                 "handoff": true,
+                "login_id": identity.login_id,
             }),
         )
         .await
@@ -1345,7 +1350,7 @@ async fn redeem_handoff(
     }
     if emit_response(
         proxy,
-        &identity.username,
+        &identity,
         session_id,
         route,
         &method,
@@ -1570,7 +1575,7 @@ fn with_clear_cookie(mut response: ProxyResponse) -> ProxyResponse {
 #[allow(clippy::too_many_arguments)] // Carries the outcome fields for one response event.
 async fn emit_response(
     proxy: &Proxy,
-    username: &str,
+    identity: &UserIdentity,
     session_id: Uuid,
     route: &WebRoute,
     method: &Method,
@@ -1585,7 +1590,7 @@ async fn emit_response(
         .emit(
             EventKind::WebResponse,
             AuditContext {
-                user: Some(username.to_owned()),
+                user: Some(identity.username.clone()),
                 session_id: Some(session_id),
             },
             json!({
@@ -1598,6 +1603,7 @@ async fn emit_response(
                 "bytes_out": bytes_out,
                 "duration_ms": started.elapsed().as_millis(),
                 "reason": reason,
+                "login_id": identity.login_id,
             }),
         )
         .await

@@ -10,7 +10,8 @@ use crate::db::{Db, locks};
 /// Rows deleted per statement, so no delete holds its locks for long.
 const BATCH: u64 = 5_000;
 
-/// How long one run keeps deleting before leaving the rest to the next.
+/// How long one run keeps deleting by one rule before leaving the rest to the
+/// next run. Per rule, so a backlog in one table never starves the others.
 const BUDGET: Duration = Duration::from_secs(20);
 
 /// Access reviews call access unused after 90 days without a session, so
@@ -156,6 +157,15 @@ const POLICY_CHANGES: &[Rule] = &[(
 /// Delete what has outlived its period, in batches, on one replica at a time.
 /// Returns how many rows went; `None` if another replica is at it.
 pub async fn run(db: &Db, periods: &Periods) -> Result<Option<u64>, sqlx::Error> {
+    run_within(db, periods, BUDGET).await
+}
+
+/// [`run`] with another time budget per rule, for tests.
+pub async fn run_within(
+    db: &Db,
+    periods: &Periods,
+    budget: Duration,
+) -> Result<Option<u64>, sqlx::Error> {
     // The lock lives as long as this transaction; the deletes commit one by one.
     let mut guard = db.begin().await?;
     let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
@@ -165,7 +175,6 @@ pub async fn run(db: &Db, periods: &Periods) -> Result<Option<u64>, sqlx::Error>
     if !locked {
         return Ok(None);
     }
-    let started = Instant::now();
     let limit = i64::try_from(BATCH).unwrap_or(i64::MAX);
     let mut deleted = 0;
     for (period, rules) in [
@@ -178,6 +187,7 @@ pub async fn run(db: &Db, periods: &Periods) -> Result<Option<u64>, sqlx::Error>
             continue;
         }
         for (table, sql) in rules {
+            let started = Instant::now();
             loop {
                 let went = sqlx::query(*sql)
                     .bind(period.as_secs_f64())
@@ -190,7 +200,7 @@ pub async fn run(db: &Db, periods: &Periods) -> Result<Option<u64>, sqlx::Error>
                         .increment(went);
                 }
                 deleted += went;
-                if went < BATCH || started.elapsed() > BUDGET {
+                if went < BATCH || started.elapsed() > budget {
                     break;
                 }
             }

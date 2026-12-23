@@ -1095,7 +1095,7 @@ async fn live_sessions(
                 since: views::Stamp::of(s.started_at?),
                 // Watching is SSH only, and a separate power from reading the record.
                 watch: can_watch && s.kind.as_deref() == Some("ssh"),
-                endable: s.kind.as_deref() != Some("kubectl"),
+                endable: !matches!(s.kind.as_deref(), Some("kubectl" | "web")),
             })
         })
         .collect())
@@ -1525,7 +1525,7 @@ pub async fn sessions(
                 .collect(),
             has_open: rows
                 .iter()
-                .any(|s| s.active && s.kind.as_deref() != Some("kubectl")),
+                .any(|s| s.active && !matches!(s.kind.as_deref(), Some("kubectl" | "web"))),
             active_only,
             user_filter: auth.reads_record().then(|| user_filter.clone()).flatten(),
             filter: views::SessionFilterView {

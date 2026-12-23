@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use limen_control_plane::db::{Db, locks};
-use limen_control_plane::retention::{Periods, run};
+use limen_control_plane::retention::{Periods, run, run_within};
 use sqlx::Connection as _;
 use uuid::Uuid;
 
@@ -203,4 +203,25 @@ async fn a_backlog_bigger_than_a_batch_goes_in_one_run_and_only_on_one_replica()
     other.rollback().await.expect("rollback");
 
     assert_eq!(run(db, &periods()).await.expect("run"), Some(12_001));
+}
+
+#[tokio::test]
+async fn a_slow_table_does_not_use_up_the_time_of_the_others() {
+    let Some(db) = &fresh_db().await else { return };
+    exec(
+        db,
+        "CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql AS
+           $$ BEGIN PERFORM pg_sleep(2.2); RETURN NULL; END $$;
+         CREATE TRIGGER slow BEFORE DELETE ON audit_events FOR EACH STATEMENT EXECUTE FUNCTION slow();
+         INSERT INTO sessions (session_id, username, started_at, ended_at)
+         SELECT gen_random_uuid(), 'x', now() - interval '500 days', now() - interval '500 days'
+         FROM generate_series(1, 12001)",
+    )
+    .await;
+    // Events come first and take longer than the budget on their own.
+    let budget = Duration::from_secs(2);
+    assert_eq!(
+        run_within(db, &periods(), budget).await.expect("run"),
+        Some(12_001)
+    );
 }

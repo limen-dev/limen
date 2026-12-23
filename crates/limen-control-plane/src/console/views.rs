@@ -473,7 +473,7 @@ pub struct SessionView {
     pub is_mongo: bool,
     /// An `OpenSearch` or Elasticsearch session: no recording, but audited requests.
     pub is_search: bool,
-    /// A browser web request: no recording, but an audited request/response.
+    /// One login's requests to a web app: the page lists them.
     pub is_web: bool,
     /// A `RabbitMQ` or Kafka session: no recording, but audited operations.
     pub is_broker: bool,
