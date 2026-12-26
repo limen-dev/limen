@@ -1,0 +1,56 @@
+name: mutants
+
+# Mutation testing of the code that decides access (docs/runbooks/mutation-testing.md): break one
+# expression at a time and check that a test fails. Weekly and on demand, because each change is a
+# rebuild; a change no test notices fails the run. The files in scope are in .cargo/mutants.toml.
+# GitHub-hosted runners (docs/runbooks/ci-runners.md).
+
+on:
+  schedule:
+    - cron: "41 5 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutants
+  cancel-in-progress: false
+
+jobs:
+  mutants:
+    name: Mutants (${{ matrix.shard }} of 8)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # Numbered from 0. Change the count in the name and the run step too.
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    env:
+      # No debug info: every mutant is a link.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain, protoc and cargo-mutants
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: rust protoc cargo:cargo-mutants
+
+      - name: Break the code and run the tests
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: mise run mutants -- --shard "$SHARD/8" --jobs 2 --output "$RUNNER_TEMP"
+
+      - name: List what no test noticed
+        if: failure()
+        run: |
+          for f in missed timeout; do
+            [ -s "$RUNNER_TEMP/mutants.out/$f.txt" ] || continue
+            { echo "### $f"; echo '```'; cat "$RUNNER_TEMP/mutants.out/$f.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          done

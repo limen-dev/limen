@@ -40,6 +40,8 @@ LIMEN_TEST_AWS_ENDPOINT=http://localhost:15000 LIMEN_TEST_AWS_OPEN_ENDPOINT=http
 The local dev stack needs a Docker-compatible runtime. OrbStack is recommended on macOS. `mise` tasks cover the common jobs (`mise tasks` lists them): `mise run stack` deploys the local dev stack (`deploy/compose/setup.sh`; put its flags after `--`; `stack-status` and `stack-down` show and remove it), `mise run website` runs the documentation site in dev mode (`website-stop` stops it, `website-build` runs its checks), `mise run install-cli` puts the CLI on your PATH (`scripts/install-cli.sh`, installs `limen` to `~/.local/bin`; re-run it after pulling to upgrade), `mise run check` and `mise run test` run the format, clippy and test commands below, `mise run load-test` loads a scaled-out stack while its parts are stopped and killed (45 minutes; run it after changing proxies, workers or sessions), and `mise run gen` and `gen-check` regenerate and check the generated files.
 
 
+Two more layers run weekly in CI, not on a pull request: [fuzzing](fuzz/README.md) of the parsers and the access rules (`fuzz.yml`), and [mutation testing](docs/runbooks/mutation-testing.md), which checks that the tests notice a broken access rule (`mutants.yml`). After changing a protocol's `rules.rs` in the worker, run `mise run mutants -- --in-diff <diff file>`.
+
 ## Commits
 Use [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `chore:`, `ci:`, `test:`, `refactor:`, `perf:`, `build:`. Add a scope where it helps, for example `feat(proxy): ...`. Keep each commit small, with one logical change.
 

@@ -30,7 +30,7 @@ const SHORT = {
 };
 
 /** Documents for people working on Limen itself. They stay in the repository, and links to them go to GitHub. */
-const MAINTAINERS = ['README.md', 'ci-runners.md', 'console-testing.md', 'releasing.md', 'website-publishing.md'];
+const MAINTAINERS = ['README.md', 'ci-runners.md', 'console-testing.md', 'mutation-testing.md', 'releasing.md', 'website-publishing.md'];
 
 /** @type {Map<string, {slug: string, label?: string}>} repo-relative source -> page */
 const pages = new Map();

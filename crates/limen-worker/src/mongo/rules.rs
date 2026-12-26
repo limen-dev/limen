@@ -460,6 +460,12 @@ spec:
       mongo: { roles: [write], databases: [orders, billing] }
     - resources: { kind: [mongodb], labels: { "*": ["*"] } }
       mongo: { roles: [ops], databases: [admin, orders] }
+    - resources: { kind: [mongodb], labels: { "*": ["*"] } }
+      mongo: { roles: [any], databases: ["*"] }
+    - resources: { kind: [mongodb], labels: { "*": ["*"] } }
+      mongo: { roles: [split], databases: [orders], deny_commands: [drop] }
+    - resources: { kind: [mongodb], labels: { "*": ["*"] } }
+      mongo: { roles: [split], databases: [billing] }
   deny:
     - resources: { kind: [mongodb], labels: { "*": ["*"] } }
       mongo: { roles: [write], databases: [billing] }
@@ -650,6 +656,20 @@ spec:
             judge(&cmd, &access("ops"), &HashSet::new()),
             Verdict::Refuse(_)
         ));
+        // And one the role may use is forwarded.
+        let ns = Builder::new().str("ns", "orders.a").finish();
+        let seq = [Sequence {
+            identifier: "nsInfo",
+            docs: vec![Doc::new(&ns).expect("doc")],
+        }];
+        let cmd = Inspected {
+            sequences: &seq,
+            ..inspect(Doc::new(&body).expect("doc")).expect("inspect")
+        };
+        assert_eq!(
+            judge(&cmd, &access("ops"), &HashSet::new()),
+            Verdict::Forward
+        );
         // No namespaces at all can't be judged.
         assert!(matches!(verdict("ops", &body, &[]), Verdict::Refuse(_)));
 
@@ -694,6 +714,45 @@ spec:
             let r = refused(verdict("read", &cmd("find", "c", db), &[]));
             assert_eq!(r.reason, "database_not_granted", "{db:?}");
         }
+    }
+
+    /// Even for a role with every database: `$external` holds the server's
+    /// own users, and a name with a dot or a slash is not a database.
+    #[test]
+    fn every_database_does_not_include_external_or_malformed_names() {
+        let ok = "a".repeat(63);
+        assert_eq!(
+            verdict("any", &cmd("find", "c", &ok), &[]),
+            Verdict::Forward
+        );
+        let long = "a".repeat(64);
+        for db in ["$external", "", "a.b", "a/b", long.as_str()] {
+            let r = refused(verdict("any", &cmd("find", "c", db), &[]));
+            assert_eq!(r.reason, "database_not_granted", "{db:?}");
+        }
+        assert!(!plausible_database("a\0b"));
+    }
+
+    /// Only the grants that cover the database count: one for another
+    /// database, without the deny, must not open the command here.
+    #[test]
+    fn a_grant_for_another_database_does_not_lift_a_deny() {
+        let r = refused(verdict("split", &cmd("drop", "c", "orders"), &[]));
+        assert_eq!(r.reason, "command_denied");
+        assert_eq!(
+            verdict("split", &cmd("drop", "c", "billing"), &[]),
+            Verdict::Forward
+        );
+    }
+
+    /// The names come from the client, so what is remembered is bounded.
+    #[test]
+    fn remembered_database_decisions_are_bounded() {
+        let access = access("any");
+        for i in 0..1_100 {
+            assert!(access.database_allowed(&format!("db{i}")));
+        }
+        assert_eq!(access.databases.lock().expect("lock").len(), 1024);
     }
 
     #[test]
@@ -776,6 +835,15 @@ spec:
     }
 
     #[test]
+    fn a_pipeline_may_write_to_another_database_the_role_is_granted() {
+        let out = Builder::new().doc(
+            "$out",
+            &Builder::new().str("db", "billing").str("coll", "c"),
+        );
+        assert_eq!(verdict("any", &aggregate_with(&out), &[]), Verdict::Forward);
+    }
+
+    #[test]
     fn cursors_belong_to_the_session_that_was_given_them() {
         let get_more = |id: i64| {
             Builder::new()
@@ -821,6 +889,34 @@ spec:
             .finish();
         let r = refused(verdict("read", &deep, &[]));
         assert_eq!(r.reason, "database_not_granted");
+    }
+
+    /// The limit counts arrays as well as documents, and holds to the level.
+    #[test]
+    fn the_walk_reads_up_to_its_limit_and_no_further() {
+        let aggregate = |pipeline: &Builder| {
+            Builder::new()
+                .str("aggregate", "customers")
+                .doc("pipeline", pipeline)
+                .str("$db", "orders")
+                .finish()
+        };
+        let nested = |levels: usize| {
+            let start = Builder::new().str("x", "y");
+            (0..levels).fold(start, |inner, _| Builder::new().doc("a", &inner))
+        };
+        // The command is level 0 and the pipeline level 1.
+        assert_eq!(
+            verdict("read", &aggregate(&nested(31)), &[]),
+            Verdict::Forward
+        );
+        refused(verdict("read", &aggregate(&nested(32)), &[]));
+
+        let start = Builder::new().str("x", "y");
+        let arrays = (0..20).fold(start, |inner, _| {
+            Builder::new().docs_array("a", &[inner.finish()])
+        });
+        refused(verdict("read", &aggregate(&arrays), &[]));
     }
 
     #[test]

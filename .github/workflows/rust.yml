@@ -259,6 +259,37 @@ jobs:
       - name: Run all tests
         run: cargo test --workspace --all-features --locked
 
+  # fuzz/ is its own workspace that no other job builds, so a renamed function or a new crate would
+  # only show in the weekly run. The stable toolchain is enough to type-check it. Not --locked: a
+  # version bump or a Dependabot update of the main workspace makes fuzz/Cargo.lock stale.
+  fuzz-check:
+    name: Fuzz targets compile
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # What cargo-fuzz sets; the code opens its private parsers to it.
+      RUSTFLAGS: "-D warnings --cfg fuzzing"
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain and protoc
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: rust protoc
+
+      - name: Restore the build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check every target
+        run: cargo check --manifest-path fuzz/Cargo.toml
+
   # One job for the three images: they share the builder stage's layers.
   images:
     name: Container images

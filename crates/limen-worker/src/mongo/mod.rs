@@ -670,6 +670,75 @@ where
     }
 }
 
+/// Entry points for `fuzz/` (fuzz/README.md). Compiled only under cargo-fuzz's `--cfg fuzzing`,
+/// so a normal build has none of this.
+#[cfg(fuzzing)]
+pub mod fuzz {
+    use std::collections::HashSet;
+    use std::sync::{Arc, OnceLock};
+
+    use limen_policy::Policy;
+
+    use super::bson::{Builder, Doc};
+    use super::rules::{self, Access, Verdict};
+    use super::{redact, reply, wire};
+
+    /// A role that may read the `orders` database, and nothing else.
+    fn access() -> &'static Access {
+        const ROLE: &str = "kind: role\nversion: v1\nmetadata: { name: dev }\nspec:\n  allow:\n    - resources: { kind: [mongodb], labels: { \"*\": [\"*\"] } }\n      mongo: { roles: [read], databases: [orders] }\n";
+        const RESOURCE: &str = "kind: resource\nversion: v1\nmetadata: { name: m }\nspec:\n  mongodb: { endpoint: \"m:1\", credentials_dir: /c }\n";
+        static ACCESS: OnceLock<Access> = OnceLock::new();
+        ACCESS.get_or_init(|| {
+            let policy =
+                Policy::parse_yaml([("r.yaml", ROLE), ("m.yaml", RESOURCE)]).expect("policy");
+            Access::new(Arc::new(policy), vec!["dev".into()], "m", "read")
+        })
+    }
+
+    fn command(doc: Doc<'_>, sequences: &[wire::Sequence<'_>]) {
+        for full in [false, true] {
+            let _ = redact::summarize(doc, sequences, full);
+        }
+        if let Ok(mut cmd) = rules::inspect(doc) {
+            cmd.sequences = sequences;
+            // Forwarded: on the granted database, or the handshake-level metadata on `admin`.
+            if rules::judge(&cmd, access(), &HashSet::from([1])) == Verdict::Forward {
+                assert!(matches!(cmd.database, "orders" | "admin"), "{cmd:?}");
+            }
+        }
+    }
+
+    /// Everything that reads a client's command or a server's reply.
+    pub fn message(bytes: &[u8]) {
+        if let Ok(doc) = Doc::new(bytes) {
+            let _ = reply::inspect(doc);
+            command(doc, &[]);
+        }
+        if let Ok(msg) = wire::parse_op_msg(bytes) {
+            let _ = wire::op_msg_for_server(&msg);
+            command(msg.command, &msg.sequences);
+        }
+    }
+
+    /// A value in a filter stays out of the audit text, whatever its field is called.
+    pub fn filter_values_stay_out_of_the_trail(key: &[u8]) {
+        const VALUE: &str = "zq9-canary";
+        let Ok(key) = std::str::from_utf8(key) else {
+            return;
+        };
+        if key.contains('\0') || key.contains(VALUE) {
+            return;
+        }
+        let doc = Builder::new()
+            .str("find", "customers")
+            .doc("filter", &Builder::new().str(key, VALUE))
+            .str("$db", "orders")
+            .finish();
+        let summary = redact::summarize(Doc::new(&doc).expect("valid"), &[], false);
+        assert!(!summary.text.contains(VALUE), "{key:?}: {}", summary.text);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

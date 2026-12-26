@@ -259,6 +259,18 @@ mod tests {
         }
     }
 
+    /// What a connection test tries is what a session would dial.
+    #[tokio::test]
+    async fn a_connection_test_gets_the_same_addresses() {
+        let local = "127.0.0.1:5432";
+        let found = addresses(local, None).await.expect("no guard");
+        assert_eq!(found, [local.parse::<SocketAddr>().expect("address")]);
+        let err = addresses(local, Some(&guard(&[], &[], &[])))
+            .await
+            .expect_err("guarded");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    }
+
     #[tokio::test]
     async fn no_guard_is_an_ordinary_connect() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
