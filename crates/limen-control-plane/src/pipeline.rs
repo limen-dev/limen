@@ -693,4 +693,43 @@ mod tests {
         spool2.commit(OCSF, 15).expect("commit");
         assert!(!ocsf_may_skip(&spool2, &names, 1));
     }
+
+    /// The local audit file gets one line per event, in order, and a later
+    /// batch is appended rather than replacing the earlier one.
+    #[tokio::test]
+    async fn the_audit_file_appends_one_line_per_event() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("audit/events.jsonl");
+        write_jsonl(
+            path.clone(),
+            vec![(0, b"{\"a\":1}".to_vec()), (1, b"{\"b\":2}".to_vec())],
+        )
+        .await
+        .expect("first batch");
+        write_jsonl(path.clone(), vec![(2, b"{\"c\":3}".to_vec())])
+            .await
+            .expect("second batch");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert_eq!(text, "{\"a\":1}\n{\"b\":2}\n{\"c\":3}\n");
+    }
+
+    /// A batch the disk refuses (ENOSPC) must be an error, so the consumer
+    /// retries and the spool offset is not committed for events that never
+    /// reached the file. tokio hands the write to a blocking task, and
+    /// `sync_data` alone would drop its error.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_full_disk_is_an_error_so_the_batch_is_not_committed() {
+        let full = PathBuf::from("/dev/full");
+        let result = write_jsonl(full, vec![(0, b"{\"a\":1}".to_vec())]).await;
+        match result {
+            // The write's own ENOSPC, not a later error from `sync_data`
+            // (which fails on `/dev/full` for another reason).
+            Err(ShipError::Retry(why)) => {
+                assert!(why.starts_with("/dev/full: "), "{why}");
+                assert!(why.ends_with("(os error 28)"), "ENOSPC, saw {why}");
+            }
+            Ok(()) => panic!("a write to a full disk reported success"),
+        }
+    }
 }
