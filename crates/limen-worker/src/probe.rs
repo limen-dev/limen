@@ -37,22 +37,20 @@ const WHOLE: Duration = Duration::from_secs(15);
 pub(crate) async fn run(worker: Worker, mut shutdown: watch::Receiver<bool>) {
     let mut tick = tokio::time::interval(POLL_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut client = None;
     loop {
         tokio::select! {
             _ = tick.tick() => {}
             _ = shutdown.changed() => return,
         }
-        if client.is_none() {
-            client = worker.control_plane().ok().map(ConnectionTestsClient::new);
-        }
-        let Some(c) = client.as_mut() else { continue };
+        let Ok(channel) = worker.control_plane() else {
+            continue;
+        };
+        let mut c = ConnectionTestsClient::new(channel);
         let claimed = match c.claim(ClaimConnectionTestsRequest {}).await {
             Ok(r) => r.into_inner().tests,
             Err(e) => {
                 // A control plane from before this call says UNIMPLEMENTED.
                 tracing::debug!(error = %e, "asking for connection tests failed");
-                client = None;
                 continue;
             }
         };
@@ -73,7 +71,6 @@ pub(crate) async fn run(worker: Worker, mut shutdown: watch::Receiver<bool>) {
         .await;
         for e in finished.into_iter().filter_map(Result::err) {
             tracing::warn!(error = %e, "reporting a connection test failed");
-            client = None;
         }
     }
 }

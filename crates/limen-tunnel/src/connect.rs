@@ -293,15 +293,45 @@ pub async fn channel_over(
         .map(TracedChannel)
 }
 
+/// How a channel notices that the other end is gone.
+#[derive(Debug, Clone, Copy)]
+pub struct Keepalive {
+    /// How often to ping, idle or not.
+    pub interval: Duration,
+    /// How long an answer may take before the connection is dropped (the next
+    /// call redials).
+    pub timeout: Duration,
+}
+
+impl Default for Keepalive {
+    fn default() -> Self {
+        Self {
+            interval: Duration::from_secs(15),
+            timeout: Duration::from_secs(45),
+        }
+    }
+}
+
 /// A lazily connecting tonic channel over our TLS, with HTTP/2 keepalives.
 #[must_use]
 pub fn channel(addr: &str, server_name: &str, config: SharedClientConfig) -> TracedChannel {
+    channel_with(addr, server_name, config, Keepalive::default())
+}
+
+/// [`channel`], with its own [`Keepalive`].
+#[must_use]
+pub fn channel_with(
+    addr: &str,
+    server_name: &str,
+    config: SharedClientConfig,
+    keepalive: Keepalive,
+) -> TracedChannel {
     // The scheme is http because TLS is done by the connector, not by tonic.
     TracedChannel(
         tonic::transport::Endpoint::from_static("http://limen.invalid")
             .connect_timeout(std::time::Duration::from_secs(10))
-            .http2_keep_alive_interval(std::time::Duration::from_secs(15))
-            .keep_alive_timeout(std::time::Duration::from_secs(45))
+            .http2_keep_alive_interval(keepalive.interval)
+            .keep_alive_timeout(keepalive.timeout)
             .keep_alive_while_idle(true)
             .connect_with_connector_lazy(TlsConnectorService::new(addr, server_name, config)),
     )
