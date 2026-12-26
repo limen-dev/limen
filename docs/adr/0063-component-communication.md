@@ -42,7 +42,10 @@ Two builds of the same benchmark, on one 4-core Linux machine and loopback. They
 | Console audit page, same data | 140 ms | 52 ms |
 | `console.css`, `console.js` and `icons.svg` on the wire | 166 KB | 46 KB |
 
+A CLI listener saves about 2 ms of CPU per connection with the system trust store, 0.15 ms with a pinned CA. Commands themselves start in about 3 ms, so nothing changed there.
+
 - \+ Control plane traffic no longer grows with the size of the policy times the number of components.
+- A snapshot may now be up to 64 MiB; gRPC's default of 4 MiB was close to what 10,000 resources need.
 - − A console page can hold several of the replica's 16 pooled database connections at once, for a shorter time.
 - − Migration 0039 builds two indexes on `sessions` at the first start, which blocks writes to that table meanwhile.
 - − If a proxy vanishes without closing its connections, a worker's calls wait up to 20 s before they reach another one. Before, a new call dialled again at once.
