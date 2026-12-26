@@ -266,7 +266,7 @@ async fn certifying_and_flagging_and_what_a_flag_does() {
             .is_empty()
     );
     let signed = PolicySyncClient::new(r.ch.clone())
-        .get_policy_snapshot(GetPolicySnapshotRequest {})
+        .get_policy_snapshot(GetPolicySnapshotRequest::default())
         .await
         .expect("snapshot")
         .into_inner();

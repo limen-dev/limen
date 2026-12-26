@@ -713,16 +713,9 @@ async fn policy_refresh(proxy: Proxy) {
         tick.tick().await;
         let result = async {
             let signed = retry_if_went_away("policy snapshot", || {
-                let mut client =
-                    limen_proto::v1::policy_sync_client::PolicySyncClient::new(proxy.cp_channel());
-                async move {
-                    client
-                        .get_policy_snapshot(limen_proto::v1::GetPolicySnapshotRequest {})
-                        .await
-                }
+                limen_component::policy::snapshot(proxy.cp_channel(), proxy.policy.held_documents())
             })
-            .await?
-            .into_inner();
+            .await?;
             proxy
                 .policy
                 .update(&signed, &proxy.credentials().internal_ca()?)?;

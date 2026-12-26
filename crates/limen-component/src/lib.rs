@@ -3,6 +3,7 @@
 
 pub mod audit;
 pub mod gate;
+pub mod policy;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

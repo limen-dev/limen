@@ -310,7 +310,7 @@ async fn ask_approve_use_and_expire() {
 
     // The signed snapshot carries the grant for proxies and workers.
     let signed = PolicySyncClient::new(r.ch.clone())
-        .get_policy_snapshot(GetPolicySnapshotRequest {})
+        .get_policy_snapshot(GetPolicySnapshotRequest::default())
         .await
         .expect("snapshot")
         .into_inner();
@@ -362,7 +362,7 @@ async fn ask_approve_use_and_expire() {
         .expect("age the grant");
     assert_eq!(r.listed(&r.dev).await, [("web-staging".to_owned(), 0)]);
     let signed = PolicySyncClient::new(r.ch.clone())
-        .get_policy_snapshot(GetPolicySnapshotRequest {})
+        .get_policy_snapshot(GetPolicySnapshotRequest::default())
         .await
         .expect("snapshot")
         .into_inner();
@@ -748,7 +748,7 @@ async fn a_locked_user_can_neither_ask_nor_use_a_grant() {
     assert_eq!(err.code(), Code::PermissionDenied);
     // The lock is in the snapshot next to the grant, and wins over it.
     let signed = PolicySyncClient::new(r.ch.clone())
-        .get_policy_snapshot(GetPolicySnapshotRequest {})
+        .get_policy_snapshot(GetPolicySnapshotRequest::default())
         .await
         .expect("snapshot")
         .into_inner();
@@ -895,7 +895,7 @@ async fn revoking_a_grant_ends_the_sessions_it_allowed() {
 
     // The kill reaches proxies in the snapshot; the grant is gone from it.
     let signed = PolicySyncClient::new(r.ch.clone())
-        .get_policy_snapshot(GetPolicySnapshotRequest {})
+        .get_policy_snapshot(GetPolicySnapshotRequest::default())
         .await
         .expect("snapshot")
         .into_inner();

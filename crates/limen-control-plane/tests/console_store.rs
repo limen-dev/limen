@@ -702,10 +702,11 @@ async fn a_logout_is_remembered_as_long_as_the_certificate_lives() {
         .execute(&db)
         .await
         .expect("backdate");
-    let remembered = limen_control_plane::db::recent_revoked_logins(&db)
+    let remembered = limen_control_plane::db::restrictions(&db)
         .await
-        .expect("recent");
-    assert_eq!(remembered, ["long-lived"]);
+        .expect("restrictions")
+        .revoked_logins;
+    assert_eq!(remembered, ["long-lived".to_owned()].into());
 }
 
 /// A MongoDB session has no recording; the console lists its commands (their
