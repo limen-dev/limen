@@ -917,16 +917,67 @@ mod tests {
             "_*",
             "?_keyevent@0__:del",
             "[_]*",
+            "__keyspace@0__:secret",
         ] {
             assert!(run(&rules, &["PSUBSCRIBE", pattern]).is_err(), "{pattern}");
         }
-        for ok in ["news", "app:*", "chat.*"] {
+        // "__key" is a whole channel name here, not the start of one.
+        for ok in ["news", "app:*", "chat.*", "__key"] {
             assert!(run(&rules, &["PSUBSCRIBE", ok]).is_ok(), "{ok}");
         }
         assert!(run(&rules, &["SUBSCRIBE", "__keyevent@0__:set"]).is_err());
         assert!(run(&rules, &["SUBSCRIBE", "news"]).is_ok());
         assert!(run(&rules, &["PUBSUB", "CHANNELS"]).is_err());
         assert!(run(&keyed(&[]), &["PSUBSCRIBE", "*"]).is_ok());
+    }
+
+    /// `SORT key BY pattern` and `GET pattern` read keys the check can't list.
+    #[test]
+    fn sort_cannot_read_other_keys_through_a_pattern() {
+        let rules = keyed(&["app:*"]);
+        for word in ["BY", "get"] {
+            let err = run(&rules, &["SORT", "app:1", word, "secret:*"]).expect_err(word);
+            assert!(err.contains("BY or GET"), "{err}");
+        }
+        run(&rules, &["SORT", "app:1"]).expect("its own key");
+        run(&rules, &["SET", "app:1", "by"]).expect("only a value");
+    }
+
+    #[test]
+    fn a_refusal_names_the_command_and_its_subcommand() {
+        let err = run(&keyed(&[]), &["client", "pause", "1"]).expect_err("never allowed");
+        assert_eq!(err, "CLIENT PAUSE is never allowed through Limen");
+        // A command missing its subcommand is read, not a panic.
+        let bare = keyed(&[]).inspect(&args(&["CLIENT"]));
+        assert_eq!((bare.name.as_str(), bare.sub), ("CLIENT", None));
+    }
+
+    #[test]
+    fn one_grant_with_keys_makes_the_key_table_matter() {
+        assert!(keyed(&["app:*"]).restricts_keys());
+        assert!(!keyed(&[]).restricts_keys());
+    }
+
+    #[test]
+    fn a_database_number_is_read_the_way_the_server_reads_it() {
+        for (text, want) in [
+            ("0", Some(0)),
+            ("7", Some(7)),
+            ("10", Some(10)),
+            ("", None),
+            ("+1", None),
+            ("-1", None),
+            ("01", None),
+            ("00", None),
+            ("1x", None),
+            ("4294967296", None),
+        ] {
+            assert_eq!(
+                selected_database(&args(&["SELECT", text])),
+                want,
+                "{text:?}"
+            );
+        }
     }
 
     #[test]
@@ -1012,6 +1063,34 @@ mod tests {
         assert_eq!(
             keys(&["BLMPOP", "0", "1", "q", "LEFT"]),
             Some(vec![b"q".to_vec()])
+        );
+    }
+
+    /// An option the server would refuse, or one of the other command, makes
+    /// the keys unknown rather than shifting where they are read from.
+    #[test]
+    fn stream_reads_accept_only_their_own_options() {
+        let rules = keyed(&["app:*"]);
+        let keys = |words: &[&str]| rules.inspect(&args(words)).keys;
+        let one = Some(vec![b"app:1".to_vec()]);
+        let group = ["XREADGROUP", "GROUP", "g", "c", "NOACK"];
+        assert_eq!(
+            keys(&[&group[..], &["STREAMS", "app:1", ">"]].concat()),
+            one
+        );
+        assert_eq!(keys(&["XREAD", "COUNT", "2", "STREAMS", "app:1", "0"]), one);
+        for bad in [
+            &["XREAD", "GROUP", "g", "c", "STREAMS", "app:1", "0"][..],
+            &["XREAD", "NOACK", "STREAMS", "app:1", "0"],
+            &["XREADGROUP", "OTHER", "g", "c", "STREAMS", "app:1", "0"],
+            &["XREADGROUP", "OTHER", "STREAMS", "app:1", "0"],
+        ] {
+            assert_eq!(keys(bad), None, "{bad:?}");
+        }
+        // Counted keys: what follows them is an option, not a key.
+        assert_eq!(
+            keys(&["ZINTERCARD", "2", "app:1", "app:2", "LIMIT", "1"]),
+            Some(vec![b"app:1".to_vec(), b"app:2".to_vec()])
         );
     }
 
