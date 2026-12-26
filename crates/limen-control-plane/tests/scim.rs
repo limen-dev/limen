@@ -420,6 +420,24 @@ async fn a_name_change_and_an_unknown_person_are_refused() {
 }
 
 #[tokio::test]
+async fn a_deactivation_matches_the_name_in_any_letter_case() {
+    // The record is found and adopted with `lower()`, which folds more than
+    // ASCII, so a PUT naming the person in another case is the same person:
+    // refusing it would leave someone the IdP deactivated still active.
+    let Some(h) = start(true).await else { return };
+    let id = create_user(&h, "Ösa@example.com").await;
+    let (status, user) = scim(
+        &h,
+        "PUT",
+        &format!("/scim/v2/Users/{id}"),
+        Some(json!({ "userName": "ösa@EXAMPLE.com", "active": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{user}");
+    assert_eq!(user["active"], json!(false), "{user}");
+}
+
+#[tokio::test]
 async fn a_delete_removes_the_record_and_audits_it() {
     let Some(h) = start(true).await else { return };
     let id = create_user(&h, "gone@example.com").await;

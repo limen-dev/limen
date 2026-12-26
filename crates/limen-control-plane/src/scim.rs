@@ -520,7 +520,10 @@ async fn replace_user(State(state): State<AppState>, Path(id): Path<String>, bod
         .await?
         .ok_or_else(|| not_found("user"))?;
     let name = clean_username(&v)?;
-    if !name.eq_ignore_ascii_case(&user.username) {
+    // The same comparison `create_user` adopts a login with (`lower()`), or a
+    // deactivation for a name stored in another case is refused and the
+    // person stays active.
+    if !limen_core::identity::same_username(&name, &user.username) {
         return Err(error(
             StatusCode::BAD_REQUEST,
             Some("mutability"),

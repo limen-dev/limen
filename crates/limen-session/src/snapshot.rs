@@ -363,13 +363,10 @@ impl PolicyCache {
                 "older than the snapshot already held".into(),
             ));
         }
-        if let Some(path) = &self.path {
-            let tmp = path.with_extension("tmp");
-            if let Err(e) = std::fs::write(&tmp, signed.encode_to_vec())
-                .and_then(|()| std::fs::rename(&tmp, path))
-            {
-                tracing::warn!(error = %e, "failed to persist policy snapshot");
-            }
+        if let Some(path) = &self.path
+            && let Err(e) = persist(path, &signed.encode_to_vec())
+        {
+            tracing::warn!(error = %e, "failed to persist policy snapshot");
         }
         self.set(snapshot.clone());
         Ok(snapshot)
@@ -405,6 +402,24 @@ impl PolicyCache {
         }
         Ok(snapshot)
     }
+}
+
+/// Replace `path` with `bytes` so that a crash leaves the old file or the
+/// new one, and the new one survives it: an unsynced rename can come back
+/// empty or as the older snapshot, which may predate a lock or a revocation.
+fn persist(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let tmp = path.with_extension("tmp");
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, path)?;
+    #[cfg(unix)]
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

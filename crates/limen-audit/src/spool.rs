@@ -145,6 +145,9 @@ pub struct Spool {
     /// Test hook: make the next fsyncs fail.
     #[cfg(test)]
     fail_sync: Arc<std::sync::atomic::AtomicBool>,
+    /// Test hook: make the next fsyncs panic, so their outcome is unknown.
+    #[cfg(test)]
+    panic_sync: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn segment_name(first: u64) -> String {
@@ -368,6 +371,8 @@ impl Spool {
             broken: watch::channel(None).0,
             #[cfg(test)]
             fail_sync: Arc::default(),
+            #[cfg(test)]
+            panic_sync: Arc::default(),
         };
         Ok(spool)
     }
@@ -439,6 +444,11 @@ impl Spool {
         if self.fail_sync.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(std::io::Error::other("injected fsync failure"));
         }
+        #[cfg(test)]
+        assert!(
+            !self.panic_sync.load(std::sync::atomic::Ordering::SeqCst),
+            "injected fsync panic"
+        );
         file.sync_data()
     }
 
@@ -455,9 +465,13 @@ impl Spool {
             (file, st.next)
         };
         let this = self.clone();
+        // `dirty` is already cleared, so a sync whose outcome is unknown (the
+        // blocking task panicked or was cancelled) must break the spool like
+        // a failed one: otherwise later flushes return early and appends
+        // wait forever for a durable point that never comes.
         let synced = tokio::task::spawn_blocking(move || this.sync(&file))
             .await
-            .map_err(|e| SpoolError::Io(std::io::Error::other(e)))?;
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
         if let Err(e) = synced {
             return Err(self.mark_broken(&e));
         }
@@ -696,6 +710,9 @@ impl Spool {
         f.write_all(upto.to_string().as_bytes())?;
         f.sync_all()?;
         std::fs::rename(&tmp, &path)?;
+        // The rename is durable only once the directory is: without this a
+        // crash can bring back the older offset (and ship the batch again).
+        sync_dir(&self.config.dir.join("offsets"))?;
         st.offsets.insert(consumer.to_owned(), upto);
 
         let min = st.offsets.values().copied().min().unwrap_or(upto);
@@ -1055,6 +1072,30 @@ mod tests {
         spool.start();
         let next = spool.append(b"new").await.expect("append after restart");
         assert!(next >= 1);
+    }
+
+    #[tokio::test]
+    async fn an_fsync_with_an_unknown_outcome_breaks_the_spool_instead_of_hanging() {
+        let dir = tempfile::tempdir().expect("dir");
+        let spool = Spool::open(config(dir.path())).expect("open");
+        spool.start();
+        assert_eq!(spool.append(b"durable").await.expect("append"), 0);
+
+        spool
+            .panic_sync
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let waiting = tokio::time::timeout(Duration::from_secs(5), spool.append(b"unknown"))
+            .await
+            .expect("an append must not wait forever when the fsync task dies");
+        assert!(matches!(waiting, Err(SpoolError::Broken(_))), "{waiting:?}");
+        spool
+            .panic_sync
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(spool.is_broken());
+        assert!(matches!(
+            spool.append(b"after").await,
+            Err(SpoolError::Broken(_))
+        ));
     }
 
     #[tokio::test]
