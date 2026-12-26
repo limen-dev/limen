@@ -265,10 +265,18 @@ async fn attention_items(
             tone: "warn",
         });
     }
-    if auth.is_admin {
-        items.extend(admin_attention(state, overview).await?);
-    }
-    items.extend(approval_attention(state, auth).await?);
+    let (admin, approvals) = tokio::try_join!(
+        async {
+            if auth.is_admin {
+                admin_attention(state, overview).await
+            } else {
+                Ok(Vec::new())
+            }
+        },
+        approval_attention(state, auth),
+    )?;
+    items.extend(admin);
+    items.extend(approvals);
     Ok(items)
 }
 
@@ -403,7 +411,10 @@ async fn approval_attention(
             .map(|v| v.iter().filter(|r| !decidable || r.can_decide).count())
             .map_err(|s| action_error(&s))
         };
-        let waiting = count("approvable", "", true).await?;
+        let (waiting, mine) = tokio::try_join!(
+            count("approvable", "", true),
+            count("mine", "pending", false)
+        )?;
         if waiting > 0 {
             items.push(views::AttentionItem {
                 text: format!(
@@ -414,7 +425,6 @@ async fn approval_attention(
                 tone: "warn",
             });
         }
-        let mine = count("mine", "pending", false).await?;
         if mine > 0 {
             items.push(views::AttentionItem {
                 text: format!(
@@ -567,14 +577,6 @@ pub async fn home(
         limit: 10,
         ..SessionFilter::default()
     };
-    let sessions = match store::list_sessions(&state.db, &filter).await {
-        Ok(rows) => rows
-            .iter()
-            .take(10)
-            .map(|s| SessionView::new(s, &policy))
-            .collect(),
-        Err(e) => return db_error("listing sessions", &e),
-    };
     let mut overview = Stats {
         active_sessions: 0,
         users: 0,
@@ -582,19 +584,17 @@ pub async fn home(
         workers_up: 0,
     };
     if auth.is_admin {
-        let counted = async {
-            let active = store::active_session_count(&state.db).await?;
-            let users = store::list_users(&state.db).await?;
-            let locks = db::active_locks(&state.db).await?;
-            let (components, tunnels) = db::list_components(&state.db).await?;
-            Ok::<_, sqlx::Error>((active, users.len(), locks.len(), components, tunnels))
-        }
-        .await;
+        let counted = tokio::try_join!(
+            store::active_session_count(&state.db),
+            store::user_count(&state.db),
+            db::active_locks(&state.db),
+            db::list_components(&state.db),
+        );
         match counted {
-            Ok((active, users, locked, components, tunnels)) => {
+            Ok((active, users, locks, (components, tunnels))) => {
                 overview.active_sessions = active;
                 overview.users = users;
-                overview.locked = locked;
+                overview.locked = locks.len();
                 overview.workers_up = components
                     .iter()
                     .filter(|c| {
@@ -607,18 +607,25 @@ pub async fn home(
             Err(e) => return db_error("counting for the overview", &e),
         }
     }
-    let attention = match attention_items(&state, &auth, &overview).await {
-        Ok(items) => items,
+    let gathered = tokio::try_join!(
+        async {
+            store::list_sessions(&state.db, &filter)
+                .await
+                .map_err(|e| db_error("listing sessions", &e))
+        },
+        attention_items(&state, &auth, &overview),
+        recent_resources(&state, &auth, &resources),
+        favourites_and_saved(&state, &auth, &resources),
+    );
+    let (sessions, attention, recent, (favourites, saved)) = match gathered {
+        Ok(all) => all,
         Err(r) => return r,
     };
-    let recent = match recent_resources(&state, &auth, &resources).await {
-        Ok(items) => items,
-        Err(r) => return r,
-    };
-    let (favourites, saved) = match favourites_and_saved(&state, &auth, &resources).await {
-        Ok(p) => p,
-        Err(r) => return r,
-    };
+    let sessions = sessions
+        .iter()
+        .take(10)
+        .map(|s| SessionView::new(s, &policy))
+        .collect();
     html(
         Home {
             chrome: chrome(&state, &auth, "home"),
@@ -722,45 +729,46 @@ fn label_filters(raw: Option<&str>) -> Vec<String> {
 /// own last use. Filters and sorting come after this, so they can't reveal anything.
 async fn resource_rows(state: &AppState, auth: &Auth) -> Result<Vec<ResourceRow>, Response> {
     let loaded = state.policy.current();
-    let (components, tunnels) = if auth.is_admin {
-        match db::list_components(&state.db).await {
-            Ok(pair) => pair,
-            Err(e) => return Err(db_error("listing components", &e)),
-        }
-    } else {
-        (Vec::new(), Vec::new())
-    };
-    // Admins see everyone's sessions; anyone else only learns when they last used a resource.
-    let activity = match store::resource_activity(
-        &state.db,
-        (!auth.is_admin).then_some(auth.username.as_str()),
-    )
-    .await
-    {
-        Ok(a) => a,
-        Err(e) => return Err(db_error("counting sessions per resource", &e)),
-    };
-    // What went wrong in the last day is audit data: admins only.
-    let errors = if auth.is_admin {
-        store::resource_errors(&state.db)
+    let ((components, tunnels), activity, errors, accessible, favourites) = tokio::try_join!(
+        async {
+            if !auth.is_admin {
+                return Ok((Vec::new(), Vec::new()));
+            }
+            db::list_components(&state.db)
+                .await
+                .map_err(|e| db_error("listing components", &e))
+        },
+        // Admins see everyone's sessions; anyone else only learns when they last used a resource.
+        async {
+            store::resource_activity(
+                &state.db,
+                (!auth.is_admin).then_some(auth.username.as_str()),
+            )
             .await
-            .map_err(|e| db_error("counting errors per resource", &e))?
-    } else {
-        std::collections::HashMap::new()
-    };
-    // Admins see every resource; everyone else only what their roles allow.
-    let accessible = match reachable_for(state, auth).await {
-        Ok(r) => r,
-        Err(r) => return Err(r),
-    };
-    let favourite_names: std::collections::HashSet<String> =
-        store::list_favourites(&state.db, &auth.username)
-            .await
-            .map_err(|e| db_error("reading your favourites", &e))?
-            .into_iter()
-            .filter(|p| p.kind == "resource")
-            .map(|p| p.target)
-            .collect();
+            .map_err(|e| db_error("counting sessions per resource", &e))
+        },
+        // What went wrong in the last day is audit data: admins only.
+        async {
+            if !auth.is_admin {
+                return Ok(std::collections::HashMap::new());
+            }
+            store::resource_errors(&state.db)
+                .await
+                .map_err(|e| db_error("counting errors per resource", &e))
+        },
+        // Admins see every resource; everyone else only what their roles allow.
+        reachable_for(state, auth),
+        async {
+            store::list_favourites(&state.db, &auth.username)
+                .await
+                .map_err(|e| db_error("reading your favourites", &e))
+        },
+    )?;
+    let favourite_names: std::collections::HashSet<String> = favourites
+        .into_iter()
+        .filter(|p| p.kind == "resource")
+        .map(|p| p.target)
+        .collect();
     let mut rows: Vec<ResourceRow> = Vec::new();
     for doc in loaded.policy.documents() {
         let Document::Resource(r) = doc else { continue };
@@ -1237,15 +1245,17 @@ pub async fn resource_detail(
     let Some(r) = loaded.policy.resource(&name) else {
         return not_found();
     };
-    let accessible = match reachable_for(&state, &auth).await {
-        Ok(r) => r,
+    let asked = tokio::try_join!(reachable_for(&state, &auth), async {
+        crate::access::requestable_for(&state, &auth.username, &auth.roles)
+            .await
+            .map_err(|e| db_error("reading groups", &e))
+    });
+    let (accessible, requestable) = match asked {
+        Ok(both) => both,
         Err(r) => return r,
     };
     let mine = accessible.iter().find(|a| a.name == name);
-    let may_ask = match crate::access::requestable_for(&state, &auth.username, &auth.roles).await {
-        Ok(v) => v.into_iter().any(|r| r.name == name),
-        Err(e) => return db_error("reading groups", &e),
-    };
+    let may_ask = requestable.into_iter().any(|r| r.name == name);
     if !auth.reads_record() && mine.is_none() && !may_ask {
         return not_found();
     }
@@ -1268,69 +1278,78 @@ pub async fn resource_detail(
         limit: i64::try_from(shown).unwrap_or(10),
         ..SessionFilter::default()
     };
-    let sessions = match store::list_sessions(&state.db, &filter).await {
-        Ok(rows) => rows
-            .iter()
-            .take(shown)
-            .map(|s| SessionView::new(s, &loaded.policy))
-            .collect(),
-        Err(e) => return db_error("listing a resource's sessions", &e),
-    };
-    let last_used = match store::resource_activity(&state.db, own.as_deref()).await {
-        Ok(a) => a
-            .get(&name)
-            .and_then(|a| a.last_started)
-            .map(views::Stamp::of),
-        Err(e) => return db_error("reading a resource's activity", &e),
-    };
-    let live = match live_sessions(&state, &auth, &name).await {
-        Ok(v) => v,
-        Err(r) => return r,
-    };
-    let workers = if auth.is_admin {
-        let (components, tunnels) = match db::list_components(&state.db).await {
-            Ok(pair) => pair,
-            Err(e) => return db_error("listing components", &e),
-        };
-        matching_workers(&components, &tunnels, &r.spec.worker_selector)
-    } else {
-        Vec::new()
-    };
-    let health = auth.is_admin.then(|| views::Health::of(&workers));
-    let errors = if auth.is_admin {
-        match error_parts(&state, &name).await {
-            Ok(parts) => parts,
+    // The viewer may see the page from here on; what it shows is read at once.
+    let gathered = tokio::try_join!(
+        async {
+            store::list_sessions(&state.db, &filter)
+                .await
+                .map_err(|e| db_error("listing a resource's sessions", &e))
+        },
+        async {
+            store::resource_last_used(&state.db, &name, own.as_deref())
+                .await
+                .map_err(|e| db_error("reading a resource's activity", &e))
+        },
+        live_sessions(&state, &auth, &name),
+        async {
+            if !auth.is_admin {
+                return Ok(Vec::new());
+            }
+            let (components, tunnels) = db::list_components(&state.db)
+                .await
+                .map_err(|e| db_error("listing components", &e))?;
+            Ok(matching_workers(
+                &components,
+                &tunnels,
+                &r.spec.worker_selector,
+            ))
+        },
+        async {
+            if auth.is_admin {
+                error_parts(&state, &name).await
+            } else {
+                Ok(Vec::new())
+            }
+        },
+        async {
+            match mine {
+                Some(_) => command_builder(&state, &auth, kind, &name, &tab_query).await,
+                None => Ok(None),
+            }
+        },
+        async {
+            store::list_favourites(&state.db, &auth.username)
+                .await
+                .map_err(|e| db_error("reading your favourites", &e))
+        },
+        setup_facts(&state, &auth, &name),
+    );
+    let (sessions, last_used, live, workers, errors, builder, favourites, (test, editable)) =
+        match gathered {
+            Ok(all) => all,
             Err(r) => return r,
-        }
-    } else {
-        Vec::new()
-    };
+        };
+    let sessions = sessions
+        .iter()
+        .take(shown)
+        .map(|s| SessionView::new(s, &loaded.policy))
+        .collect();
+    let last_used = last_used.map(views::Stamp::of);
+    let health = auth.is_admin.then(|| views::Health::of(&workers));
+    let starred = favourites
+        .iter()
+        .any(|p| p.kind == "resource" && p.target == name);
     let who_can = if auth.reads_record() && tab == "access" {
         who_can_rows(&loaded.policy, &name)
     } else {
         Vec::new()
     };
     let principals = mine.map(|m| m.principals.clone()).unwrap_or_default();
-    let builder = match mine {
-        Some(_) => match command_builder(&state, &auth, kind, &name, &tab_query).await {
-            Ok(b) => b,
-            Err(r) => return r,
-        },
-        None => None,
-    };
-    let starred = match store::list_favourites(&state.db, &auth.username).await {
-        Ok(p) => p.iter().any(|p| p.kind == "resource" && p.target == name),
-        Err(e) => return db_error("reading your favourites", &e),
-    };
     let encoded = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
     let here = tabs
         .iter()
         .find(|t| t.current)
         .map_or_else(String::new, |t| t.href.clone());
-    let (test, editable) = match setup_facts(&state, &auth, &name).await {
-        Ok(facts) => facts,
-        Err(r) => return r,
-    };
     html(
         ResourcePage {
             notice: tab_query
@@ -1605,8 +1624,18 @@ pub async fn session_detail(
         Ok(row) => {
             let mut s = SessionView::new(&row, &state.policy.current().policy);
             // Names beside the ids, for the components that have one.
-            s.proxy = with_name(&state, row.proxy_id.as_deref(), s.proxy).await;
-            s.worker = with_name(&state, row.worker_id.as_deref(), s.worker).await;
+            (s.proxy, s.worker) = tokio::join!(
+                with_name(
+                    &state,
+                    row.proxy_id.as_deref(),
+                    std::mem::take(&mut s.proxy)
+                ),
+                with_name(
+                    &state,
+                    row.worker_id.as_deref(),
+                    std::mem::take(&mut s.worker)
+                ),
+            );
             // Best effort: the page still renders without the statements.
             let (requests, request_total, request_problems) = if s.is_kubectl {
                 let filter = store::KubeFilter {
@@ -3717,11 +3746,16 @@ pub async fn audit(
         to,
     };
     let offset = q.offset.unwrap_or(0).max(0);
-    let mut rows = match store::list_events(&state.db, &filter, PAGE_SIZE, offset).await {
+    let (rows, kinds, suggest) = tokio::join!(
+        store::list_events(&state.db, &filter, PAGE_SIZE, offset),
+        store::event_kinds(&state.db),
+        store::suggestions(&state.db, None),
+    );
+    let mut rows = match rows {
         Ok(rows) => rows,
         Err(e) => return db_error("listing audit events", &e),
     };
-    let kinds = store::event_kinds(&state.db).await.unwrap_or_default();
+    let kinds = kinds.unwrap_or_default();
     let has_more = i64::try_from(rows.len()).is_ok_and(|n| n > PAGE_SIZE);
     rows.truncate(usize::try_from(PAGE_SIZE).unwrap_or(50));
     let link = |offset: i64| {
@@ -3750,7 +3784,7 @@ pub async fn audit(
             },
             chips: chips("/console/audit", &applied),
             presets: presets("/console/audit", &applied),
-            suggest: store::suggestions(&state.db, None).await,
+            suggest,
             more_open: !from_text.is_empty() || !to_text.is_empty(),
             clear: "/console/audit".to_owned(),
             problems,

@@ -475,9 +475,30 @@ impl FromRequestParts<AppState> for Auth {
             })?
             .ok_or_else(to_login)?;
         // A lock ends browser sessions at once.
-        let locked = crate::db::is_locked(&state.db, &session.username)
-            .await
-            .unwrap_or(true);
+        let is_admin = session.roles.iter().any(|r| r == ADMIN_ROLE);
+        let is_auditor = session.roles.iter().any(|r| r == AUDITOR_ROLE);
+        // Every page asks these, so they are asked at once.
+        let (locked, (sees_access, sees_reviews, approves), clouds_waiting) = tokio::join!(
+            crate::db::is_locked(&state.db, &session.username),
+            async {
+                if is_admin || is_auditor {
+                    (true, true, false)
+                } else {
+                    store::menu_pages(state, &session.username).await
+                }
+            },
+            // A number in the menu, so a failure to count only leaves it out.
+            async {
+                if is_admin {
+                    crate::discovery::counts(&state.db)
+                        .await
+                        .map_or(0, |c| c.values().map(|(_, waiting)| waiting).sum())
+                } else {
+                    0
+                }
+            },
+        );
+        let locked = locked.unwrap_or(true);
         if locked {
             let _ = store::delete_console_session(&state.db, &token_hash).await;
             return Err(views::error_page(
@@ -487,21 +508,6 @@ impl FromRequestParts<AppState> for Auth {
             ));
         }
         let addr = parts.extensions.get::<ClientAddr>().and_then(|a| a.0);
-        let is_admin = session.roles.iter().any(|r| r == ADMIN_ROLE);
-        let is_auditor = session.roles.iter().any(|r| r == AUDITOR_ROLE);
-        let (sees_access, sees_reviews, approves) = if is_admin || is_auditor {
-            (true, true, false)
-        } else {
-            store::menu_pages(state, &session.username).await
-        };
-        // A number in the menu, so a failure to count only leaves it out.
-        let clouds_waiting = if is_admin {
-            crate::discovery::counts(&state.db)
-                .await
-                .map_or(0, |c| c.values().map(|(_, waiting)| waiting).sum())
-        } else {
-            0
-        };
         Ok(Auth {
             is_admin,
             clouds_waiting,
