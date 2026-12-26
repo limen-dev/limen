@@ -352,7 +352,8 @@ impl Rules {
         let mut keys = Vec::new();
         while i <= last {
             keys.push(args.get(usize::try_from(i).ok()?)?.clone());
-            i += step;
+            // The target chose `step`: a sum past the end is no layout we can read.
+            i = i.checked_add(step)?;
         }
         Some(keys)
     }
@@ -682,6 +683,28 @@ mod tests {
             keys: owned(keys),
             databases: Vec::new(),
         }
+    }
+
+    /// Found by the `redis_rules` fuzz target: the key positions are the
+    /// target's own reply, so adding them up must not overflow.
+    #[test]
+    fn a_key_step_that_overflows_makes_the_keys_unknown() {
+        let table = Value::Array(vec![Value::Array(vec![
+            Value::Bulk(b"get".to_vec()),
+            Value::Integer(-2),
+            Value::Array(vec![]),
+            Value::Integer(1),
+            Value::Integer(-1),
+            Value::Integer(i64::MAX),
+        ])]);
+        let specs = KeySpecs::from_command_info(&table).expect("one command");
+        let rules = Rules::new(vec![grant(&[], &[], &["app:*"])], specs);
+        let get = args(&["GET", "app:1"]);
+        let insp = rules.inspect(&get);
+        assert_eq!(insp.keys, None);
+        rules
+            .check(&get, &insp, 0)
+            .expect_err("a role held to some keys is refused when they are unknown");
     }
 
     /// A tiny `COMMAND INFO`.
