@@ -1,6 +1,6 @@
 # CI runners and which jobs run
 
-CI for `limen-dev/limen` runs on GitHub-hosted runners. Workflows (`.github/workflows/`): `ci.yml`, `rust.yml`, `audit.yml`, `secret-scan.yml`, `infra.yml`, `workflows.yml`, `website.yml`, `browser-tests.yml` and `release.yml`.
+CI for `limen-dev/limen` runs on GitHub-hosted runners. Workflows (`.github/workflows/`): `ci.yml`, `rust.yml`, `audit.yml`, `secret-scan.yml`, `infra.yml`, `workflows.yml`, `website.yml`, `browser-tests.yml`, `fuzz.yml`, `mutants.yml` and `release.yml`.
 
 ## What runs for a change
 
@@ -10,7 +10,9 @@ Each of `rust.yml`, `audit.yml`, `infra.yml`, `workflows.yml`, `website.yml` and
 
 | Workflow | Starts when these change | Jobs |
 |---|---|---|
-| `rust.yml` | Anything except docs, `website/`, `demos/`, `assets/`, Terraform, dashboards, `*.md` and the other workflows (new directories are tested by default; `examples/` counts because policy tests read it) | Lint (fmt, clippy, image versions), then tests (Linux x86_64 and arm64; macOS except on pull requests) and container images |
+| `rust.yml` | Anything except docs, `website/`, `demos/`, `assets/`, Terraform, dashboards, `*.md` and the other workflows (new directories are tested by default; `examples/` counts because policy tests read it) | Lint (fmt, clippy, image versions), then tests (Linux x86_64 and arm64; macOS except on pull requests) and container images. The fuzz targets are type-checked too |
+| `fuzz.yml` | Sundays 04:23 UTC or by hand, never on a pull request | One job per fuzz target ([fuzz/README.md](../../fuzz/README.md)), each starting from the corpus the last run kept |
+| `mutants.yml` | Sundays 05:41 UTC or by hand, never on a pull request | [Mutation testing](mutation-testing.md) of the access rules, in eight parts |
 | `audit.yml` | `Cargo.toml`, `Cargo.lock`, `deny.toml`, `mise.toml`, the workflow itself; and weekdays 05:17 UTC, since advisories appear without a commit | cargo-deny, cargo-audit |
 | `secret-scan.yml` | Every push to `main` and every pull request (no path filter: a secret can be in any file) | gitleaks over the whole git history. Reviewed false positives are in `.gitleaksignore` |
 | `infra.yml` | `deploy/terraform/`, `deploy/helm/`, `deploy/grafana/`, dev-users files, `crates/` (dashboards are generated from metric names), the workflow itself | Terraform fmt and validate, Helm lint and schema check, dashboards, dev-users check |
@@ -26,7 +28,7 @@ In `rust.yml`, the slow test and image jobs start only after lint passes, so a f
 
 | Runner | Jobs |
 |---|---|
-| `ubuntu-24.04` | Lint, buf, Linux x86_64 tests, container images, audit, infra, actionlint, website build and browser matrix |
+| `ubuntu-24.04` | Fuzzing, mutation testing, lint, buf, Linux x86_64 tests, container images, audit, infra, actionlint, website build and browser matrix |
 | `ubuntu-24.04-arm` | Linux arm64 tests |
 | `macos-latest` | macOS unit tests |
 

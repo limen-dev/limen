@@ -20,6 +20,9 @@
 deploy/terraform/modules/*/.terraform.lock.hcl
 deploy/compose/.state/
 
+# cargo-mutants
+/mutants.out*/
+
 # cargo-fuzz
 /fuzz/target
 /fuzz/corpus

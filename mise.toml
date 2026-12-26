@@ -6,6 +6,8 @@ rust = { version = "1.99.0", components = "rustfmt,clippy" }
 protoc = "36.2"
 cargo-deny = "0.20.2"
 "cargo:cargo-audit" = "0.22.2"
+# Mutation testing of the access rules (docs/runbooks/mutation-testing.md)
+"cargo:cargo-mutants" = "27.1.0"
 actionlint = "1.7.12"
 shellcheck = "0.11.0"
 # Secret scan of the working tree and the whole git history (.gitleaksignore, secret-scan.yml)
@@ -76,6 +78,11 @@ run = [
 [tasks.test]
 description = "Run the workspace tests. Integration tests need the stack's postgres, kms and s3 services (see CONTRIBUTING.md)"
 run = "cargo test --workspace --all-features --locked"
+
+[tasks.mutants]
+description = "Break the access rules one expression at a time and check a test fails (.cargo/mutants.toml); e.g. -- --in-diff change.diff"
+raw = true
+run = "cargo mutants --colors never"
 
 [tasks.load-test]
 description = "Start the scale stack and load it with SSH sessions while replicas are stopped and killed; 45 minutes, or e.g. -- --minutes 10"
