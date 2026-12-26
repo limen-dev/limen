@@ -46,7 +46,7 @@ pub async fn connect(
                         Ok(mut upstream) => {
                             let mut local = local;
                             if let Err(error) =
-                                tokio::io::copy_bidirectional(&mut local, &mut upstream).await
+                                crate::api::pipe(&mut local, &mut upstream).await
                             {
                                 tracing::warn!(%error, resource = %resource, "TCP forwarding session ended with an I/O error");
                             }

@@ -343,7 +343,7 @@ impl Session {
             bail!("{}", response.error);
         }
         let mut local = local;
-        let _ = tokio::io::copy_bidirectional(&mut local, &mut tls).await;
+        let _ = crate::api::pipe(&mut local, &mut tls).await;
         Ok(())
     }
 }

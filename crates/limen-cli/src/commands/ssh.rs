@@ -212,14 +212,11 @@ pub(crate) async fn open_session_in(
     let proxy_addr = api::resolve_server(proxy)?;
     let profile = Profile::load(&proxy_addr)?
         .with_context(|| format!("not logged in to {proxy_addr}; run `limen login`"))?;
-    let tls_config = api::tls_config(&proxy_addr, Some(profile.identity()?), &[alpn])?;
-    let mut tls = limen_tunnel::connect::dial(
-        &proxy_addr,
-        api::server_name(&proxy_addr)?,
-        std::sync::Arc::new(tls_config),
-    )
-    .await
-    .with_context(|| format!("connecting to {proxy_addr}"))?;
+    let tls_config = api::session_tls(&proxy_addr, &profile, alpn)?;
+    let mut tls =
+        limen_tunnel::connect::dial(&proxy_addr, api::server_name(&proxy_addr)?, tls_config)
+            .await
+            .with_context(|| format!("connecting to {proxy_addr}"))?;
     write_message(
         &mut tls,
         &SessionRequest {
@@ -258,13 +255,12 @@ pub async fn ssh_proxy(proxy: Option<&str>, login: &str, host: &str) -> anyhow::
     let tls = open_session(proxy, limen_tunnel::alpn::SSH, resource, login).await?;
     let (mut from_proxy, mut to_proxy) = tokio::io::split(tls);
     let upload = async {
-        let _ = tokio::io::copy(&mut tokio::io::stdin(), &mut to_proxy).await;
+        let _ = api::copy(&mut tokio::io::stdin(), &mut to_proxy).await;
         let _ = tokio::io::AsyncWriteExt::shutdown(&mut to_proxy).await;
     };
     let download = async {
         let mut stdout = tokio::io::stdout();
-        let _ = tokio::io::copy(&mut from_proxy, &mut stdout).await;
-        let _ = tokio::io::AsyncWriteExt::flush(&mut stdout).await;
+        let _ = api::copy(&mut from_proxy, &mut stdout).await;
     };
     // When the proxy side closes, the session is over.
     tokio::select! {
