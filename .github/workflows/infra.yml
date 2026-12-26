@@ -25,6 +25,11 @@ on:
   # Pull requests run through ci.yml, which reads the paths above.
   # Called by release.yml, which tests the exact commit before building anything.
   workflow_call:
+    inputs:
+      ref:
+        description: Commit to check out (release.yml passes the one it releases; empty means the run's own)
+        type: string
+        default: ""
   # A manual run ignores the path filter.
   workflow_dispatch:
 
@@ -47,6 +52,7 @@ jobs:
       - name: Check out the commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - name: Install Terraform
