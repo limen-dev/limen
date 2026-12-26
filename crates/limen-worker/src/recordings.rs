@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use limen_proto::v1::RecordingChunk;
 use limen_proto::v1::audit_ingest_client::AuditIngestClient;
+use limen_tunnel::connect::TracedChannel;
 use tokio::io::AsyncReadExt;
 use tokio::sync::watch;
 
@@ -67,8 +68,10 @@ pub(crate) async fn upload_loop(worker: Worker, mut shutdown: watch::Receiver<bo
 }
 
 async fn upload_finished(worker: &Worker) {
+    // One connection for the whole pass, dialled only if there is something to send.
+    let mut channel = None;
     for path in finished(&worker.recordings_dir()) {
-        match upload(worker, &path).await {
+        match upload(worker, &mut channel, &path).await {
             Ok(uri) => {
                 tracing::info!(recording = %path.display(), %uri, "recording uploaded");
                 if let Err(e) = tokio::fs::remove_file(&path).await {
@@ -122,7 +125,11 @@ fn refused(e: &anyhow::Error) -> bool {
     }
 }
 
-async fn upload(worker: &Worker, path: &Path) -> anyhow::Result<String> {
+async fn upload(
+    worker: &Worker,
+    channel: &mut Option<TracedChannel>,
+    path: &Path,
+) -> anyhow::Result<String> {
     let name = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -131,9 +138,15 @@ async fn upload(worker: &Worker, path: &Path) -> anyhow::Result<String> {
         Some(id) => (id.to_owned(), true),
         None => (name.to_owned(), false),
     };
-    let sha = sha256_file(path)?;
+    let hashed = path.to_owned();
+    // Up to 2 GiB to read: not on a thread that serves sessions.
+    let sha = tokio::task::spawn_blocking(move || sha256_file(&hashed)).await??;
     let file = tokio::fs::File::open(path).await?;
-    let response = AuditIngestClient::new(worker.control_plane()?)
+    let channel = match channel {
+        Some(channel) => channel.clone(),
+        None => channel.insert(worker.control_plane_bulk()?).clone(),
+    };
+    let response = AuditIngestClient::new(channel)
         .upload_recording(chunks(file, session_id, sha, incomplete))
         .await?;
     Ok(response.into_inner().uri)
@@ -158,7 +171,7 @@ fn chunks(
                 Ok(0) => Some((
                     RecordingChunk {
                         session_id,
-                        data: Vec::new(),
+                        data: Vec::new().into(),
                         sha256: sha,
                         incomplete,
                     },
@@ -169,7 +182,7 @@ fn chunks(
                     Some((
                         RecordingChunk {
                             session_id,
-                            data: buf,
+                            data: buf.into(),
                             sha256: String::new(),
                             incomplete: false,
                         },

@@ -69,6 +69,10 @@ message PolicySnapshot {
   repeated AccessGrant grants = 8;
   // Roles an access review took away from a user for a while (ADR-0029).
   repeated AccessDeny denies = 9;
+  // SHA-256 of the policy documents this snapshot is about. With an empty
+  // `documents_json` (which is never valid JSON), they are the ones the caller
+  // said it holds; it uses its copy only if the copy has this digest.
+  bytes documents_sha256 = 10;
 }
 
 // A role a user holds on one resource for a limited time because an access
@@ -121,7 +125,12 @@ service PolicySync {
   rpc GetServerVersion(GetServerVersionRequest) returns (GetServerVersionResponse);
 }
 
-message GetPolicySnapshotRequest {}
+message GetPolicySnapshotRequest {
+  // SHA-256 of the `documents_json` the caller already holds, if any. When it
+  // is still current, the snapshot leaves the documents out. A control plane
+  // from before this field sends them always.
+  bytes held_documents_sha256 = 1;
+}
 
 message GetServerVersionRequest {}
 

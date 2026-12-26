@@ -8,6 +8,7 @@ use std::time::Duration;
 use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 use limen_audit::Emitter;
 use limen_policy::Policy;
+use limen_session::snapshot::Documents;
 use time::OffsetDateTime;
 use tonic::Status;
 
@@ -120,6 +121,8 @@ struct Layers {
     base: Arc<LoadedPolicy>,
     overlay: Arc<Vec<limen_policy::model::ResourceDoc>>,
     effective: Arc<LoadedPolicy>,
+    /// `effective` as proxies and workers get it, made when first asked for.
+    documents: Arc<std::sync::OnceLock<Arc<Documents>>>,
 }
 
 impl Layers {
@@ -143,6 +146,7 @@ impl Layers {
             base,
             overlay,
             effective,
+            documents: Arc::default(),
         }
     }
 }
@@ -170,6 +174,26 @@ impl PolicyStore {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .effective,
         )
+    }
+
+    /// [`PolicyStore::current`], and its documents ready to be sent in a
+    /// snapshot. They are serialised once per policy: every proxy and worker
+    /// asks every few seconds.
+    pub fn current_documents(
+        &self,
+    ) -> Result<(Arc<LoadedPolicy>, Arc<Documents>), limen_session::SessionError> {
+        let (loaded, cell) = {
+            let layers = self
+                .0
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (Arc::clone(&layers.effective), Arc::clone(&layers.documents))
+        };
+        if let Some(documents) = cell.get() {
+            return Ok((loaded, Arc::clone(documents)));
+        }
+        let documents = Arc::new(Documents::new(&loaded.policy)?);
+        Ok((loaded, Arc::clone(cell.get_or_init(|| documents))))
     }
 
     /// `policy` plus the accepted discovered resources, as [`PolicyStore::current`]

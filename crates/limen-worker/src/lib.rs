@@ -23,8 +23,8 @@ pub mod ssh;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
@@ -37,7 +37,9 @@ use limen_core::backoff::Backoff;
 use limen_core::secret::Secret;
 use limen_proto::v1::worker_tunnel_server::{WorkerTunnel, WorkerTunnelServer};
 use limen_proto::v1::{PingRequest, PingResponse, TunnelFrame};
-use limen_tunnel::connect::{SharedClientConfig, channel, dial, retry_if_went_away};
+use limen_tunnel::connect::{
+    Keepalive, SharedClientConfig, TracedChannel, channel, channel_with, dial, retry_if_went_away,
+};
 use limen_tunnel::serve::{H2Settings, serve_h2_until};
 use limen_tunnel::tls::client_config;
 use limen_tunnel::{PeerInfo, alpn};
@@ -272,6 +274,22 @@ fn parse_duration(s: &str) -> Result<Duration, String> {
     limen_core::duration::parse_short(s)
 }
 
+/// The shared connection to the control plane, and what it was built from.
+#[derive(Debug, Clone)]
+struct CpLink {
+    creds: Arc<ComponentCredentials>,
+    tls: SharedClientConfig,
+    channel: TracedChannel,
+}
+
+/// Opening an SSH session waits on this connection, so a proxy that vanished
+/// without closing it must be noticed soon: the next call then redials and
+/// reaches another one.
+const CP_KEEPALIVE: Keepalive = Keepalive {
+    interval: Duration::from_secs(5),
+    timeout: Duration::from_secs(15),
+};
+
 /// Shared worker state.
 #[derive(Debug, Clone)]
 pub struct Worker {
@@ -297,6 +315,8 @@ pub struct Worker {
     /// The cluster this worker serves, if it is a kube worker (ADR-0038).
     pub(crate) kube: Option<Arc<kube::Upstream>>,
     audit_spool: limen_audit::spool::Spool,
+    /// The connection calls to the control plane share.
+    cp_link: Arc<Mutex<Option<CpLink>>>,
     /// Output of live SSH sessions, for the people watching them (ADR-0030).
     pub(crate) live: Arc<live::Hub>,
 }
@@ -395,6 +415,7 @@ impl Worker {
                 logins: Arc::default(),
                 kube,
                 audit_spool,
+                cp_link: Arc::default(),
                 live: live::Hub::new(),
             },
             tx,
@@ -480,12 +501,11 @@ impl Worker {
 
     /// Fetch the policy from the control plane once.
     pub async fn fetch_policy_once(&self) -> anyhow::Result<i64> {
-        let mut client =
-            limen_proto::v1::policy_sync_client::PolicySyncClient::new(self.control_plane()?);
-        let signed = client
-            .get_policy_snapshot(limen_proto::v1::GetPolicySnapshotRequest {})
-            .await?
-            .into_inner();
+        let channel = self.control_plane()?;
+        let signed = retry_if_went_away("policy snapshot", || {
+            limen_component::policy::snapshot(channel.clone(), self.policy.held_documents())
+        })
+        .await?;
         let snapshot = self
             .policy
             .update(&signed, &self.credentials().internal_ca()?)?;
@@ -520,8 +540,6 @@ impl Worker {
         Arc::clone(&self.creds.borrow())
     }
 
-    /// A channel to the control plane through the proxy, presenting this
-    /// worker's certificate (which the proxy forwards).
     /// The control plane's version, asked through this worker's proxy (what the upgrade gate
     /// asks, ADR-0045).
     pub async fn control_plane_version(&self) -> Result<String, tonic::Code> {
@@ -531,18 +549,53 @@ impl Worker {
         .await
     }
 
-    pub(crate) fn control_plane(&self) -> anyhow::Result<limen_tunnel::connect::TracedChannel> {
-        let creds = self.credentials();
-        let tls = client_config(
-            &[creds.internal_ca()?],
-            Some(creds.tls_identity()?),
-            API_ALPN,
-        )?;
+    /// The channel to the control plane through the proxy, presenting this
+    /// worker's certificate (which the proxy forwards). Every call shares one
+    /// connection, so an audit batch or an SSH certificate costs a round trip
+    /// and not a TLS handshake. It redials by itself when the proxy closes it,
+    /// and is replaced when the certificate is renewed.
+    pub(crate) fn control_plane(&self) -> anyhow::Result<TracedChannel> {
+        Ok(self.cp_link()?.channel)
+    }
+
+    /// A connection of its own for a bulk transfer (a recording), so that it
+    /// doesn't delay the calls sessions wait for.
+    pub(crate) fn control_plane_bulk(&self) -> anyhow::Result<TracedChannel> {
         Ok(channel(
             &self.config.proxy_addr,
             &self.config.proxy_name,
-            SharedClientConfig::new(tls),
+            self.cp_link()?.tls,
         ))
+    }
+
+    fn cp_link(&self) -> anyhow::Result<CpLink> {
+        let creds = self.credentials();
+        let mut link = self
+            .cp_link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(link) = link.as_ref()
+            && Arc::ptr_eq(&link.creds, &creds)
+        {
+            return Ok(link.clone());
+        }
+        let tls = SharedClientConfig::new(client_config(
+            &[creds.internal_ca()?],
+            Some(creds.tls_identity()?),
+            API_ALPN,
+        )?);
+        let new = CpLink {
+            channel: channel_with(
+                &self.config.proxy_addr,
+                &self.config.proxy_name,
+                tls.clone(),
+                CP_KEEPALIVE,
+            ),
+            creds,
+            tls,
+        };
+        *link = Some(new.clone());
+        Ok(new)
     }
 
     pub(crate) fn recordings_dir(&self) -> PathBuf {
@@ -707,25 +760,7 @@ async fn policy_refresh(worker: Worker, mut shutdown: watch::Receiver<bool>) {
             _ = tick.tick() => {}
             _ = shutdown.changed() => return,
         }
-        let result = async {
-            let channel = worker.control_plane()?;
-            let signed = retry_if_went_away("policy snapshot", || {
-                let mut client =
-                    limen_proto::v1::policy_sync_client::PolicySyncClient::new(channel.clone());
-                async move {
-                    client
-                        .get_policy_snapshot(limen_proto::v1::GetPolicySnapshotRequest {})
-                        .await
-                }
-            })
-            .await?
-            .into_inner();
-            let snapshot = worker
-                .policy
-                .update(&signed, &worker.credentials().internal_ca()?)?;
-            anyhow::Ok(snapshot.version)
-        }
-        .await;
+        let result = worker.fetch_policy_once().await;
         if let Err(e) = result {
             let age = worker
                 .policy
@@ -808,7 +843,7 @@ impl WorkerTunnel for TunnelService {
                 )));
             }
         };
-        session::open(self.0.clone(), slot, request.into_inner()).await
+        Box::pin(session::open(self.0.clone(), slot, request.into_inner())).await
     }
 
     async fn ping(&self, _request: Request<PingRequest>) -> Result<Response<PingResponse>, Status> {

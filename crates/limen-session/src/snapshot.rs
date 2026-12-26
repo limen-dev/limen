@@ -3,7 +3,7 @@
 //! answered; past the grace period, decisions fail closed (ADR-0011).
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -25,6 +25,35 @@ pub struct Snapshot {
     pub issued_at: OffsetDateTime,
     pub policy: Arc<Policy>,
     pub restrictions: Arc<Restrictions>,
+    /// Digest of the documents `policy` was built from.
+    pub documents_sha256: DocumentsDigest,
+}
+
+/// SHA-256 of a policy's documents as they are sent.
+pub type DocumentsDigest = [u8; 32];
+
+fn digest(documents_json: &str) -> DocumentsDigest {
+    let hash = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, documents_json.as_bytes());
+    let mut out = [0; 32];
+    out.copy_from_slice(hash.as_ref());
+    out
+}
+
+/// A policy's documents ready to be sent, so that a control plane serialises
+/// them once per policy and not once per refresh of every proxy and worker.
+#[derive(Debug, Clone)]
+pub struct Documents {
+    json: String,
+    sha256: DocumentsDigest,
+}
+
+impl Documents {
+    pub fn new(policy: &Policy) -> Result<Self, SessionError> {
+        let json = serde_json::to_string(&policy.snapshot_documents())
+            .map_err(|e| SessionError::Malformed(e.to_string()))?;
+        let sha256 = digest(&json);
+        Ok(Self { json, sha256 })
+    }
 }
 
 impl Snapshot {
@@ -187,6 +216,7 @@ impl Restrictions {
     }
 }
 
+/// Sign a complete snapshot of `policy`.
 pub fn sign(
     signer: &EnvelopeSigner,
     version: i64,
@@ -194,8 +224,32 @@ pub fn sign(
     restrictions: &Restrictions,
     issued_at: OffsetDateTime,
 ) -> Result<Signed, SessionError> {
-    let documents_json = serde_json::to_string(&policy.snapshot_documents())
-        .map_err(|e| SessionError::Malformed(e.to_string()))?;
+    sign_for(
+        signer,
+        version,
+        &Documents::new(policy)?,
+        restrictions,
+        issued_at,
+        &[],
+    )
+}
+
+/// Sign a snapshot for a caller that holds the documents with digest `held`
+/// (empty: none). It gets the documents only if they are different ones; the
+/// restrictions are always complete.
+pub fn sign_for(
+    signer: &EnvelopeSigner,
+    version: i64,
+    documents: &Documents,
+    restrictions: &Restrictions,
+    issued_at: OffsetDateTime,
+    held: &[u8],
+) -> Result<Signed, SessionError> {
+    let documents_json = if held == documents.sha256 {
+        String::new()
+    } else {
+        documents.json.clone()
+    };
     let snapshot = PolicySnapshot {
         version,
         issued_at_unix: issued_at.unix_timestamp(),
@@ -225,32 +279,71 @@ pub fn sign(
                 expires_at_unix: d.expires_at_unix,
             })
             .collect(),
+        documents_sha256: documents.sha256.to_vec(),
     };
     signer.sign(Purpose::PolicySnapshot, snapshot.encode_to_vec())
 }
 
-/// Verify a snapshot signed by a control plane and compile its policy.
+/// Verify a complete snapshot signed by a control plane and compile its policy.
 pub fn verify_snapshot(
     signed: &Signed,
     internal_ca: &CertificateDer<'_>,
 ) -> Result<Snapshot, SessionError> {
-    let (_, payload) = verify(signed, Purpose::PolicySnapshot, internal_ca)?;
-    let snapshot =
-        PolicySnapshot::decode(payload).map_err(|e| SessionError::Malformed(e.to_string()))?;
-    let docs: Vec<limen_policy::Document> = serde_json::from_str(&snapshot.documents_json)
-        .map_err(|e| SessionError::Malformed(e.to_string()))?;
+    Ok(verify_snapshot_or_held(signed, internal_ca, None)?.0)
+}
+
+/// Compile the policy in `documents_json`, as sent by a control plane.
+fn compile(documents_json: &str) -> Result<Arc<Policy>, SessionError> {
+    let docs: Vec<limen_policy::Document> =
+        serde_json::from_str(documents_json).map_err(|e| SessionError::Malformed(e.to_string()))?;
     // Built as the control plane built it: from stored documents. Checks
     // added after a rule was applied (a bot rule now refused) are for the next
     // apply; running them here refused every snapshot of such a policy, and
     // proxies and workers went stale and denied everything.
-    let policy =
-        Policy::from_stored_documents(docs).map_err(|e| SessionError::Malformed(e.to_string()))?;
+    Policy::from_stored_documents(docs)
+        .map(Arc::new)
+        .map_err(|e| SessionError::Malformed(e.to_string()))
+}
+
+/// [`verify_snapshot`], for a caller that may hold the documents already:
+/// `held` is a policy it compiled and the digest *it computed* of what it
+/// compiled it from. That policy is used when the signed digest (of a snapshot
+/// without documents) or the documents sent are the same. A snapshot without
+/// documents about any other policy is refused. Also returns the documents, if
+/// they came with the snapshot.
+fn verify_snapshot_or_held(
+    signed: &Signed,
+    internal_ca: &CertificateDer<'_>,
+    held: Option<(&DocumentsDigest, &Arc<Policy>)>,
+) -> Result<(Snapshot, Option<String>), SessionError> {
+    let (_, payload) = verify(signed, Purpose::PolicySnapshot, internal_ca)?;
+    let mut snapshot =
+        PolicySnapshot::decode(payload).map_err(|e| SessionError::Malformed(e.to_string()))?;
+    let sent = Some(std::mem::take(&mut snapshot.documents_json)).filter(|json| !json.is_empty());
+    let documents_sha256 = match &sent {
+        Some(json) => digest(json),
+        None => snapshot
+            .documents_sha256
+            .as_slice()
+            .try_into()
+            .map_err(|_| SessionError::Malformed("no policy documents and no digest".into()))?,
+    };
+    let policy = match (held, &sent) {
+        (Some((sha256, policy)), _) if *sha256 == documents_sha256 => Arc::clone(policy),
+        (_, Some(json)) => compile(json)?,
+        (_, None) => {
+            return Err(SessionError::Malformed(
+                "about policy documents this component does not hold".into(),
+            ));
+        }
+    };
     let issued_at = OffsetDateTime::from_unix_timestamp(snapshot.issued_at_unix)
         .map_err(|e| SessionError::Malformed(e.to_string()))?;
-    Ok(Snapshot {
+    let verified = Snapshot {
         version: snapshot.version,
         issued_at,
-        policy: Arc::new(policy),
+        policy,
+        documents_sha256,
         restrictions: Arc::new(Restrictions {
             locked_users: snapshot.locked_users.into_iter().collect(),
             killed_sessions: snapshot.killed_sessions.into_iter().collect(),
@@ -278,7 +371,8 @@ pub fn verify_snapshot(
                 })
                 .collect(),
         }),
-    })
+    };
+    Ok((verified, sent))
 }
 
 /// How far ahead of this component's clock a snapshot's `issued_at` may be.
@@ -299,8 +393,78 @@ fn check_not_future(snapshot: &Snapshot, now: OffsetDateTime) -> Result<(), Sess
     Ok(())
 }
 
+/// Whether `snapshot` is from before `held`: replaying it could lift a lock.
+fn older(snapshot: &Snapshot, held: &Snapshot) -> bool {
+    snapshot.version < held.version || snapshot.issued_at < held.issued_at
+}
+
+const LATEST: &str = ".latest";
+const DOCUMENTS: &str = ".documents";
+
+/// `path` with `suffix` added to the file name.
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = beside(path, ".tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Store what [`PolicyCache::load`] reads back. `documents` came with the
+/// snapshot; without them, the ones stored earlier still apply.
+fn persist(path: &Path, signed: &Signed, documents: Option<&str>) -> std::io::Result<()> {
+    if let Some(documents) = documents {
+        replace(path, &signed.encode_to_vec())?;
+        let _ = std::fs::remove_file(beside(path, LATEST));
+        return replace(&beside(path, DOCUMENTS), documents.as_bytes());
+    }
+    let stored = replace(&beside(path, LATEST), &signed.encode_to_vec());
+    // Even if that failed: what is there is older now.
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => stored.and(Err(e)),
+        _ => stored,
+    }
+}
+
+fn read_persisted(
+    bytes: &[u8],
+    documents: Option<&str>,
+    internal_ca: &CertificateDer<'_>,
+) -> Result<Snapshot, SessionError> {
+    let signed = Signed::decode(bytes).map_err(|e| SessionError::Malformed(e.to_string()))?;
+    // The documents file is not signed: read it only once the signed snapshot
+    // is known to be about exactly those bytes.
+    let (_, payload) = verify(&signed, Purpose::PolicySnapshot, internal_ca)?;
+    let named = PolicySnapshot::decode(payload)
+        .map_err(|e| SessionError::Malformed(e.to_string()))?
+        .documents_sha256;
+    let held = documents
+        .map(|json| (digest(json), json))
+        .filter(|(sha256, _)| *sha256 == named.as_slice())
+        .map(|(sha256, json)| compile(json).map(|policy| (sha256, policy)))
+        .transpose()?;
+    let held = held.as_ref().map(|(sha256, policy)| (sha256, policy));
+    verify_snapshot_or_held(&signed, internal_ca, held).map(|(snapshot, _)| snapshot)
+}
+
 /// The latest verified snapshot, optionally persisted so a restart can use
 /// it (its age still counts from when it was issued).
+///
+/// On disk it is one file, or two:
+///
+/// - `<path>`: a complete signed snapshot, as it arrived.
+/// - `<path>.latest` and `<path>.documents`: a signed snapshot that came
+///   without its documents, and the documents. The second file needs no
+///   signature of its own: it is used only if it has the digest that the first
+///   one, signed, names.
+///
+/// `<path>` is removed once a snapshot without documents is stored, so nothing
+/// (an older build included) can load it in place of the newer one, whose
+/// locks and revocations it may lack.
 #[derive(Debug, Clone)]
 pub struct PolicyCache {
     latest: Arc<RwLock<Option<Snapshot>>>,
@@ -321,22 +485,35 @@ impl PolicyCache {
     /// Load a persisted snapshot, if any. A bad file is ignored with a warning.
     pub fn load(&self, internal_ca: &CertificateDer<'_>) {
         let Some(path) = &self.path else { return };
-        let Ok(bytes) = std::fs::read(path) else {
-            return;
-        };
-        match Signed::decode(bytes.as_slice())
-            .map_err(|e| SessionError::Malformed(e.to_string()))
-            .and_then(|s| verify_snapshot(&s, internal_ca))
-            .and_then(|s| check_not_future(&s, OffsetDateTime::now_utc()).map(|()| s))
-        {
-            Ok(snapshot) => {
-                tracing::info!(version = snapshot.version, issued_at = %snapshot.issued_at, "loaded persisted policy snapshot");
-                self.set(snapshot);
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, path = %path.display(), "ignoring persisted policy snapshot");
+        let documents = || std::fs::read_to_string(beside(path, DOCUMENTS)).ok();
+        for (file, documents) in [(path.clone(), None), (beside(path, LATEST), documents())] {
+            let Ok(bytes) = std::fs::read(&file) else {
+                continue;
+            };
+            match read_persisted(&bytes, documents.as_deref(), internal_ca)
+                .and_then(|s| check_not_future(&s, OffsetDateTime::now_utc()).map(|()| s))
+            {
+                // Both are there if this component stopped between writing one
+                // and removing the other.
+                Ok(snapshot) if self.latest().is_some_and(|held| older(&snapshot, &held)) => {}
+                Ok(snapshot) => {
+                    tracing::info!(version = snapshot.version, issued_at = %snapshot.issued_at, "loaded persisted policy snapshot");
+                    self.set(snapshot);
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, path = %file.display(), "ignoring persisted policy snapshot");
+                }
             }
         }
+    }
+
+    /// The digest of the policy documents held, to ask the control plane for
+    /// them only if they changed. Empty when there are none.
+    #[must_use]
+    pub fn held_documents(&self) -> Vec<u8> {
+        self.latest()
+            .map(|s| s.documents_sha256.to_vec())
+            .unwrap_or_default()
     }
 
     /// Verify, store, and persist a snapshot from the control plane.
@@ -354,22 +531,24 @@ impl PolicyCache {
         internal_ca: &CertificateDer<'_>,
         now: OffsetDateTime,
     ) -> Result<Snapshot, SessionError> {
-        let snapshot = verify_snapshot(signed, internal_ca)?;
+        let current = self.latest();
+        let (snapshot, documents) = verify_snapshot_or_held(
+            signed,
+            internal_ca,
+            current.as_ref().map(|c| (&c.documents_sha256, &c.policy)),
+        )?;
         check_not_future(&snapshot, now)?;
-        if let Some(current) = self.latest()
-            && (snapshot.version < current.version || snapshot.issued_at < current.issued_at)
+        if let Some(current) = current
+            && older(&snapshot, &current)
         {
             return Err(SessionError::Malformed(
                 "older than the snapshot already held".into(),
             ));
         }
-        if let Some(path) = &self.path {
-            let tmp = path.with_extension("tmp");
-            if let Err(e) = std::fs::write(&tmp, signed.encode_to_vec())
-                .and_then(|()| std::fs::rename(&tmp, path))
-            {
-                tracing::warn!(error = %e, "failed to persist policy snapshot");
-            }
+        if let Some(path) = &self.path
+            && let Err(e) = persist(path, signed, documents.as_deref())
+        {
+            tracing::warn!(error = %e, "failed to persist policy snapshot");
         }
         self.set(snapshot.clone());
         Ok(snapshot)
@@ -777,6 +956,197 @@ mod tests {
             ),
             "a restart doesn't reset the age"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn policy(name: &str) -> Policy {
+        let yaml = format!(
+            "kind: resource\nversion: v1\nmetadata: {{ name: {name} }}\nspec:\n  ssh: {{ address: \"h:22\" }}\n"
+        );
+        Policy::parse_yaml([("test", yaml.as_str())]).expect("policy")
+    }
+
+    fn locked(name: &str) -> Restrictions {
+        Restrictions {
+            locked_users: [name.to_owned()].into(),
+            ..Restrictions::default()
+        }
+    }
+
+    /// The control plane leaves out documents the caller holds, and only
+    /// those; what admins shut off is in every snapshot.
+    #[tokio::test]
+    async fn documents_are_sent_only_when_they_changed() {
+        let (ca, cp, _) = setup().await;
+        let now = OffsetDateTime::now_utc();
+        let at = |s| now + time::Duration::seconds(s);
+        let (one, two) = (
+            Documents::new(&policy("one")).expect("docs"),
+            Documents::new(&policy("two")).expect("docs"),
+        );
+        let cache = PolicyCache::new(DEFAULT_GRACE, None);
+        assert!(cache.held_documents().is_empty(), "nothing held yet");
+        let ask = |docs: &Documents, version, restrictions: &Restrictions, s| {
+            sign_for(
+                &cp,
+                version,
+                docs,
+                restrictions,
+                at(s),
+                &cache.held_documents(),
+            )
+            .expect("sign")
+        };
+        let full = ask(&one, 1, &Restrictions::default(), 0);
+        let first = cache.update(&full, ca.cert_der()).expect("complete");
+
+        let slim = ask(&one, 1, &locked("mallory"), 1);
+        assert!(
+            slim.payload.len() < full.payload.len(),
+            "no documents in it"
+        );
+        let second = cache.update(&slim, ca.cert_der()).expect("unchanged");
+        assert!(
+            Arc::ptr_eq(&first.policy, &second.policy),
+            "not compiled again"
+        );
+        assert_eq!(second.issued_at.unix_timestamp(), at(1).unix_timestamp());
+        assert!(second.restrictions.locked_users.contains("mallory"));
+
+        let changed = cache
+            .update(&ask(&two, 2, &Restrictions::default(), 2), ca.cert_der())
+            .expect("changed documents are sent");
+        assert!(changed.policy.resource("two").is_some());
+        assert!(changed.policy.resource("one").is_none());
+
+        // Rollback is refused with or without documents.
+        assert!(cache.update(&slim, ca.cert_der()).is_err());
+        assert!(cache.update(&full, ca.cert_der()).is_err());
+    }
+
+    /// A snapshot without documents is never applied to other documents than
+    /// the ones it is about, and one with neither is refused.
+    #[tokio::test]
+    async fn a_snapshot_about_documents_not_held_is_refused() {
+        let (ca, cp, proxy) = setup().await;
+        let now = OffsetDateTime::now_utc();
+        let (one, two) = (
+            Documents::new(&policy("one")).expect("docs"),
+            Documents::new(&policy("two")).expect("docs"),
+        );
+        let slim = |signer: &EnvelopeSigner, docs: &Documents| {
+            sign_for(signer, 2, docs, &Restrictions::default(), now, &docs.sha256).expect("sign")
+        };
+        let cache = PolicyCache::new(DEFAULT_GRACE, None);
+        assert!(cache.update(&slim(&cp, &one), ca.cert_der()).is_err());
+        assert!(cache.latest().is_none(), "nothing held: fails closed");
+
+        let full = sign_for(&cp, 1, &one, &Restrictions::default(), now, &[]).expect("sign");
+        cache.update(&full, ca.cert_der()).expect("one");
+        assert!(cache.update(&slim(&cp, &two), ca.cert_der()).is_err());
+        assert!(
+            cache.update(&slim(&proxy, &one), ca.cert_der()).is_err(),
+            "only a control plane signs these too"
+        );
+        let neither = PolicySnapshot {
+            version: 3,
+            issued_at_unix: now.unix_timestamp(),
+            ..Default::default()
+        };
+        let neither = cp
+            .sign(Purpose::PolicySnapshot, neither.encode_to_vec())
+            .expect("sign");
+        assert!(cache.update(&neither, ca.cert_der()).is_err());
+        let held = cache.latest().expect("still held");
+        assert_eq!(held.version, 1);
+        assert!(held.policy.resource("one").is_some());
+    }
+
+    /// A control plane from before the digest sends every snapshot complete
+    /// and without one.
+    #[tokio::test]
+    async fn an_older_control_plane_is_understood() {
+        let (ca, cp, _) = setup().await;
+        let now = OffsetDateTime::now_utc();
+        let cache = PolicyCache::new(DEFAULT_GRACE, None);
+        let docs = Documents::new(&policy("one")).expect("docs");
+        for s in 0..2 {
+            let old = PolicySnapshot {
+                version: 1,
+                issued_at_unix: now.unix_timestamp() + s,
+                documents_json: docs.json.clone(),
+                ..Default::default()
+            };
+            let signed = cp
+                .sign(Purpose::PolicySnapshot, old.encode_to_vec())
+                .expect("sign");
+            cache.update(&signed, ca.cert_der()).expect("complete");
+        }
+        assert_eq!(cache.held_documents(), docs.sha256);
+    }
+
+    /// What a restart loads is the newest snapshot, with its restrictions and
+    /// its age, also when that one came without documents. Never an older
+    /// complete one, and never documents that were changed on disk.
+    #[tokio::test]
+    async fn a_restart_loads_the_newest_snapshot_or_none() {
+        let (ca, cp, _) = setup().await;
+        let dir = std::env::temp_dir().join(format!("limen-snap-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("policy.snapshot");
+        let now = OffsetDateTime::now_utc();
+        let docs = Documents::new(&policy("one")).expect("docs");
+        let cache = PolicyCache::new(DEFAULT_GRACE, Some(path.clone()));
+        let send = |restrictions: &Restrictions, s: i64| {
+            let issued = now - time::Duration::seconds(100 - s);
+            let signed = sign_for(&cp, 1, &docs, restrictions, issued, &cache.held_documents())
+                .expect("sign");
+            cache.update(&signed, ca.cert_der()).expect("update");
+        };
+        let restart = || {
+            let cache = PolicyCache::new(DEFAULT_GRACE, Some(path.clone()));
+            cache.load(ca.cert_der());
+            cache.latest()
+        };
+        send(&Restrictions::default(), 0);
+        let old = std::fs::read(&path).expect("complete");
+        assert!(
+            restart()
+                .expect("complete")
+                .restrictions
+                .locked_users
+                .is_empty()
+        );
+
+        send(&locked("mallory"), 10);
+        assert!(!path.exists(), "an older build must not load it");
+        let loaded = restart().expect("newest");
+        assert!(loaded.restrictions.locked_users.contains("mallory"));
+        assert!(loaded.policy.resource("one").is_some());
+        assert_eq!(
+            loaded.issued_at.unix_timestamp(),
+            (now - time::Duration::seconds(90)).unix_timestamp()
+        );
+
+        // Stopped between storing the newer one and removing the older one.
+        std::fs::write(&path, &old).expect("write");
+        let loaded = restart().expect("newest");
+        assert!(loaded.restrictions.locked_users.contains("mallory"));
+        std::fs::remove_file(&path).expect("remove");
+
+        // Documents that are not the signed ones.
+        let documents = beside(&path, DOCUMENTS);
+        let kept = std::fs::read_to_string(&documents).expect("documents");
+        std::fs::write(&documents, kept.replace("one", "two")).expect("write");
+        assert!(restart().is_none(), "tampered documents: fails closed");
+        std::fs::remove_file(&documents).expect("remove");
+        assert!(restart().is_none(), "missing documents: fails closed");
+
+        // And what is loaded is what the next request says is held.
+        std::fs::write(&documents, kept).expect("write");
+        let again = PolicyCache::new(DEFAULT_GRACE, Some(path.clone()));
+        again.load(ca.cert_der());
+        assert_eq!(again.held_documents(), docs.sha256);
         let _ = std::fs::remove_dir_all(dir);
     }
 

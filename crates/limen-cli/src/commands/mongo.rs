@@ -231,7 +231,7 @@ async fn session(mut local: Box<dyn Io>, proxy: Option<&str>, resource: &str, pl
     .await
     {
         Ok(mut upstream) => {
-            let _ = tokio::io::copy_bidirectional(&mut local, &mut upstream).await;
+            let _ = crate::api::pipe(&mut local, &mut upstream).await;
         }
         Err(e) => refuse(&mut local, &e).await,
     }

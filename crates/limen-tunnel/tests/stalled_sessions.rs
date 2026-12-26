@@ -28,7 +28,7 @@ struct Worker {
 
 fn data(d: &[u8]) -> TunnelFrame {
     TunnelFrame {
-        frame: Some(Frame::Data(d.to_vec())),
+        frame: Some(Frame::Data(d.to_vec().into())),
     }
 }
 

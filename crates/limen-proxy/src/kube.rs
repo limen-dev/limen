@@ -26,9 +26,10 @@ use limen_proto::relay::CLIENT_ADDR;
 use limen_proto::v1::TunnelFrame;
 use limen_proto::v1::tunnel_frame::Frame;
 use limen_tunnel::PeerInfo;
+use limen_tunnel::chunks::Chunks;
 use serde_json::json;
 use time::OffsetDateTime;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio_stream::StreamExt;
 
 use crate::Proxy;
@@ -37,7 +38,6 @@ use crate::sessions::{self, Denial, Inbound, Outbound, SessionWorker, Slot, Targ
 /// URL prefix of every cluster.
 pub(crate) const PREFIX: &str = "/k8s/";
 
-const CHUNK: usize = 32 * 1024;
 type Body = tonic::body::Body;
 
 /// Headers a client must not choose. The worker strips these too; stripping
@@ -466,18 +466,13 @@ fn bridge(mut inbound: Inbound, outbound: Outbound) -> tokio::io::DuplexStream {
     let (ours, theirs) = tokio::io::duplex(256 * 1024);
     let (mut theirs_read, mut theirs_write) = tokio::io::split(theirs);
     tokio::spawn(async move {
-        let mut buf = vec![0u8; CHUNK];
-        loop {
-            match theirs_read.read(&mut buf).await {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let frame = TunnelFrame {
-                        frame: Some(Frame::Data(buf[..n].to_vec())),
-                    };
-                    if outbound.send(frame).await.is_err() {
-                        return;
-                    }
-                }
+        let mut chunks = Chunks::default();
+        while let Ok(Some(data)) = chunks.next(&mut theirs_read).await {
+            let frame = TunnelFrame {
+                frame: Some(Frame::Data(data)),
+            };
+            if outbound.send(frame).await.is_err() {
+                return;
             }
         }
         let _ = outbound

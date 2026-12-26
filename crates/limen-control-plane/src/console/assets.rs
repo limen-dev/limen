@@ -2,8 +2,10 @@
 //! disk and loads nothing from other origins.
 
 use axum::extract::{Path, Query};
-use axum::http::StatusCode;
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::header::{
+    ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_TYPE, ETAG, IF_NONE_MATCH, VARY,
+};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 const FILES: &[(&str, &str, &[u8])] = &[
@@ -98,31 +100,151 @@ pub struct Versioned {
     v: Option<String>,
 }
 
-pub async fn serve(Path(name): Path<String>, Query(q): Query<Versioned>) -> Response {
-    match FILES.iter().find(|(n, _, _)| *n == name) {
-        Some((_, content_type, body)) => (
-            [
-                (CONTENT_TYPE, *content_type),
-                // A URL carrying the current fingerprint never changes meaning.
-                // Anything else (fonts named from CSS) is rechecked hourly.
-                (
-                    CACHE_CONTROL,
-                    if q.v.as_deref() == Some(version()) {
-                        "public, max-age=31536000, immutable"
-                    } else {
-                        "public, max-age=3600"
-                    },
-                ),
-            ],
-            *body,
-        )
-            .into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+/// The files compressed, in the order of [`FILES`]; `None` for one that
+/// doesn't get smaller (the fonts already are). Made once, on first use.
+///
+/// Only these files are ever compressed. A page holds a form token next to text
+/// a request can choose, and the length of the two compressed together would
+/// give the token away (BREACH).
+fn compressed() -> &'static [Option<Vec<u8>>] {
+    static COMPRESSED: std::sync::OnceLock<Vec<Option<Vec<u8>>>> = std::sync::OnceLock::new();
+    COMPRESSED.get_or_init(|| {
+        FILES
+            .iter()
+            .map(|(_, _, body)| {
+                use std::io::Write as _;
+                let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+                gz.write_all(body).ok()?;
+                gz.finish().ok().filter(|z| z.len() < body.len() * 9 / 10)
+            })
+            .collect()
+    })
+}
+
+/// Whether the browser takes gzip (a coding listed with `q=0` is refused).
+fn takes_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|coding| {
+            let (name, params) = coding.split_once(';').unwrap_or((coding, ""));
+            let refused = params
+                .trim()
+                .strip_prefix("q=")
+                .is_some_and(|q| q.trim().parse::<f32>().is_ok_and(|q| q <= 0.0));
+            name.trim().eq_ignore_ascii_case("gzip") && !refused
+        })
+}
+
+pub async fn serve(
+    Path(name): Path<String>,
+    Query(q): Query<Versioned>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(i) = FILES.iter().position(|(n, _, _)| *n == name) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let (_, content_type, body) = FILES[i];
+    let gzip = compressed()[i].as_deref().filter(|_| takes_gzip(&headers));
+    // One tag per form of the file, as the two are different bytes.
+    let etag = format!(
+        "\"{}{}\"",
+        version(),
+        if gzip.is_some() { "-gz" } else { "" }
+    );
+    let unchanged = headers
+        .get(IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|held| held.split(',').any(|t| t.trim() == etag));
+    let mut response = if unchanged {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        ([(CONTENT_TYPE, content_type)], gzip.unwrap_or(body)).into_response()
+    };
+    let h = response.headers_mut();
+    if gzip.is_some() && !unchanged {
+        h.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
     }
+    h.insert(VARY, HeaderValue::from_static("accept-encoding"));
+    if let Ok(etag) = HeaderValue::from_str(&etag) {
+        h.insert(ETAG, etag);
+    }
+    // A URL carrying the current fingerprint never changes meaning. Anything
+    // else (fonts named from CSS) is rechecked hourly.
+    h.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static(if q.v.as_deref() == Some(version()) {
+            "public, max-age=31536000, immutable"
+        } else {
+            "public, max-age=3600"
+        }),
+    );
+    response
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    async fn get(name: &str, headers: &[(axum::http::HeaderName, &str)]) -> (Response, Vec<u8>) {
+        let mut map = HeaderMap::new();
+        for (k, v) in headers {
+            map.insert(k, HeaderValue::from_str(v).expect("header"));
+        }
+        let mut response = serve(Path(name.into()), Query(Versioned { v: None }), map).await;
+        let body = std::mem::take(response.body_mut());
+        let body = axum::body::to_bytes(body, usize::MAX).await.expect("body");
+        (response, body.to_vec())
+    }
+
+    #[tokio::test]
+    async fn a_file_is_compressed_for_browsers_that_take_it_and_is_the_same_file() {
+        let (plain, body) = get("console.css", &[]).await;
+        assert!(plain.headers().get(CONTENT_ENCODING).is_none());
+        assert_eq!(body, CSS.as_bytes());
+        let (gzip, small) = get("console.css", &[(ACCEPT_ENCODING, "br, gzip;q=0.8")]).await;
+        assert_eq!(gzip.headers()[CONTENT_ENCODING], "gzip");
+        assert_eq!(gzip.headers()[VARY], "accept-encoding");
+        assert!(small.len() * 3 < body.len(), "{} bytes", small.len());
+        let mut unpacked = Vec::new();
+        std::io::Read::read_to_end(
+            &mut flate2::read::GzDecoder::new(small.as_slice()),
+            &mut unpacked,
+        )
+        .expect("gzip");
+        assert_eq!(unpacked, body);
+        for refuses in ["identity", "gzip;q=0", "gzip; q=0.0, br", "x-gzipped"] {
+            let (r, _) = get("console.css", &[(ACCEPT_ENCODING, refuses)]).await;
+            assert!(r.headers().get(CONTENT_ENCODING).is_none(), "{refuses}");
+        }
+        // A font is compressed already.
+        let font = "inter-latin-wght-normal.woff2";
+        let (r, _) = get(font, &[(ACCEPT_ENCODING, "gzip")]).await;
+        assert!(r.headers().get(CONTENT_ENCODING).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_file_the_browser_has_is_not_sent_again() {
+        let (first, _) = get("console.js", &[(ACCEPT_ENCODING, "gzip")]).await;
+        let tag = first.headers()[ETAG].to_str().expect("tag").to_owned();
+        let held = format!("\"older\", {tag}");
+        let (again, body) = get(
+            "console.js",
+            &[(ACCEPT_ENCODING, "gzip"), (IF_NONE_MATCH, &held)],
+        )
+        .await;
+        assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(body.len(), 0);
+        assert_eq!(again.headers()[ETAG], first.headers()[ETAG]);
+        assert!(again.headers().contains_key(CACHE_CONTROL));
+        // The uncompressed form is another representation.
+        let (plain, body) = get("console.js", &[(IF_NONE_MATCH, &tag)]).await;
+        assert_eq!(plain.status(), StatusCode::OK);
+        assert_eq!(body, include_bytes!("../../assets/console.js"));
+    }
+
     const CSS: &str = include_str!("../../assets/console.css");
     const WATCH: &str = include_str!("../../templates/watch.html");
 

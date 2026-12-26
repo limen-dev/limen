@@ -3,8 +3,9 @@
 
 use std::time::Duration;
 
+use limen_session::snapshot::{ActiveGrant, Restrictions, RoleDeny};
 use sqlx::postgres::{PgPool, PgPoolOptions};
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Connection as _, Postgres, Row, Transaction};
 use time::OffsetDateTime;
 
 pub type Db = PgPool;
@@ -23,6 +24,9 @@ pub mod locks {
 /// Connections a replica's pool may hold unless told otherwise.
 pub const DEFAULT_MAX_CONNECTIONS: u32 = 16;
 
+/// A pooled connection idle for this long is checked before it is used.
+const CHECK_IDLE: Duration = Duration::from_secs(1);
+
 pub async fn connect(url: &str) -> Result<Db, sqlx::Error> {
     connect_with(url, DEFAULT_MAX_CONNECTIONS).await
 }
@@ -33,6 +37,17 @@ pub async fn connect_with(url: &str, max_connections: u32) -> Result<Db, sqlx::E
     let pool = PgPoolOptions::new()
         .max_connections(max_connections)
         .acquire_timeout(Duration::from_secs(5))
+        // sqlx pings every connection before handing it out, which doubles the
+        // round trips of a single query. One used a moment ago is alive.
+        .test_before_acquire(false)
+        .before_acquire(|conn, meta| {
+            Box::pin(async move {
+                if meta.idle_for >= CHECK_IDLE {
+                    conn.ping().await?;
+                }
+                Ok(true)
+            })
+        })
         .connect(url)
         .await?;
     // sqlx serializes concurrent migrators with its own advisory lock.
@@ -540,30 +555,38 @@ pub async fn replace_tunnels(
         .bind(proxy_id)
         .execute(&mut *tx)
         .await?;
-    let lease_secs = f64::from(u32::try_from(lease.as_secs()).unwrap_or(u32::MAX));
     let mut skipped = Vec::new();
-    for t in tunnels {
-        let inserted = sqlx::query(
-            "INSERT INTO tunnels (proxy_id, tunnel_id, worker_id, lease_expires_at, active_sessions, max_sessions)
-             SELECT $1, $2, id, now() + make_interval(secs => $4), $5, $6
-             FROM components WHERE id = $3 AND kind = 'worker' AND revoked_at IS NULL",
+    if !tunnels.is_empty() {
+        let lease_secs = f64::from(u32::try_from(lease.as_secs()).unwrap_or(u32::MAX));
+        let count = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+        // One statement, however many tunnels. Rows are locked in the order of
+        // their ids, so two proxies that report the same workers never wait
+        // for each other in a circle.
+        skipped = sqlx::query_scalar(
+            "WITH reported AS (
+                 SELECT * FROM UNNEST($2::text[], $3::text[], $4::int[], $5::int[])
+                     AS r (tunnel_id, worker_id, active_sessions, max_sessions)
+             ), live AS (
+                 SELECT id FROM components
+                 WHERE id = ANY($3) AND kind = 'worker' AND revoked_at IS NULL
+                 ORDER BY id FOR NO KEY UPDATE
+             ), inserted AS (
+                 INSERT INTO tunnels (proxy_id, tunnel_id, worker_id, lease_expires_at, active_sessions, max_sessions)
+                 SELECT $1, r.tunnel_id, live.id, now() + make_interval(secs => $6), r.active_sessions, r.max_sessions
+                 FROM reported r JOIN live ON live.id = r.worker_id
+             ), seen AS (
+                 UPDATE components SET last_seen_at = now() FROM live WHERE components.id = live.id
+             )
+             SELECT worker_id FROM reported WHERE worker_id NOT IN (SELECT id FROM live)",
         )
         .bind(proxy_id)
-        .bind(&t.tunnel_id)
-        .bind(&t.worker_id)
+        .bind(tunnels.iter().map(|t| t.tunnel_id.as_str()).collect::<Vec<_>>())
+        .bind(tunnels.iter().map(|t| t.worker_id.as_str()).collect::<Vec<_>>())
+        .bind(tunnels.iter().map(|t| count(t.active_sessions)).collect::<Vec<_>>())
+        .bind(tunnels.iter().map(|t| count(t.max_sessions)).collect::<Vec<_>>())
         .bind(lease_secs)
-        .bind(i32::try_from(t.active_sessions).unwrap_or(i32::MAX))
-        .bind(i32::try_from(t.max_sessions).unwrap_or(i32::MAX))
-        .execute(&mut *tx)
+        .fetch_all(&mut *tx)
         .await?;
-        if inserted.rows_affected() == 0 {
-            skipped.push(t.worker_id.clone());
-            continue;
-        }
-        sqlx::query("UPDATE components SET last_seen_at = now() WHERE id = $1")
-            .bind(&t.worker_id)
-            .execute(&mut *tx)
-            .await?;
     }
     tx.commit().await?;
     Ok(skipped)
@@ -884,15 +907,6 @@ pub async fn revoked_components(db: &Db) -> Result<Vec<String>, sqlx::Error> {
         .await
 }
 
-/// Sessions killed within the last day (no session lives longer).
-pub async fn recent_kills(db: &Db) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT session_id FROM session_kills WHERE killed_at > now() - interval '1 day'",
-    )
-    .fetch_all(db)
-    .await
-}
-
 /// End a login. `false` if it already was.
 pub async fn revoke_login(
     db: &Db,
@@ -911,15 +925,78 @@ pub async fn revoke_login(
     Ok(inserted.rows_affected() > 0)
 }
 
-/// Logins ended whose certificate has not yet expired (a day of slack for
-/// clock skew; rows from before the expiry was recorded last a month).
-pub async fn recent_revoked_logins(db: &Db) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT login_id FROM login_revocations
-         WHERE COALESCE(expires_at, revoked_at + interval '30 days') + interval '1 day' > now()",
+/// Everything admins have shut off or granted, as snapshots carry it, read in
+/// one round trip and as of one moment.
+///
+/// Kills are kept for a day (no session lives longer), and an ended login
+/// until its certificate has expired (a day of slack for clock skew; rows from
+/// before the expiry was recorded last a month).
+pub async fn restrictions(db: &Db) -> Result<Restrictions, sqlx::Error> {
+    type Row = (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT 'lock', username, NULL, NULL, NULL, NULL::bigint
+           FROM user_locks WHERE released_at IS NULL
+         UNION ALL
+         SELECT 'kill', session_id::text, NULL, NULL, NULL, NULL
+           FROM session_kills WHERE killed_at > now() - interval '1 day'
+         UNION ALL
+         SELECT 'login', login_id, NULL, NULL, NULL, NULL
+           FROM login_revocations
+           WHERE COALESCE(expires_at, revoked_at + interval '30 days') + interval '1 day' > now()
+         UNION ALL
+         SELECT 'component', id, NULL, NULL, NULL, NULL
+           FROM components WHERE revoked_at IS NOT NULL
+         UNION ALL
+         SELECT 'grant', request_id::text, username, role, resource, floor(extract(epoch FROM expires_at))::bigint
+           FROM access_grants WHERE revoked_at IS NULL AND expires_at > now()
+         UNION ALL
+         SELECT 'deny', id::text, username, role, NULL, floor(extract(epoch FROM expires_at))::bigint
+           FROM access_denies WHERE lifted_at IS NULL AND expires_at > now()",
     )
     .fetch_all(db)
-    .await
+    .await?;
+    let mut out = Restrictions::default();
+    for row in rows {
+        match row {
+            (what, name, None, None, None, None) => {
+                let set = match what.as_str() {
+                    "lock" => &mut out.locked_users,
+                    "kill" => &mut out.killed_sessions,
+                    "login" => &mut out.revoked_logins,
+                    "component" => &mut out.revoked_components,
+                    _ => return Err(sqlx::Error::Decode("an unknown restriction".into())),
+                };
+                set.insert(name);
+            }
+            (_, request_id, Some(username), Some(role), Some(resource), Some(expires_at_unix)) => {
+                out.grants.push(ActiveGrant {
+                    request_id,
+                    username,
+                    role,
+                    resource,
+                    expires_at_unix,
+                });
+            }
+            (_, id, Some(username), Some(role), None, Some(expires_at_unix)) => {
+                out.denies.push(RoleDeny {
+                    id,
+                    username,
+                    role,
+                    expires_at_unix,
+                });
+            }
+            // Never leave a restriction out silently.
+            _ => return Err(sqlx::Error::Decode("an incomplete restriction".into())),
+        }
+    }
+    Ok(out)
 }
 
 /// Whether `username` is locked, and whether the login `login_id` has ended,

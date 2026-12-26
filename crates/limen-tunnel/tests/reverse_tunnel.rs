@@ -39,7 +39,7 @@ impl WorkerTunnel for Worker {
             let frame = frame?;
             Ok(match frame.frame {
                 Some(Frame::Data(d)) => TunnelFrame {
-                    frame: Some(Frame::Data(d.to_ascii_uppercase())),
+                    frame: Some(Frame::Data(d.to_ascii_uppercase().into())),
                 },
                 other => TunnelFrame { frame: other },
             })
@@ -126,7 +126,7 @@ async fn worker_serves_grpc_over_outbound_connection() {
         assert_eq!(pong.worker_id, "worker-1");
 
         let frames = tokio_stream::iter(["hello", "tunnel"].map(|s| TunnelFrame {
-            frame: Some(Frame::Data(s.as_bytes().to_vec())),
+            frame: Some(Frame::Data(s.as_bytes().to_vec().into())),
         }));
         let mut replies = client
             .open_session(frames)
@@ -136,7 +136,7 @@ async fn worker_serves_grpc_over_outbound_connection() {
         let mut got = Vec::new();
         while let Some(frame) = replies.next().await {
             if let Some(Frame::Data(d)) = frame.expect("frame").frame {
-                got.push(String::from_utf8(d).expect("utf8"));
+                got.push(String::from_utf8(d.into()).expect("utf8"));
             }
         }
         assert_eq!(got, ["HELLO", "TUNNEL"]);

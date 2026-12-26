@@ -139,7 +139,7 @@ async fn no_event_lost_when_s3_and_datadog_go_away_and_trail_is_tamper_evident()
     }
     ingest
         .ingest(limen_proto::v1::IngestRequest {
-            events: proxy_events(20),
+            events: proxy_events(20).into_iter().map(Into::into).collect(),
         })
         .await
         .expect("ingest");
@@ -184,7 +184,7 @@ async fn no_event_lost_when_s3_and_datadog_go_away_and_trail_is_tamper_evident()
     }
     ingest
         .ingest(limen_proto::v1::IngestRequest {
-            events: proxy_events(30),
+            events: proxy_events(30).into_iter().map(Into::into).collect(),
         })
         .await
         .expect("ingest during sink outage");

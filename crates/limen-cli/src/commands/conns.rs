@@ -61,18 +61,20 @@ fn alive(conn: &Conn) -> bool {
     if !signal(conn.pid, "-0") {
         return false;
     }
-    let ps = |field: &str| {
-        std::process::Command::new("ps")
-            .args(["-ww", "-o", field, "-p", &conn.pid.to_string()])
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    let Ok(ps) = std::process::Command::new("ps")
+        .args(["-ww", "-o", "etime=", "-o", "command=", "-p"])
+        .arg(conn.pid.to_string())
+        .output()
+    else {
+        return false;
     };
-    let (Some(command), Some(etime)) = (ps("command="), ps("etime=")) else {
+    let line = String::from_utf8_lossy(&ps.stdout);
+    // The elapsed time has no spaces; the rest of the line is the command.
+    let Some((etime, command)) = line.trim().split_once(char::is_whitespace) else {
         return false;
     };
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    is_our_process(&command, &etime, conn, now)
+    is_our_process(command.trim(), etime, conn, now)
 }
 
 /// `[[dd-]hh:]mm:ss`, as `ps -o etime` prints it on macOS and Linux.
@@ -119,6 +121,11 @@ fn is_our_process(command: &str, etime: &str, conn: &Conn, now: i64) -> bool {
 fn valid_id(id: &str) -> bool {
     id.len() == 6 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
+
+/// Looks (50 ms apart) that must find no new output before a background command
+/// counts as listening.
+#[cfg(unix)]
+const QUIET: u32 = 8;
 
 /// Whether `args` contain a flag that is `--detach` or `-d`.
 fn is_detach_flag(a: &std::ffi::OsStr) -> bool {
@@ -173,8 +180,8 @@ pub async fn detach(proxy: Option<&str>) -> anyhow::Result<()> {
     // Ready once the command has printed its address and gone quiet.
     let mut last = 0;
     let mut stable = 0;
-    for _ in 0..100 {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+    for _ in 0..400 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
         if child.try_wait()?.is_some() {
             let out = std::fs::read_to_string(&log_path).unwrap_or_default();
             let _ = std::fs::remove_file(&log_path);
@@ -187,11 +194,11 @@ pub async fn detach(proxy: Option<&str>) -> anyhow::Result<()> {
             0
         };
         last = len;
-        if stable >= 2 {
+        if stable >= QUIET {
             break;
         }
     }
-    if stable < 2 {
+    if stable < QUIET {
         let _ = signal(child.id(), "-TERM");
         let _ = std::fs::remove_file(&log_path);
         bail!("the background process did not report an address in time");
