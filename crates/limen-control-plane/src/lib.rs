@@ -55,6 +55,12 @@ pub async fn build_state(config: Config) -> anyhow::Result<AppState> {
     retention::Periods::of(&config)
         .check()
         .map_err(anyhow::Error::msg)?;
+    retention::check_schedules(
+        config.evidence_retention,
+        config.selftest_interval,
+        config.review_interval,
+    )
+    .map_err(anyhow::Error::msg)?;
     config.idp_token_key().map_err(anyhow::Error::msg)?;
     config.check_stores().map_err(anyhow::Error::msg)?;
     config.check_ocsf().map_err(anyhow::Error::msg)?;

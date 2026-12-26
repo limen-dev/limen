@@ -62,6 +62,32 @@ impl Periods {
     }
 }
 
+/// Refuses an `--evidence-retention` shorter than a schedule that reads the
+/// evidence it deletes. The scheduled self-test and access review each start
+/// when no run is newer than their interval, so deleting the last run early
+/// starts the next one early: hourly self-tests, or a review every 30 days
+/// instead of every 90. Zero (kept for ever, or schedule off) passes.
+pub fn check_schedules(
+    evidence: Duration,
+    selftest_interval: Duration,
+    review_interval: Duration,
+) -> Result<(), String> {
+    if evidence.is_zero() {
+        return Ok(());
+    }
+    for (flag, interval) in [
+        ("--selftest-interval", selftest_interval),
+        ("--review-interval", review_interval),
+    ] {
+        if evidence < interval {
+            return Err(format!(
+                "--evidence-retention is shorter than {flag}: the last scheduled run would be deleted before the next one is due, and a new one would start early"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Whether history kept for `kept` covers the last `days` days.
 #[must_use]
 pub fn covers(kept: Duration, days: u32) -> bool {
@@ -245,6 +271,23 @@ mod tests {
         let mut hour = periods(1, 400);
         hour.activity = Duration::from_hours(1);
         assert!(hour.check().is_err());
+    }
+
+    #[test]
+    fn evidence_must_outlive_the_schedules_that_read_it() {
+        let ok = |evidence: u32, selftest: u32, review: u32| {
+            check_schedules(DAY * evidence, DAY * selftest, DAY * review).is_ok()
+        };
+        assert!(ok(400, 1, 90), "the defaults");
+        assert!(ok(90, 1, 90), "equal to the longest interval");
+        assert!(ok(0, 1, 90), "kept for ever");
+        assert!(ok(30, 1, 0), "reviews off");
+        assert!(!ok(30, 1, 90), "a review would start every 30 days");
+        assert!(!ok(400, 401, 0), "self-tests too");
+        assert!(
+            check_schedules(Duration::from_hours(1), DAY, Duration::ZERO).is_err(),
+            "a self-test would run every hour"
+        );
     }
 
     #[test]

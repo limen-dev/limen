@@ -6,7 +6,7 @@ Limen deletes old history from its database for you. Set how long with flags on 
 |---|---|---|
 | Recent events, SQL statements, Kubernetes and web requests | `--activity-retention` | `30d`, at least `1d` |
 | Ended sessions | `--session-retention` | `400d`, at least `90d` |
-| Finished access requests, reviews, lifted locks, self-tests | `--evidence-retention` | `400d` |
+| Finished access requests, reviews, lifted locks, self-tests | `--evidence-retention` | `400d`, at least `--review-interval` and `--selftest-interval` |
 | Decided policy changes | `--policy-change-retention` | `90d` |
 | What [search](audit-search.md) finds | `--search-retention` | `30d` |
 | People your identity provider disabled | `--idp-purge-after` | `90d` |
