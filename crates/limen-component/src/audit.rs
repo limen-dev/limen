@@ -69,7 +69,7 @@ pub async fn ship_until<F>(
             let channel = Arc::clone(&channel);
             async move {
                 let ch = channel().map_err(|e| ShipError::Retry(e.to_string()))?;
-                let events: Vec<_> = batch.into_iter().map(|(_, e)| e).collect();
+                let events: Vec<_> = batch.into_iter().map(|(_, e)| e.into()).collect();
                 // Delivery is at least once (events keep their ids, and the console and
                 // the verifier count each once), so a call that
                 // crossed a graceful close is simply sent again.

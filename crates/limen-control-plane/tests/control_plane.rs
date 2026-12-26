@@ -725,7 +725,9 @@ async fn ingest_accepts_own_events_and_rejects_forgery_and_bad_recordings() {
     // A proxy may submit its own events; they reach the sinks.
     let own = event("proxy", &format!("{proxy_id}/boot1"));
     let accepted = ingest
-        .ingest(IngestRequest { events: vec![own] })
+        .ingest(IngestRequest {
+            events: vec![own.into()],
+        })
         .await
         .expect("own events")
         .into_inner()
@@ -746,7 +748,7 @@ async fn ingest_accepts_own_events_and_rejects_forgery_and_bad_recordings() {
     ] {
         let err = ingest
             .ingest(IngestRequest {
-                events: vec![event(component, &instance)],
+                events: vec![event(component, &instance).into()],
             })
             .await
             .expect_err("forged");
@@ -754,7 +756,7 @@ async fn ingest_accepts_own_events_and_rejects_forgery_and_bad_recordings() {
     }
     let err = ingest
         .ingest(IngestRequest {
-            events: vec![b"not json".to_vec()],
+            events: vec![b"not json".to_vec().into()],
         })
         .await
         .expect_err("garbage");
@@ -763,7 +765,7 @@ async fn ingest_accepts_own_events_and_rejects_forgery_and_bad_recordings() {
     // Only workers upload recordings.
     let chunk = RecordingChunk {
         session_id: uuid::Uuid::now_v7().to_string(),
-        data: b"{}".to_vec(),
+        data: b"{}".to_vec().into(),
         sha256: "00".into(),
         incomplete: false,
     };

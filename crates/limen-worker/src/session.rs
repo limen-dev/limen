@@ -15,6 +15,7 @@ use limen_proto::v1::{
     IssueSessionCertificatesRequest, SessionClose, SessionOpened, Signed, TunnelFrame,
 };
 use limen_session::grant::verify_grant;
+use limen_tunnel::chunks::Chunks;
 use limen_tunnel::connect::retry_if_went_away;
 use russh::keys::{Algorithm, Certificate, PrivateKey, PublicKey};
 use rustls_pki_types::pem::PemObject;
@@ -34,8 +35,6 @@ type FrameStream =
 trait WebIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> WebIo for T {}
 type BoxedWebIo = Box<dyn WebIo>;
-
-const FRAME_CHUNK: usize = 32 * 1024;
 
 /// How long a session cut short (drain, TTL) waits for its output pump.
 pub(crate) const PUMP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -123,21 +122,13 @@ pub(crate) async fn open(
         let _guard = guard;
         let pump_tx = tx.clone();
         let pump = tokio::spawn(async move {
-            let mut buf = vec![0u8; FRAME_CHUNK];
-            loop {
-                match theirs_read.read(&mut buf).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if pump_tx
-                            .send(Ok(TunnelFrame {
-                                frame: Some(Frame::Data(buf[..n].to_vec())),
-                            }))
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
+            let mut chunks = Chunks::default();
+            while let Ok(Some(data)) = chunks.next(&mut theirs_read).await {
+                let frame = TunnelFrame {
+                    frame: Some(Frame::Data(data)),
+                };
+                if pump_tx.send(Ok(frame)).await.is_err() {
+                    break;
                 }
             }
         });
