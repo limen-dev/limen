@@ -2,6 +2,7 @@ name: release
 
 # Merging the release-please pull request tags the commit and drafts a release (ADR-0024).
 # The jobs below test, build, publish and attach everything to that draft.
+# Every job has a timeout: releases run one at a time, so a job that hangs holds up the next.
 
 on:
   push:
@@ -20,6 +21,7 @@ jobs:
   please:
     name: release pull request
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
       pull-requests: write
@@ -37,12 +39,13 @@ jobs:
           manifest-file: .release-please-manifest.json
 
   # CI builds with --locked, so the release PR needs a fresh Cargo.lock. Commits pushed
-  # with the workflow token start no workflows, so CI is dispatched by hand.
+  # with the workflow token start no workflows, so both required checks are dispatched by hand.
   lockfile:
     name: refresh Cargo.lock on the release PR
     needs: please
     if: needs.please.outputs.prs_created == 'true' && needs.please.outputs.pr_branch != ''
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
       actions: write
@@ -79,14 +82,16 @@ jobs:
               }}}' > request.json
           gh api graphql --input request.json
 
-      - name: Run CI on the release branch
+      - name: Run the required checks on the release branch
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ needs.please.outputs.pr_branch }}
         run: |
           gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+          gh workflow run secret-scan.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
 
-  # All checks must pass on the exact commit before anything is built.
+  # All checks must pass on the exact commit before anything is published. `ref` says which: when
+  # a newer push replaces a waiting run, that push's run makes the release, for an older commit.
   verify-rust:
     name: verify (rust)
     needs: please
@@ -95,6 +100,7 @@ jobs:
     with:
       # The images job below builds the same Dockerfile targets.
       images: ${{ 'false' }}
+      ref: ${{ needs.please.outputs.sha }}
     permissions:
       contents: read
 
@@ -103,6 +109,8 @@ jobs:
     needs: please
     if: needs.please.outputs.release_created == 'true'
     uses: ./.github/workflows/audit.yml
+    with:
+      ref: ${{ needs.please.outputs.sha }}
     permissions:
       contents: read
 
@@ -111,6 +119,8 @@ jobs:
     needs: please
     if: needs.please.outputs.release_created == 'true'
     uses: ./.github/workflows/infra.yml
+    with:
+      ref: ${{ needs.please.outputs.sha }}
     permissions:
       contents: read
 
@@ -119,6 +129,8 @@ jobs:
     needs: please
     if: needs.please.outputs.release_created == 'true'
     uses: ./.github/workflows/workflows.yml
+    with:
+      ref: ${{ needs.please.outputs.sha }}
     permissions:
       contents: read
 
@@ -136,6 +148,7 @@ jobs:
           # Cross-compiled on the Apple Silicon runner.
           - { target: x86_64-apple-darwin, os: macos-latest }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     permissions:
       contents: read
     env:
@@ -191,6 +204,7 @@ jobs:
           - { arch: amd64, os: ubuntu-24.04 }
           - { arch: arm64, os: ubuntu-24.04-arm }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
@@ -238,6 +252,7 @@ jobs:
     name: image manifests
     needs: [please, images, verify-rust, verify-audit, verify-infra, verify-workflows]
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: write
@@ -293,6 +308,7 @@ jobs:
     name: Helm chart
     needs: [please, manifests]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
       packages: write
@@ -346,6 +362,7 @@ jobs:
     needs: please
     if: needs.please.outputs.release_created == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
     env:
@@ -382,6 +399,7 @@ jobs:
     name: attach to the release
     needs: [please, binaries, manifests, chart, sbom, verify-rust, verify-audit, verify-infra, verify-workflows]
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: write
       packages: read
