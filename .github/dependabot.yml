@@ -10,9 +10,19 @@ updates:
       interval: weekly
     commit-message:
       prefix: "chore(deps)"
+    # / and /fuzz read the same versions from the root Cargo.toml, so an update that reaches
+    # only one Cargo.lock fails every --locked build. Each group covers both directories.
+    # A dependency goes to the first group it matches.
     groups:
+      # The exporter implements a trait from metrics: one without the other does not compile.
+      metrics:
+        patterns: [metrics, metrics-exporter-prometheus]
       minor-and-patch:
         update-types: [minor, patch]
+      # Still one pull request per breaking update, but for both directories.
+      major:
+        update-types: [major]
+        group-by: dependency-name
   - package-ecosystem: npm
     directory: /website
     schedule:
