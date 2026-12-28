@@ -2,6 +2,7 @@
 //! per-connection peer information, connectors, and the worker reverse
 //! tunnel (ADR-0003, ADR-0005).
 
+pub mod chunks;
 pub mod connect;
 pub mod framing;
 pub mod serve;

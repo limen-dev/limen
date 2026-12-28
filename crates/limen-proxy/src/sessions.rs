@@ -23,10 +23,11 @@ use limen_proto::v1::worker_tunnel_client::WorkerTunnelClient;
 use limen_proto::v1::{SessionGrant, SessionOpen, SessionRequest, SessionResponse, TunnelFrame};
 use limen_session::grant::ESTABLISH_WITHIN;
 use limen_tunnel::PeerInfo;
+use limen_tunnel::chunks::Chunks;
 use limen_tunnel::framing::{read_message, write_message};
 use serde_json::json;
 use time::OffsetDateTime;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio_rustls::server::TlsStream;
 use tokio_stream::StreamExt;
@@ -36,7 +37,6 @@ use crate::Proxy;
 use crate::tunnels::{NoWorker, SessionSlot};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-const CHUNK: usize = 32 * 1024;
 
 /// Which client protocol a session carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -994,22 +994,14 @@ async fn relay<IO>(
     let uploaded = AtomicU64::new(0);
     let downloaded = AtomicU64::new(0);
     let upload = async {
-        let mut buf = vec![0u8; CHUNK];
-        loop {
-            match reader.read(&mut buf).await {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    uploaded.fetch_add(n as u64, Ordering::Relaxed);
-                    if outbound
-                        .send(TunnelFrame {
-                            frame: Some(Frame::Data(buf[..n].to_vec())),
-                        })
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
+        let mut chunks = Chunks::default();
+        while let Ok(Some(data)) = chunks.next(&mut reader).await {
+            uploaded.fetch_add(data.len() as u64, Ordering::Relaxed);
+            let frame = TunnelFrame {
+                frame: Some(Frame::Data(data)),
+            };
+            if outbound.send(frame).await.is_err() {
+                break;
             }
         }
         let _ = outbound

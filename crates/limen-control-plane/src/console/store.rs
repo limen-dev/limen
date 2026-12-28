@@ -179,6 +179,14 @@ pub async fn list_users(db: &Db) -> Result<Vec<UserRow>, sqlx::Error> {
     .collect()
 }
 
+/// How many people [`list_users`] would list.
+pub async fn user_count(db: &Db) -> Result<usize, sqlx::Error> {
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM users WHERE actor_type = 'user'")
+        .fetch_one(db)
+        .await?;
+    Ok(usize::try_from(n).unwrap_or(0))
+}
+
 /// Bots that have logged in at least once (ADR-0019).
 pub async fn list_bots(db: &Db) -> Result<Vec<UserRow>, sqlx::Error> {
     sqlx::query(concat!(
@@ -477,6 +485,22 @@ pub async fn resource_activity(
         .collect()
 }
 
+/// When `resource` was last used: by `username`, or by anyone.
+pub async fn resource_last_used(
+    db: &Db,
+    resource: &str,
+    username: Option<&str>,
+) -> Result<Option<OffsetDateTime>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT max(started_at) FROM sessions
+          WHERE resource = $1 AND ($2::text IS NULL OR username = $2)",
+    )
+    .bind(resource)
+    .bind(username)
+    .fetch_one(db)
+    .await
+}
+
 /// Favourites and saved views one person may keep.
 pub const FAVOURITE_LIMIT: i64 = 50;
 
@@ -596,35 +620,44 @@ pub async fn resource_errors(
     let mut out: std::collections::HashMap<String, ResourceErrors> =
         std::collections::HashMap::new();
     // An audit summary is `key=value` parts joined by two spaces; the resource is one of them.
-    let denied = sqlx::query(
-        "SELECT substring(summary from '(?:^|  )resource=([^ ]+)') AS r, count(*) AS n
+    let denied = async {
+        sqlx::query(
+            "SELECT substring(summary from '(?:^|  )resource=([^ ]+)') AS r, count(*) AS n
            FROM audit_events
           WHERE kind = 'auth.denied' AND at >= now() - interval '24 hours'
           GROUP BY 1",
-    )
-    .fetch_all(db)
-    .await?;
-    let by_db = sqlx::query(
-        "SELECT s.resource AS r, count(*) AS n
+        )
+        .fetch_all(db)
+        .await
+    };
+    let by_db = async {
+        sqlx::query(
+            "SELECT s.resource AS r, count(*) AS n
            FROM db_statements d JOIN sessions s ON s.session_id = d.session_id
           WHERE d.at >= now() - interval '24 hours' AND d.error_code IS NOT NULL
             AND s.resource IS NOT NULL
           GROUP BY 1",
-    )
-    .fetch_all(db)
-    .await?;
-    let by_web = sqlx::query(
-        "SELECT resource AS r, count(*) AS n FROM web_requests
+        )
+        .fetch_all(db)
+        .await
+    };
+    let by_web = async {
+        sqlx::query(
+            "SELECT resource AS r, count(*) AS n FROM web_requests
           WHERE at >= now() - interval '24 hours' AND status >= 500 GROUP BY 1",
-    )
-    .fetch_all(db)
-    .await?;
-    let by_kube = sqlx::query(
-        "SELECT cluster AS r, count(*) AS n FROM kube_requests
+        )
+        .fetch_all(db)
+        .await
+    };
+    let by_kube = async {
+        sqlx::query(
+            "SELECT cluster AS r, count(*) AS n FROM kube_requests
           WHERE at >= now() - interval '24 hours' AND status >= 400 GROUP BY 1",
-    )
-    .fetch_all(db)
-    .await?;
+        )
+        .fetch_all(db)
+        .await
+    };
+    let (denied, by_db, by_web, by_kube) = tokio::try_join!(denied, by_db, by_web, by_kube)?;
     let mut add = |rows: &[sqlx::postgres::PgRow], set: fn(&mut ResourceErrors, i64)| {
         for row in rows {
             if let Ok(Some(name)) = row.try_get::<Option<String>, _>("r") {
@@ -934,26 +967,32 @@ fn without_nul(e: &limen_audit::Event) -> std::borrow::Cow<'_, limen_audit::Even
 #[allow(clippy::too_many_lines)] // one arm per audit event kind
 pub async fn project_events(db: &Db, events: &[limen_audit::Event]) -> Result<(), sqlx::Error> {
     use limen_audit::EventKind;
+    if events.is_empty() {
+        return Ok(());
+    }
+    let clean: Vec<_> = events.iter().map(without_nul).collect();
+    let events: Vec<(&limen_audit::Event, String)> =
+        clean.iter().map(|e| (&**e, kind_name(e.kind))).collect();
     let mut tx = db.begin().await?;
-    for e in events {
-        let e = &*without_nul(e);
-        sqlx::query(
-            "INSERT INTO audit_events (event_id, at, kind, username, session_id, summary)
-             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (event_id) DO NOTHING",
-        )
-        .bind(e.event_id)
-        .bind(e.time)
-        .bind(kind_name(e.kind))
-        .bind(&e.user)
-        .bind(e.session_id)
-        .bind(summarize(&e.data))
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "INSERT INTO audit_events (event_id, at, kind, username, session_id, summary)
+         SELECT * FROM UNNEST($1::uuid[], $2::timestamptz[], $3::text[], $4::text[], $5::uuid[], $6::text[])
+         ON CONFLICT (event_id) DO NOTHING",
+    )
+    .bind(events.iter().map(|(e, _)| e.event_id).collect::<Vec<_>>())
+    .bind(events.iter().map(|(e, _)| e.time).collect::<Vec<_>>())
+    .bind(events.iter().map(|(_, kind)| kind.as_str()).collect::<Vec<_>>())
+    .bind(events.iter().map(|(e, _)| e.user.as_deref()).collect::<Vec<_>>())
+    .bind(events.iter().map(|(e, _)| e.session_id).collect::<Vec<_>>())
+    .bind(events.iter().map(|(e, _)| summarize(&e.data)).collect::<Vec<_>>())
+    .execute(&mut *tx)
+    .await?;
+    // A copy of what was done, to search (ADR-0026).
+    crate::search::index::index_events(&mut tx, &events).await?;
+    for (e, _) in events {
         if e.kind == EventKind::KubeRequest {
             project_kube_request(&mut tx, e).await?;
         }
-        // A copy of what was done, to search (ADR-0026).
-        crate::search::index::index_event(&mut tx, e, &kind_name(e.kind)).await?;
         let Some(session_id) = e.session_id else {
             continue;
         };
@@ -2158,38 +2197,57 @@ pub async fn suggestions(db: &Db, only: Option<&str>) -> super::views::Suggestio
             .await
             .unwrap_or_default()
     }
-    super::views::Suggestions {
-        users: if only.is_some() {
-            Vec::new()
-        } else {
-            column(db, "SELECT username FROM users WHERE $1::text IS NULL ORDER BY 1 LIMIT 300", only).await
+    let (users, resources, kinds, ends) = tokio::join!(
+        async {
+            if only.is_some() {
+                Vec::new()
+            } else {
+                column(
+                    db,
+                    "SELECT username FROM users WHERE $1::text IS NULL ORDER BY 1 LIMIT 300",
+                    only,
+                )
+                .await
+            }
         },
-        resources: column(
+        column(
             db,
             "SELECT DISTINCT resource FROM sessions WHERE resource IS NOT NULL AND ($1::text IS NULL OR username = $1) ORDER BY 1 LIMIT 300",
             only,
-        )
-        .await,
-        kinds: column(
+        ),
+        column(
             db,
             "SELECT DISTINCT kind FROM sessions WHERE kind IS NOT NULL AND ($1::text IS NULL OR username = $1) ORDER BY 1 LIMIT 100",
             only,
-        )
-        .await,
-        ends: column(
+        ),
+        column(
             db,
             "SELECT DISTINCT end_reason FROM sessions WHERE end_reason IS NOT NULL AND ($1::text IS NULL OR username = $1) ORDER BY 1 LIMIT 100",
             only,
-        )
-        .await,
+        ),
+    );
+    super::views::Suggestions {
+        users,
+        resources,
+        kinds,
+        ends,
     }
 }
 
 /// The kinds seen in the trail, for the filter.
 pub async fn event_kinds(db: &Db) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar("SELECT DISTINCT kind FROM audit_events ORDER BY kind")
-        .fetch_all(db)
-        .await
+    // One index probe per kind. `SELECT DISTINCT` reads every event there is.
+    sqlx::query_scalar(
+        "WITH RECURSIVE kinds AS (
+             (SELECT kind FROM audit_events ORDER BY kind LIMIT 1)
+             UNION ALL
+             SELECT (SELECT e.kind FROM audit_events e WHERE e.kind > k.kind ORDER BY e.kind LIMIT 1)
+               FROM kinds k WHERE k.kind IS NOT NULL
+         )
+         SELECT kind FROM kinds WHERE kind IS NOT NULL ORDER BY kind",
+    )
+    .fetch_all(db)
+    .await
 }
 
 // ---- Kubernetes requests --------------------------------------------------------
@@ -2315,26 +2373,20 @@ pub async fn menu_pages(state: &crate::state::AppState, username: &str) -> (bool
         .current()
         .policy
         .takes_part_in_requests(username, groups.iter().map(String::as_str));
-    let asked: Result<bool, _> =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM access_requests WHERE requester = $1)")
-            .bind(username)
-            .fetch_one(&state.db)
-            .await;
-    let reviewing: Result<bool, _> = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM review_items WHERE lower(reviewer) = lower($1))",
+    let found: Result<(bool, bool), _> = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM access_requests WHERE requester = $1),
+                EXISTS (SELECT 1 FROM review_items WHERE lower(reviewer) = lower($1))",
     )
     .bind(username)
     .fetch_one(&state.db)
     .await;
+    // Unknown shows the page: it decides for itself what it lets this viewer read.
+    let (asked, reviewing) = found.unwrap_or((true, true));
     let approves = state.policy.current().policy.documents().iter().any(|d| {
         matches!(d, limen_policy::Document::PolicyWriter(w)
             if w.spec.approvers.groups.iter().any(|g| groups.contains(g)))
     });
-    (
-        takes_part || asked.unwrap_or(true),
-        reviewing.unwrap_or(true),
-        approves,
-    )
+    (takes_part || asked, reviewing, approves)
 }
 
 #[cfg(test)]

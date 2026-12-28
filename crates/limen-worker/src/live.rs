@@ -181,7 +181,6 @@ pub async fn run(
     let mut last_poll = Instant::now()
         .checked_sub(POLL_EVERY)
         .unwrap_or_else(Instant::now);
-    let mut client: Option<WatchClient<limen_tunnel::connect::TracedChannel>> = None;
     loop {
         tokio::select! {
             _ = tick.tick() => {}
@@ -191,10 +190,8 @@ pub async fn run(
         if taps.is_empty() {
             continue;
         }
-        if client.is_none() {
-            client = channel().ok().map(WatchClient::new);
-        }
-        let Some(c) = client.as_mut() else { continue };
+        let Ok(channel) = channel() else { continue };
+        let mut c = WatchClient::new(channel);
         if last_poll.elapsed() >= POLL_EVERY {
             last_poll = Instant::now();
             let ids: Vec<String> = taps.iter().map(|t| t.session_id.clone()).collect();
@@ -222,14 +219,11 @@ pub async fn run(
                 }
                 Err(e) => {
                     tracing::debug!(error = %e, "polling for watchers failed");
-                    drop(taps);
-                    client = None;
                     continue;
                 }
             }
         }
-        let mut broken = false;
-        for t in taps.iter().filter(|t| t.active.load(Ordering::Relaxed)) {
+        'taps: for t in taps.iter().filter(|t| t.active.load(Ordering::Relaxed)) {
             loop {
                 let (text, cols, rows) = {
                     let mut s = t
@@ -274,17 +268,10 @@ pub async fn run(
                     }
                     Err(e) => {
                         tracing::debug!(error = %e, "publishing output failed");
-                        broken = true;
-                        break;
+                        break 'taps;
                     }
                 }
             }
-            if broken {
-                break;
-            }
-        }
-        if broken {
-            client = None;
         }
     }
 }
