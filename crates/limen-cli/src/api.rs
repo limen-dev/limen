@@ -1,6 +1,9 @@
 //! Connections to the proxy.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use anyhow::{Context as _, bail};
+use limen_core::secret::Secret;
 use limen_tunnel::connect::{SharedClientConfig, TracedChannel, channel};
 use limen_tunnel::tls::{Identity, client_config};
 use rustls::ClientConfig;
@@ -112,13 +115,113 @@ pub fn tls_config(
     identity: Option<Identity>,
     alpn: &[&[u8]],
 ) -> anyhow::Result<ClientConfig> {
-    match profile::trusted_ca(server)? {
+    trusting(profile::trusted_ca(server)?.as_deref(), identity, alpn)
+}
+
+fn trusting(
+    pinned_ca: Option<&str>,
+    identity: Option<Identity>,
+    alpn: &[&[u8]],
+) -> anyhow::Result<ClientConfig> {
+    match pinned_ca {
         Some(ca) => Ok(client_config(
-            &limen_tunnel::tls::certs_from_pem(&ca)?,
+            &limen_tunnel::tls::certs_from_pem(ca)?,
             identity,
             alpn,
         )?),
         None => platform_tls_config(identity, alpn),
+    }
+}
+
+/// What a cached session configuration was built from.
+struct Built {
+    server: String,
+    alpn: Vec<u8>,
+    ca: Option<String>,
+    cert_pem: String,
+    key_pem: Secret<String>,
+    config: Arc<ClientConfig>,
+}
+
+/// Configurations kept: a listener uses one, the search one two.
+const KEPT: usize = 4;
+
+/// [`tls_config`] for a session stream as `profile`, built once per login. A
+/// local listener opens a session for each connection a client makes, and
+/// loading the system trust store each time costs more than the handshake.
+/// The files are still read every time, so an expired login is refused and a
+/// new one, or a new pinned CA, is used by the next connection.
+pub fn session_tls(
+    server: &str,
+    profile: &Profile,
+    alpn: &[u8],
+) -> anyhow::Result<Arc<ClientConfig>> {
+    session_tls_trusting(server, profile::trusted_ca(server)?, profile, alpn)
+}
+
+fn session_tls_trusting(
+    server: &str,
+    ca: Option<String>,
+    profile: &Profile,
+    alpn: &[u8],
+) -> anyhow::Result<Arc<ClientConfig>> {
+    static BUILT: Mutex<Vec<Built>> = Mutex::new(Vec::new());
+    let identity = profile.identity()?;
+    let mut built = BUILT.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(b) = built.iter().find(|b| {
+        b.server == server
+            && b.alpn == alpn
+            && b.ca == ca
+            && b.cert_pem == profile.cert_pem
+            && b.key_pem.expose() == profile.key_pem.expose()
+    }) {
+        return Ok(Arc::clone(&b.config));
+    }
+    let config = Arc::new(trusting(ca.as_deref(), Some(identity), &[alpn])?);
+    built.retain(|b| !(b.server == server && b.alpn == alpn));
+    if built.len() == KEPT {
+        built.remove(0);
+    }
+    built.push(Built {
+        server: server.to_owned(),
+        alpn: alpn.to_vec(),
+        ca,
+        cert_pem: profile.cert_pem.clone(),
+        key_pem: profile.key_pem.clone(),
+        config: Arc::clone(&config),
+    });
+    Ok(config)
+}
+
+/// Bytes per direction a session copies at once: a few TLS records, so a bulk
+/// transfer costs fewer reads and writes than tokio's 8 KiB default.
+const COPY_BUFFER: usize = 64 * 1024;
+
+/// Pipe a local connection and a session stream into each other until both end.
+pub async fn pipe<A, B>(local: &mut A, upstream: &mut B) -> std::io::Result<(u64, u64)>
+where
+    A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + ?Sized,
+    B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + ?Sized,
+{
+    tokio::io::copy_bidirectional_with_sizes(local, upstream, COPY_BUFFER, COPY_BUFFER).await
+}
+
+/// One direction of [`pipe`]. Every read is flushed on, so nothing typed or
+/// answered waits for more.
+pub async fn copy<R, W>(from: &mut R, to: &mut W) -> std::io::Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin + ?Sized,
+    W: tokio::io::AsyncWrite + Unpin + ?Sized,
+{
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let mut buffer = vec![0; COPY_BUFFER];
+    loop {
+        let n = from.read(&mut buffer).await?;
+        if n == 0 {
+            return to.flush().await;
+        }
+        to.write_all(&buffer[..n]).await?;
+        to.flush().await?;
     }
 }
 
@@ -209,6 +312,92 @@ mod tests {
     fn only_session_long_calls_are_streams() {
         assert!(is_stream("/limen.v1.Tunnel/OpenSession"));
         assert!(!is_stream("/limen.v1.Resources/ListResources"));
+    }
+
+    #[test]
+    fn a_session_configuration_is_built_once_per_login() {
+        use std::sync::Arc;
+        let login = |lasts: i64| {
+            let key = rcgen::KeyPair::generate().expect("key");
+            let cert = rcgen::CertificateParams::default()
+                .self_signed(&key)
+                .expect("cert");
+            super::Profile {
+                meta: crate::profile::ProfileMeta {
+                    proxy: "limen.test:443".into(),
+                    username: "u".into(),
+                    roles: Vec::new(),
+                    login_id: "l".into(),
+                    expires_at_unix: time::OffsetDateTime::now_utc().unix_timestamp() + lasts,
+                },
+                key_pem: limen_core::secret::Secret::new(key.serialize_pem()),
+                cert_pem: cert.pem(),
+            }
+        };
+        let mut first = login(3600);
+        let ca = Some(first.cert_pem.clone());
+        let get = |p: &super::Profile, ca: &Option<String>, alpn: &[u8]| {
+            super::session_tls_trusting("limen.test:443", ca.clone(), p, alpn)
+        };
+        let built = get(&first, &ca, b"a/1").expect("config");
+        assert_eq!(built.alpn_protocols, [b"a/1".to_vec()]);
+        assert!(Arc::ptr_eq(
+            &built,
+            &get(&first, &ca, b"a/1").expect("same")
+        ));
+        let other = get(&first, &ca, b"b/1").expect("another protocol");
+        assert_eq!(other.alpn_protocols, [b"b/1".to_vec()]);
+
+        // A new login, or another pinned CA, is used by the next connection.
+        let second = login(3600);
+        let renewed = get(&second, &ca, b"a/1").expect("new login");
+        assert!(!Arc::ptr_eq(&built, &renewed));
+        let repinned = get(&second, &Some(second.cert_pem.clone()), b"a/1").expect("new CA");
+        assert!(!Arc::ptr_eq(&renewed, &repinned));
+
+        // A cached configuration doesn't outlive the login.
+        get(&first, &ca, b"b/1").expect("still logged in");
+        first.meta.expires_at_unix -= 7200;
+        let refused = get(&first, &ca, b"b/1").expect_err("expired").to_string();
+        assert!(refused.contains("limen login"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_pipe_carries_both_directions_and_passes_the_end_on() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (mut client, mut local) = tokio::io::duplex(1024);
+        let (mut upstream, mut server) = tokio::io::duplex(1024);
+        let piped =
+            tokio::spawn(
+                async move { super::pipe(&mut local, &mut upstream).await.expect("pipe") },
+            );
+        let echo = tokio::spawn(async move {
+            let mut all = Vec::new();
+            server.read_to_end(&mut all).await.expect("read");
+            server.write_all(&all).await.expect("write");
+        });
+        let sent = vec![7u8; 300_000];
+        client.write_all(&sent).await.expect("write");
+        client.shutdown().await.expect("shutdown");
+        let mut back = Vec::new();
+        client.read_to_end(&mut back).await.expect("read");
+        echo.await.expect("echo");
+        assert_eq!(back, sent);
+        assert_eq!(piped.await.expect("pipe"), (300_000, 300_000));
+    }
+
+    #[tokio::test]
+    async fn a_copy_passes_a_short_read_on_at_once() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (mut typed, mut from) = tokio::io::duplex(1024);
+        let (to, mut shown) = tokio::io::duplex(1024);
+        // A writer that holds everything until it is flushed.
+        let mut to = tokio::io::BufWriter::new(to);
+        let task = tokio::spawn(async move { super::copy(&mut from, &mut to).await });
+        typed.write_all(b"x").await.expect("write");
+        assert_eq!(shown.read_u8().await.expect("read"), b'x');
+        drop(typed);
+        task.await.expect("task").expect("copy");
     }
 
     #[test]
