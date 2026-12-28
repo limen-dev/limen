@@ -226,7 +226,7 @@ pub async fn connect(
 async fn session(mut local: Box<dyn Io>, proxy: Option<&str>, resource: &str, user: &str) {
     match super::ssh::open_session(proxy, limen_tunnel::alpn::REDIS, resource, user).await {
         Ok(mut upstream) => {
-            let _ = tokio::io::copy_bidirectional(&mut local, &mut upstream).await;
+            let _ = crate::api::pipe(&mut local, &mut upstream).await;
         }
         Err(e) => {
             let _ = local.write_all(&refusal(&e)).await;

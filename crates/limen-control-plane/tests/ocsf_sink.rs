@@ -99,7 +99,7 @@ async fn ingest(h: &Harness, n: usize) {
                 producer(&proxy_id, i),
                 serde_json::json!({ "kind": "ssh", "resource": "web-1", "proxy_id": proxy_id, "i": i }),
             );
-            serde_json::to_vec(&event).expect("json")
+            serde_json::to_vec(&event).expect("json").into()
         })
         .collect();
     client

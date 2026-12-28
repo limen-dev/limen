@@ -125,31 +125,46 @@ pub fn outcome(kind: &str, data: &Value) -> &'static str {
 }
 
 /// Add one event to the index. Idempotent by event id.
-pub async fn index_event(
+///
+/// All of them in one statement: a round trip an event was most of what
+/// projecting a busy trail cost.
+pub async fn index_events(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    e: &limen_audit::Event,
-    kind: &str,
+    events: &[(&limen_audit::Event, String)],
 ) -> Result<(), sqlx::Error> {
-    let Some(text) = event_text(kind, &e.data) else {
+    let rows: Vec<_> = events
+        .iter()
+        .filter_map(|(e, kind)| Some((*e, kind.as_str(), event_text(kind, &e.data)?)))
+        .collect();
+    if rows.is_empty() {
         return Ok(());
-    };
+    }
     sqlx::query(
         "INSERT INTO audit_search (event_id, at, kind, username, session_id, resource, outcome, text)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (event_id) DO NOTHING",
+         SELECT * FROM UNNEST($1::uuid[], $2::timestamptz[], $3::text[], $4::text[], $5::uuid[], $6::text[], $7::text[], $8::text[])
+         ON CONFLICT (event_id) DO NOTHING",
     )
-    .bind(e.event_id)
-    .bind(e.time)
-    .bind(kind)
-    .bind(&e.user)
-    .bind(e.session_id)
+    .bind(rows.iter().map(|(e, ..)| e.event_id).collect::<Vec<_>>())
+    .bind(rows.iter().map(|(e, ..)| e.time).collect::<Vec<_>>())
+    .bind(rows.iter().map(|(_, kind, _)| *kind).collect::<Vec<_>>())
+    .bind(rows.iter().map(|(e, ..)| e.user.as_deref()).collect::<Vec<_>>())
+    .bind(rows.iter().map(|(e, ..)| e.session_id).collect::<Vec<_>>())
     .bind(
-        e.data
-            .get("resource")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty()),
+        rows.iter()
+            .map(|(e, ..)| {
+                e.data
+                    .get("resource")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            })
+            .collect::<Vec<_>>(),
     )
-    .bind(outcome(kind, &e.data))
-    .bind(text)
+    .bind(
+        rows.iter()
+            .map(|(e, kind, _)| outcome(kind, &e.data))
+            .collect::<Vec<_>>(),
+    )
+    .bind(rows.iter().map(|(.., text)| text.as_str()).collect::<Vec<_>>())
     .execute(&mut **tx)
     .await
     .map(|_| ())
