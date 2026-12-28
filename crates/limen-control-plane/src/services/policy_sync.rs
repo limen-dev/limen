@@ -4,7 +4,6 @@ use limen_proto::v1::policy_sync_server::PolicySync;
 use limen_proto::v1::{
     GetPolicySnapshotRequest, GetServerVersionRequest, GetServerVersionResponse, Signed,
 };
-use limen_session::snapshot::Restrictions;
 use time::OffsetDateTime;
 use tonic::{Request, Response, Status};
 
@@ -32,47 +31,24 @@ impl PolicySync for PolicySyncService {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
             .ok_or_else(|| Status::unavailable("snapshot signer not ready"))?;
-        let loaded = self.0.policy.current();
-        // Locks and kills come from the database on every request, so they
-        // reach every proxy and worker within one refresh (10 s).
-        let restrictions = Restrictions {
-            locked_users: db::active_locks(&self.0.db)
-                .await
-                .map_err(|e| internal("reading locks", e))?
-                .into_iter()
-                .map(|l| l.username)
-                .collect(),
-            killed_sessions: db::recent_kills(&self.0.db)
-                .await
-                .map_err(|e| internal("reading session kills", e))?
-                .into_iter()
-                .collect(),
-            revoked_logins: db::recent_revoked_logins(&self.0.db)
-                .await
-                .map_err(|e| internal("reading ended logins", e))?
-                .into_iter()
-                .collect(),
-            revoked_components: db::revoked_components(&self.0.db)
-                .await
-                .map_err(|e| internal("reading revoked components", e))?
-                .into_iter()
-                .collect(),
-            // Grants come from the database on every request, like locks, so
-            // an approval or a revocation reaches every proxy and worker
-            // within one refresh.
-            grants: crate::access::active_for_snapshot(&self.0)
-                .await
-                .map_err(|e| internal("reading access grants", e))?,
-            denies: crate::reviews::active_denies(&self.0.db)
-                .await
-                .map_err(|e| internal("reading access overrides", e))?,
-        };
-        let signed = limen_session::snapshot::sign(
+        let held = request.into_inner().held_documents_sha256;
+        let (loaded, documents) = self
+            .0
+            .policy
+            .current_documents()
+            .map_err(|e| internal("reading the policy", e))?;
+        // Locks, kills, and grants come from the database on every request, so
+        // they reach every proxy and worker within one refresh (10 s).
+        let restrictions = db::restrictions(&self.0.db)
+            .await
+            .map_err(|e| internal("reading locks, revocations, and grants", e))?;
+        let signed = limen_session::snapshot::sign_for(
             &key,
             loaded.version,
-            &loaded.policy,
+            &documents,
             &restrictions,
             OffsetDateTime::now_utc(),
+            &held,
         )
         .map_err(|e| internal("signing policy snapshot", e))?;
         Ok(Response::new(signed))

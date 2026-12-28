@@ -316,4 +316,43 @@ mod tests {
         assert_eq!(events.len(), 4);
         assert!(events.iter().all(|e| e.kind == EventKind::WorkerEnroll));
     }
+
+    /// A real write failure on the JSONL file (ENOSPC, from `/dev/full`)
+    /// reaches the emitter: under fail closed the action is refused, and only
+    /// degrade lets it through, counted. tokio hands the write to a blocking
+    /// task, so the sink must surface that task's error, not drop it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_full_disk_under_the_jsonl_sink_fails_closed() {
+        let sink = Arc::new(
+            JsonlFileSink::open(std::path::Path::new("/dev/full"))
+                .await
+                .expect("open /dev/full"),
+        );
+        let closed = Emitter::new("worker", "w-1", sink.clone(), FailureMode::FailClosed);
+        let err = closed
+            .emit(
+                EventKind::WorkerEnroll,
+                Context::default(),
+                serde_json::json!({"x": true}),
+            )
+            .await
+            .expect_err("a write to a full disk must refuse the action");
+        // The write's own ENOSPC, not a later error from `sync_data` (which
+        // fails on `/dev/full` for another reason).
+        let AuditError::SinkUnavailable(io) = &err;
+        assert_eq!(io.raw_os_error(), Some(28), "ENOSPC, saw {err}");
+        assert_eq!(closed.degraded_failures(), 0);
+
+        let degrade = Emitter::new("worker", "w-1", sink, FailureMode::Degrade);
+        degrade
+            .emit(
+                EventKind::WorkerEnroll,
+                Context::default(),
+                serde_json::Value::Null,
+            )
+            .await
+            .expect("degrade lets the action go ahead");
+        assert_eq!(degrade.degraded_failures(), 1);
+    }
 }
