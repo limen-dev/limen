@@ -152,7 +152,7 @@ flate2 = "1.1.10"
 aws-sdk-sts = { version = "1.122", default-features = false, features = ["rt-tokio", "default-https-client"] }
 aws-sdk-s3 = { version = "1.152", default-features = false, features = ["rt-tokio", "default-https-client"] }
 metrics = "0.24.6"
-metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
+metrics-exporter-prometheus = { version = "0.19.0", default-features = false }
 
 # Testing
 tempfile = "3.27"
