@@ -1,0 +1,29 @@
+# Mutation testing (docs/runbooks/mutation-testing.md, .github/workflows/mutants.yml): cargo-mutants
+# breaks one expression at a time and checks that a test fails. Only the code that decides who may
+# do what is in scope: a change there that no test notices is a hole in the tests that matter most.
+# Add a file once its survivors are dealt with, so a red run always means something new.
+examine_globs = [
+  "crates/limen-worker/src/amqp/rules.rs",
+  "crates/limen-worker/src/broker.rs",
+  "crates/limen-worker/src/dial.rs",
+  "crates/limen-worker/src/kafka/rules.rs",
+  "crates/limen-worker/src/mongo/rules.rs",
+  "crates/limen-worker/src/redis/rules.rs",
+]
+exclude_re = [
+  # broker.rs holds the name patterns grants are written in, which are in scope. The rest of it is
+  # connection set-up (credentials file, TLS, broker cache), which decides nothing about access.
+  'broker\.rs.*(Settings|Credential|host_of|roots_from_pem|client_config|parse_credentials)',
+  # A loop counter that stops moving: the test hangs until the timeout. Noticed, but slowly.
+  'replace \+= with \*= in (glob|glob_match|grant_allows|Rules::keys_of)$',
+  # The same result by another way: matching resumes at the star itself, which is read again.
+  'replace \+ with \* in (glob|glob_match)$',
+  # Differs only for a command whose last key is 0 but whose first is not, which no server reports.
+  'replace < with <= in Rules::keys_of$',
+]
+
+# Build and run only the unit tests: they need no containers, and without `--lib` every mutant would
+# also link each integration test and the binary.
+additional_cargo_args = ["--lib", "--locked"]
+# A mutant that loops forever is stopped after this long; the whole suite takes about ten seconds.
+minimum_test_timeout = 60

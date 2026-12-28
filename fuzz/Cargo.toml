@@ -11,8 +11,11 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
 limen-control-plane = { path = "../crates/limen-control-plane" }
+limen-kube = { path = "../crates/limen-kube" }
 limen-policy = { path = "../crates/limen-policy" }
+limen-proto = { path = "../crates/limen-proto" }
 limen-proxy = { path = "../crates/limen-proxy" }
+limen-tunnel = { path = "../crates/limen-tunnel" }
 limen-worker = { path = "../crates/limen-worker" }
 time = "0.3"
 tokio = { version = "1", features = ["rt"] }
@@ -101,6 +104,62 @@ bench = false
 [[bin]]
 name = "sql_normalize"
 path = "fuzz_targets/sql_normalize.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kube_streams"
+path = "fuzz_targets/kube_streams.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kube_request"
+path = "fuzz_targets/kube_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "search_rules"
+path = "fuzz_targets/search_rules.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kafka_bodies"
+path = "fuzz_targets/kafka_bodies.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "amqp_rules"
+path = "fuzz_targets/amqp_rules.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "redis_rules"
+path = "fuzz_targets/redis_rules.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mongo_rules"
+path = "fuzz_targets/mongo_rules.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session_handshake"
+path = "fuzz_targets/session_handshake.rs"
 test = false
 doc = false
 bench = false

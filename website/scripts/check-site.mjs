@@ -19,7 +19,7 @@ const pages = walk(dist).filter((f) => f.endsWith('.html'));
 
 // 1. Every guide and operator runbook in docs/ is published and in the sidebar. Publishing a page nobody can navigate
 // to is how the SCIM guide went unlisted. Runbooks for people working on Limen itself stay in the repository.
-const maintainers = ['README.md', 'ci-runners.md', 'console-testing.md', 'releasing.md', 'website-publishing.md'];
+const maintainers = ['README.md', 'ci-runners.md', 'console-testing.md', 'mutation-testing.md', 'releasing.md', 'website-publishing.md'];
 const sidebar = readFileSync(join(site, 'astro.config.mjs'), 'utf8');
 for (const dir of ['docs/guides', 'docs/runbooks']) {
   for (const f of readdirSync(join(repo, dir)).filter((f) => f.endsWith('.md') && !maintainers.includes(f))) {

@@ -372,8 +372,8 @@ impl Rules {
         // What the declared object forwards to is written to: the dead-letter
         // or alternate exchange must be one the role may publish to.
         for target in &insp.forwards_to {
+            // Only checked: the refusal below names the declare, not this.
             let publish = Inspected {
-                action: "forward",
                 needs: Some(MqClass::Write),
                 names: vec![target.clone()],
                 ..Inspected::default()
@@ -631,6 +631,171 @@ mod tests {
         assert!(!ack.audited && ack.needs == Some(MqClass::Read));
     }
 
+    /// Every method that names something, field by field: a permission or a
+    /// name lost here is a check that never runs, or a hole in the trail.
+    #[test]
+    fn every_method_asks_for_the_right_permission_on_the_right_names() {
+        let some = |s: &str| Some(s.to_owned());
+        let names = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let one = || Out::new().u16(0).shortstr("a").u8(0).finish();
+        let three = || {
+            let out = Out::new().u16(0).shortstr("a").shortstr("b").shortstr("k");
+            out.u8(0).u32(0).finish()
+        };
+        let base = |action, needs| Inspected {
+            action,
+            needs: Some(needs),
+            audited: true,
+            ..Inspected::default()
+        };
+        let declared = |bits: u8, kind: &str| {
+            let out = Out::new().u16(0).shortstr("a").shortstr(kind);
+            out.u8(bits).u32(0).finish()
+        };
+        let exchange = |action| Inspected {
+            names: names(&["a"]),
+            exchange: some("a"),
+            ..base(action, MqClass::Configure)
+        };
+        let queue = |action, needs| Inspected {
+            names: names(&["a"]),
+            queue: some("a"),
+            ..base(action, needs)
+        };
+        let exchange_binding = |action| Inspected {
+            names: names(&["a", "b"]),
+            destination: some("a"),
+            exchange: some("b"),
+            routing_key: some("k"),
+            ..base(action, MqClass::Configure)
+        };
+        let queue_binding = |action| Inspected {
+            names: names(&["a", "b"]),
+            queue: some("a"),
+            exchange: some("b"),
+            routing_key: some("k"),
+            ..base(action, MqClass::Configure)
+        };
+        for (class, method, args, want) in [
+            (
+                ids::EXCHANGE,
+                10,
+                declared(0, "topic"),
+                Inspected {
+                    routing_key: some("topic"),
+                    ..exchange("declare_exchange")
+                },
+            ),
+            (
+                ids::EXCHANGE,
+                10,
+                declared(1, ""),
+                Inspected {
+                    passive: true,
+                    ..exchange("declare_exchange")
+                },
+            ),
+            (ids::EXCHANGE, 20, one(), exchange("delete_exchange")),
+            (
+                ids::EXCHANGE,
+                30,
+                three(),
+                exchange_binding("bind_exchange"),
+            ),
+            (
+                ids::EXCHANGE,
+                40,
+                three(),
+                exchange_binding("unbind_exchange"),
+            ),
+            (
+                ids::QUEUE,
+                10,
+                Out::new().u16(0).shortstr("a").u8(0).u32(0).finish(),
+                queue("declare_queue", MqClass::Configure),
+            ),
+            (ids::QUEUE, 20, three(), queue_binding("bind_queue")),
+            (ids::QUEUE, 50, three(), queue_binding("unbind_queue")),
+            (
+                ids::QUEUE,
+                30,
+                one(),
+                queue("purge_queue", MqClass::Configure),
+            ),
+            (
+                ids::QUEUE,
+                40,
+                one(),
+                queue("delete_queue", MqClass::Configure),
+            ),
+            (ids::BASIC, 20, one(), queue("consume", MqClass::Read)),
+            (ids::BASIC, 70, one(), queue("get", MqClass::Read)),
+            (
+                ids::BASIC,
+                40,
+                three(),
+                Inspected {
+                    names: names(&["a"]),
+                    exchange: some("a"),
+                    routing_key: some("b"),
+                    publish: true,
+                    ..base("publish", MqClass::Write)
+                },
+            ),
+        ] {
+            assert_eq!(inspect(class, method, &args), Ok(want), "{class}.{method}");
+        }
+    }
+
+    /// The methods that name nothing: housekeeping needs no permission, and
+    /// the rest need the one their session is about. None is audited.
+    #[test]
+    fn methods_without_a_name_are_checked_but_not_audited() {
+        for (class, method, action, needs) in [
+            (ids::CHANNEL, 10, "channel_open", None),
+            (ids::CHANNEL, 20, "channel_flow", None),
+            (ids::CHANNEL, 21, "channel_flow", None),
+            (ids::CHANNEL, 40, "channel_close", None),
+            (ids::CHANNEL, 41, "channel_close_ok", None),
+            (ids::BASIC, 10, "qos", Some(MqClass::Read)),
+            (ids::BASIC, 30, "cancel", Some(MqClass::Read)),
+            (ids::BASIC, 80, "ack", Some(MqClass::Read)),
+            (ids::BASIC, 90, "reject", Some(MqClass::Read)),
+            (ids::BASIC, 100, "recover", Some(MqClass::Read)),
+            (ids::BASIC, 110, "recover", Some(MqClass::Read)),
+            (ids::BASIC, 120, "nack", Some(MqClass::Read)),
+            (ids::CONFIRM, 10, "confirm_select", Some(MqClass::Write)),
+            (ids::TX, 10, "tx_select", Some(MqClass::Write)),
+            (ids::TX, 20, "tx_commit", Some(MqClass::Write)),
+            (ids::TX, 30, "tx_rollback", Some(MqClass::Write)),
+        ] {
+            let want = Inspected {
+                action,
+                needs,
+                ..Inspected::default()
+            };
+            assert_eq!(inspect(class, method, &[]), Ok(want), "{class}.{method}");
+        }
+    }
+
+    /// An empty queue name is the queue declared last on the channel, so the
+    /// check and the trail must see that queue. A named queue stays itself.
+    #[test]
+    fn an_empty_queue_name_becomes_the_last_declared_queue() {
+        let mut empty = consume("");
+        empty.resolve_queue(Some("orders.q"));
+        assert_eq!(empty.names, ["orders.q"]);
+        assert_eq!(empty.queue.as_deref(), Some("orders.q"));
+
+        let mut named = consume("mine");
+        named.resolve_queue(Some("orders.q"));
+        assert_eq!(named, consume("mine"));
+
+        let mut declare = declare_queue("");
+        declare.resolve_queue(Some("orders.q"));
+        assert_eq!(declare, declare_queue(""), "the server chooses a new name");
+    }
+
     #[test]
     fn what_the_worker_does_not_know_is_unsupported() {
         for (c, m) in [
@@ -814,6 +979,10 @@ mod tests {
         assert_eq!(dlx.forwards_to, ["payments"]);
         let err = r.check("/", &dlx, &none()).expect_err("no write");
         assert!(err.contains("payments"), "{err}");
+        let plain = declare_with("exchange", 0, "x-unrelated", "payments");
+        assert_eq!(plain.forwards_to, Vec::<String>::new());
+        let named = declare_with("exchange", 0, "alternate-exchange", "payments");
+        assert_eq!(named.forwards_to, ["payments"]);
         let ae = declare_with("exchange", 0, "alternate-exchange", "payments");
         assert!(r.check("/", &ae, &none()).is_err());
         let writer = Rules::new(vec![grant(
@@ -852,6 +1021,12 @@ mod tests {
             ..passive.clone()
         };
         assert!(reader.check("/", &other, &none()).is_err());
+        // It only asks, so it forwards nothing, whatever it lists.
+        let listing = Inspected {
+            forwards_to: vec!["payments".into()],
+            ..passive.clone()
+        };
+        assert!(reader.check("/", &listing, &none()).is_ok());
         // Declaring for real still needs configure.
         assert!(
             reader
@@ -926,6 +1101,10 @@ mod tests {
         // Without a key the dead letters keep their own routing keys.
         assert!(matches!(
             declare_with_dead_letter(Some(""), None),
+            Err(InspectError::Refused(_))
+        ));
+        assert!(matches!(
+            declare_with_dead_letter(Some(""), Some("")),
             Err(InspectError::Refused(_))
         ));
         // No dead-letter exchange: the key means nothing.

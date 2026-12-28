@@ -28,3 +28,4 @@ Step-by-step pages for operators.
 - [CI runners](ci-runners.md)
 - [Publishing the website](website-publishing.md)
 - [Testing the console in browsers](console-testing.md)
+- [Mutation testing](mutation-testing.md)
