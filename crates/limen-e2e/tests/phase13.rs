@@ -1386,12 +1386,17 @@ async fn the_console_pages_for_the_workflows() {
         "the audit trail is not for developers"
     );
     assert_eq!(dev.get("/console/audit?q=anything").await.status, 403);
-    // The search was audited.
-    assert!(
-        read_jsonl(&r.d, AUDIT)
-            .iter()
-            .any(|e| e["kind"] == "audit.search" && e["data"]["query"] == "for-the-watcher")
-    );
+    // The search was audited. The file is written a moment after the page is served.
+    eventually(
+        Duration::from_secs(15),
+        "the search is in the audit file",
+        || async {
+            read_jsonl(&r.d, AUDIT)
+                .iter()
+                .any(|e| e["kind"] == "audit.search" && e["data"]["query"] == "for-the-watcher")
+        },
+    )
+    .await;
 
     // ---- policy: simulator and the effective-access diff -------------------
     let page = admin.get("/console/policy").await;
