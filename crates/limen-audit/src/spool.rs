@@ -19,7 +19,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, Write};
+use std::io::{BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -30,6 +30,10 @@ const HEADER: u64 = 8;
 /// A segment remembers where every `MARK_EVERY`th record starts, so a read
 /// seeks near its first record instead of scanning the segment from the start.
 const MARK_EVERY: u64 = 64;
+const READ_BUFFER: usize = 64 * 1024;
+/// How long the flusher sleeps when nobody wakes it. Every append does, so this
+/// only bounds how long a mistake there could go unnoticed.
+const FLUSH_BACKSTOP: Duration = Duration::from_secs(1);
 /// A single event is small; refuse anything absurd.
 pub const MAX_RECORD: usize = 1024 * 1024;
 
@@ -41,6 +45,7 @@ pub struct SpoolConfig {
     /// Refuse appends once the spool holds this many bytes (ADR-0009: fail
     /// closed, or degrade, at the emitter).
     pub max_bytes: u64,
+    /// How soon to try again when a group could not be synced.
     pub fsync_interval: Duration,
     /// Consumers that must read every record before it can be deleted.
     pub consumers: Vec<String>,
@@ -129,6 +134,9 @@ struct State {
 pub struct Spool {
     config: Arc<SpoolConfig>,
     state: Arc<Mutex<State>>,
+    /// Held while a consumer's offset is made durable. Taken before `state`,
+    /// never while holding it.
+    committing: Arc<Mutex<()>>,
     /// Holds the advisory lock on `<dir>/lock` for as long as any clone lives.
     /// (The background flusher's copy has none, so it never outlives the callers' hold.)
     #[allow(dead_code)] // held for its Drop
@@ -169,6 +177,8 @@ fn scan(
     let mut pos = file.stream_position()?;
     let len = file.metadata()?.len();
     let mut torn = false;
+    // Two small reads a record otherwise.
+    let mut file = BufReader::with_capacity(READ_BUFFER, file);
     while pos < len && limit.is_none_or(|l| (records.len() as u64) < l) {
         if len - pos < HEADER {
             torn = true;
@@ -361,6 +371,7 @@ impl Spool {
                 dirty: false,
                 offsets,
             })),
+            committing: Arc::default(),
             dir_lock: Some(Arc::new(lock)),
             synced,
             appended: Arc::new(Notify::new()),
@@ -390,20 +401,23 @@ impl Spool {
             // An append wakes the flusher, which syncs right away; appends
             // that land during that sync form the next group. So a lone
             // append waits for one fsync, not for a timer, and a burst still
-            // shares fsyncs. The tick is a backstop.
-            let mut tick = tokio::time::interval(spool.config.fsync_interval);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // shares fsyncs.
+            let mut wait = FLUSH_BACKSTOP;
             loop {
                 tokio::select! {
                     () = spool.dirty.notified() => {}
-                    _ = tick.tick() => {}
+                    () = tokio::time::sleep(wait) => {}
                 }
+                wait = FLUSH_BACKSTOP;
                 match spool.flush().await {
                     Ok(()) => {}
                     // `mark_broken` has logged it once; only a restart clears
                     // it, so retrying every tick would only repeat the log.
                     Err(SpoolError::Broken(_)) => break,
-                    Err(e) => tracing::error!(error = %e, "spool fsync failed"),
+                    Err(e) => {
+                        tracing::error!(error = %e, "spool fsync failed");
+                        wait = spool.config.fsync_interval;
+                    }
                 }
             }
         });
@@ -680,22 +694,32 @@ impl Spool {
 
     /// Record that `consumer` has durably handled every record below `upto`,
     /// then delete segments no consumer needs.
+    ///
+    /// The offset is synced without holding the lock appends need: an fsync
+    /// under it stalled every append, and with it every audited action.
     pub fn commit(&self, consumer: &str, upto: u64) -> Result<(), SpoolError> {
-        let mut st = self.lock();
-        let current = *st
-            .offsets
-            .get(consumer)
-            .ok_or_else(|| SpoolError::UnknownConsumer(consumer.to_owned()))?;
-        if upto <= current {
-            return Ok(());
-        }
-        let upto = upto.min(st.next);
+        let _one_at_a_time = self
+            .committing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let upto = {
+            let st = self.lock();
+            let current = *st
+                .offsets
+                .get(consumer)
+                .ok_or_else(|| SpoolError::UnknownConsumer(consumer.to_owned()))?;
+            if upto <= current {
+                return Ok(());
+            }
+            upto.min(st.next)
+        };
         let path = self.config.dir.join("offsets").join(consumer);
         let tmp = path.with_extension("tmp");
         let mut f = File::create(&tmp)?;
         f.write_all(upto.to_string().as_bytes())?;
         f.sync_all()?;
         std::fs::rename(&tmp, &path)?;
+        let mut st = self.lock();
         st.offsets.insert(consumer.to_owned(), upto);
 
         let min = st.offsets.values().copied().min().unwrap_or(upto);
@@ -819,6 +843,46 @@ mod tests {
         c.segment_bytes = 256;
         c.fsync_interval = Duration::from_millis(2);
         c
+    }
+
+    /// Consumers commit at the same time as events arrive, and the offsets on
+    /// disk are the ones they committed: nothing is skipped or sent again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn commits_and_appends_at_once_keep_every_offset() {
+        let dir = tempfile::tempdir().expect("dir");
+        let spool = Spool::open(config(dir.path())).expect("open");
+        spool.start();
+        for _ in 0..100 {
+            spool.append(b"early").await.expect("append");
+        }
+        let commits: Vec<_> = ["a", "b", "a"]
+            .into_iter()
+            .zip([100u64, 60, 90])
+            .map(|(consumer, last)| {
+                let spool = spool.clone();
+                std::thread::spawn(move || {
+                    for upto in 1..=last {
+                        spool.commit(consumer, upto).expect("commit");
+                    }
+                })
+            })
+            .collect();
+        for _ in 0..100 {
+            spool.append(b"late").await.expect("append");
+        }
+        for c in commits {
+            c.join().expect("commits");
+        }
+        let left = |spool: &Spool| {
+            ["a", "b"].map(|c| {
+                let records = spool.read(c, 1000).expect("read");
+                (records[0].0, records.len())
+            })
+        };
+        assert_eq!(left(&spool), [(100, 100), (60, 140)]);
+        drop(spool);
+        let reopened = Spool::open(config(dir.path())).expect("reopen");
+        assert_eq!(left(&reopened), [(100, 100), (60, 140)]);
     }
 
     /// Reads seek to a mark near their first record; whatever the start and

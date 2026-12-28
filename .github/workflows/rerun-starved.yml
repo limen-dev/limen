@@ -1,0 +1,37 @@
+name: rerun-starved
+
+# Runs a job again when GitHub had no runner for it. A job that waits 15 minutes for a hosted
+# runner (macOS, when GitHub is short of them) is cancelled before its first step, and `ci-ok`
+# fails with nothing tested. A job that ran and failed is never run again: that is a result.
+# At most three attempts (scripts/ci-rerun-starved.sh; docs/runbooks/ci-runners.md).
+
+on:
+  workflow_run:
+    workflows: [ci, rust]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: Run starved jobs again
+    if: contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion) && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write # run the jobs again
+      checks: read # why a job was cancelled is an annotation on its check
+      contents: read
+    steps:
+      # workflow_run checks out the default branch, never the pull request's code.
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run them again, if no runner is all that was missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: scripts/ci-rerun-starved.sh "$RUN_ID"

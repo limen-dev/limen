@@ -725,7 +725,9 @@ async fn ingest_accepts_own_events_and_rejects_forgery_and_bad_recordings() {
     // A proxy may submit its own events; they reach the sinks.
     let own = event("proxy", &format!("{proxy_id}/boot1"));
     let accepted = ingest
-        .ingest(IngestRequest { events: vec![own] })
+        .ingest(IngestRequest {
+            events: vec![own.into()],
+        })
         .await
         .expect("own events")
         .into_inner()
@@ -746,7 +748,7 @@ async fn ingest_accepts_own_events_and_rejects_forgery_and_bad_recordings() {
     ] {
         let err = ingest
             .ingest(IngestRequest {
-                events: vec![event(component, &instance)],
+                events: vec![event(component, &instance).into()],
             })
             .await
             .expect_err("forged");
@@ -754,7 +756,7 @@ async fn ingest_accepts_own_events_and_rejects_forgery_and_bad_recordings() {
     }
     let err = ingest
         .ingest(IngestRequest {
-            events: vec![b"not json".to_vec()],
+            events: vec![b"not json".to_vec().into()],
         })
         .await
         .expect_err("garbage");
@@ -763,7 +765,7 @@ async fn ingest_accepts_own_events_and_rejects_forgery_and_bad_recordings() {
     // Only workers upload recordings.
     let chunk = RecordingChunk {
         session_id: uuid::Uuid::now_v7().to_string(),
-        data: b"{}".to_vec(),
+        data: b"{}".to_vec().into(),
         sha256: "00".into(),
         incomplete: false,
     };
@@ -782,8 +784,7 @@ async fn drain_ships_the_spool_to_every_sink() {
         eprintln!("SKIPPED: set LIMEN_TEST_DATABASE_URL");
         return;
     };
-    let before = h.audit_events().await.len();
-    for i in 0..40 {
+    let append = async |i: u64| {
         let event = limen_audit::Event::new(
             limen_audit::EventKind::SessionRecording,
             limen_audit::Producer {
@@ -799,6 +800,14 @@ async fn drain_ships_the_spool_to_every_sink() {
             .append(&serde_json::to_vec(&event).expect("json"))
             .await
             .expect("append");
+    };
+    // `run` starts the sinks in its own task, after a database call. Draining
+    // before that finds no sink to wait for, so see one record shipped first.
+    append(0).await;
+    let before = h.audit_events().await.len();
+    assert!(before >= 1, "the sinks did not start");
+    for i in 1..=40 {
+        append(i).await;
     }
     let report = h
         .state
