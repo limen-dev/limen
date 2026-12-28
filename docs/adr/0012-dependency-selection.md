@@ -35,7 +35,7 @@ A dependency is adopted only if all of these hold:
 | CLI completions | clap_complete 4.6.11 | | 2026-10 | Adopt. Same maintainers and release train as clap; generates `limen config completions <shell>`. No advisories; MIT/Apache-2.0 |
 | Docs diagrams | @mermaid-js/mermaid-cli 12.0.0 (MIT) | | 2026-09-24 | Adopt as a **maintainer tool only**: `website/scripts/render-mermaid.mjs` runs it with `npx` to draw the Mermaid blocks in `docs/` as light and dark SVGs (committed under `docs/diagrams/mermaid/`). It is not in `website/package.json`, not in the site's build or CI, and nothing from it runs in the reader's browser. The build only checks that each block has its pictures (#139) |
 | Telemetry | tracing 0.1.44, tracing-subscriber 0.3.23, opentelemetry(-otlp) 0.33.1, tracing-opentelemetry 0.34 | OTLP over HTTP/protobuf with the blocking reqwest client (shares reqwest and prost; no second tonic). ADR-0040 | 2025-12 → 2026-10 | Adopt |
-| Metrics | metrics 0.24.6 + metrics-exporter-prometheus 0.18.3, cadence 1.8.0 | | 2026-04/05 | Adopt |
+| Metrics | metrics 0.25.1 + metrics-exporter-prometheus 0.19.0, cadence 1.8.0 | | 2026-12 | Adopt |
 | Version comparison | semver 1.0.28 (dtolnay) | | | Adopt. Already in `Cargo.lock` as a build dependency (`rustc_version`, through `aws-types`); now also a runtime dependency of `limen-component`, for the upgrade gate (ADR-0045), where pre-release ordering (`rc.2` < `rc.10` < release) must be right. Not written ourselves for that reason. `cargo deny` and `cargo audit` clean (2026-11-06) |
 | SSH | russh 0.64.1 | | 2026-10-05 | Adopt, at ≥ 0.60.3 (RUSTSEC-2026-0154 fixed). Fuzz our usage |
 | SSH certs | ssh-key 0.6.7 (RustCrypto) | | 2026-06 | Adopt |
@@ -54,7 +54,7 @@ A dependency is adopted only if all of these hold:
 | AWS describe calls and XML (discovery) | none | | | **Not adopted (Phase 13).** Discovery signs its calls with the worker's own SigV4 and reads answers with a small bounded XML reader (`limen-worker/src/discovery/xml.rs`), instead of adding `aws-sdk-ec2`, `-rds`, `-redshift`, `-elasticache` and `-eks`: the surface is five read calls, and the SDKs add large compile and review cost for it |
 | YAML | serde_yaml | 0.9.34+deprecated | 2024-03 | **Reject**: deprecated |
 | YAML | serde_yml | 0.0.13 | | **Reject**: RUSTSEC-2025-0068 (unsound, unmaintained) |
-| YAML | serde-saphyr | 2.0.0 | 2026-10-13 | **Adopt** (pure Rust, active) |
+| YAML | serde-saphyr | 3.1.0 | 2026-12-13 | **Adopt** (pure Rust, active) |
 | Rate limiting | governor 0.10.4 | | 2025-12 | Adopt |
 | HTML templates | askama 0.16.1 | | 2026-09 | **Adopt** (compile-time templates, escapes by default). Enable only `derive` and `std`; no Askama config file is used, so its unused `config` feature and unmaintained `basic-toml` are excluded. maud 0.27.0 (last release 2025-02) passed over for that reason |
 | URL parsing | url 2.5.8 | | 2026-01-05 | **Adopt** (WHATWG URL parser; already used by OIDC, now also parses Phase 12 app origins and upstream targets). No RustSec advisory in the 2026-10 audit |
