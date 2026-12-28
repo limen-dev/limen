@@ -214,7 +214,7 @@ async fn session(
 ) {
     match open(proxy, resource, user, slot, group).await {
         Ok(mut upstream) => {
-            let _ = tokio::io::copy_bidirectional(&mut local, &mut upstream).await;
+            let _ = crate::api::pipe(&mut local, &mut upstream).await;
         }
         Err(e) => {
             ui::error(&e.context("Limen refused the connection"));

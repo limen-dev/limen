@@ -147,9 +147,13 @@ pub async fn run_consumer<F, Fut>(
                 () = flipped(&mut shutdown, true) => {}
                 () = flipped(&mut deadline, false) => {}
             }
-            let mut grown = spool.read(&config.name, config.batch_max).unwrap_or(batch);
-            cap_bytes(&mut grown, config.batch_max_bytes);
-            grown
+            // Only what arrived meanwhile; the rest was read and checked.
+            let next = batch.last().map_or(0, |(i, _)| i + 1);
+            if let Ok(more) = spool.read_from(next, config.batch_max - batch.len()) {
+                batch.extend(more);
+            }
+            cap_bytes(&mut batch, config.batch_max_bytes);
+            batch
         } else {
             batch
         };
@@ -163,7 +167,14 @@ pub async fn run_consumer<F, Fut>(
             Ok(()) => {
                 metrics::counter!("limen_audit_shipped_total", "consumer" => config.name.clone())
                     .increment(count as u64);
-                if let Err(e) = spool.commit(&config.name, upto) {
+                // An fsync: not on a thread that serves sessions.
+                let committed = {
+                    let (spool, name) = (spool.clone(), config.name.clone());
+                    tokio::task::spawn_blocking(move || spool.commit(&name, upto))
+                        .await
+                        .unwrap_or_else(|e| Err(std::io::Error::other(e).into()))
+                };
+                if let Err(e) = committed {
                     // The offset did not move, so the next read returns the
                     // same batch. Back off rather than re-send it in a loop.
                     let mut delay = backoff.next_delay(rand::random());
