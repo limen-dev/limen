@@ -7,6 +7,7 @@ mod common;
 
 use common::{Harness, forwarded};
 use limen_audit::EventKind;
+use limen_control_plane::selftest::{Started, Trigger, claim};
 use limen_proto::v1::controls_client::ControlsClient;
 use limen_proto::v1::reviews_client::ReviewsClient;
 use limen_proto::v1::{
@@ -239,11 +240,23 @@ async fn only_admins_start_a_run_and_only_readers_see_one() {
 #[tokio::test]
 async fn a_second_click_gets_the_run_in_progress_and_a_third_is_rate_limited() {
     let Some(r) = rig().await else { return };
-    let (a, b) = tokio::join!(r.run(), r.run());
-    let (a, b) = (a.expect("a"), b.expect("b"));
+    // Claimed, not started: a real run can finish before the second click arrives.
+    let click = || claim(&r.h.state, Trigger::Manual, "admin");
+    let (a, b) = tokio::join!(click(), click());
+    let (a, b) = match (a.expect("a"), b.expect("b")) {
+        (Some(Started::New(a)), Some(Started::AlreadyRunning(b)))
+        | (Some(Started::AlreadyRunning(b)), Some(Started::New(a))) => (a, b),
+        other => panic!("one click starts the run, the other gets it: {other:?}"),
+    };
     assert_eq!(a.id, b.id, "one run, shared");
-    assert_ne!(a.already_running, b.already_running);
-    r.finished(&a.id).await;
+    let shared = r.run().await.expect("while it runs");
+    assert!(shared.already_running);
+    assert_eq!(shared.id, a.id.to_string());
+    sqlx::query("UPDATE selftest_runs SET status = 'passed', finished_at = now() WHERE id = $1")
+        .bind(a.id)
+        .execute(&r.h.state.db)
+        .await
+        .expect("finish the run");
     let again = r.run().await.expect_err("too soon");
     assert_eq!(again.code(), Code::ResourceExhausted);
 }

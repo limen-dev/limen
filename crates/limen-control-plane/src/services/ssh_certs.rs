@@ -72,12 +72,12 @@ impl SshCertificates for SshCertificatesService {
             ));
         }
 
-        // A revoked proxy's grants are refused at once, from the database.
-        if db::revoked_components(&self.0.db)
+        // Everything admins shut off or granted, from the database, so it
+        // counts here at once.
+        let restrictions = db::restrictions(&self.0.db)
             .await
-            .map_err(|e| internal("checking revoked components", e))?
-            .contains(&verified.proxy.id)
-        {
+            .map_err(|e| internal("reading locks, revocations, and grants", e))?;
+        if restrictions.is_revoked(&verified.proxy.id) {
             return Err(Status::permission_denied("the proxy has been revoked"));
         }
 
@@ -85,14 +85,12 @@ impl SshCertificates for SshCertificatesService {
         let loaded = self.0.policy.current();
         // Roles from approved access requests count, and the session's
         // certificate never outlives the grant it depends on (ADR-0025).
-        let effective = crate::access::effective_roles_now(
-            &self.0,
+        let effective = restrictions.effective_roles(
             &verified.user.username,
             &verified.user.roles,
             &grant.resource,
-        )
-        .await
-        .map_err(|e| internal("reading access grants", e))?;
+            now.unix_timestamp(),
+        );
         let decision = loaded.policy.evaluate(&AccessRequest {
             roles: &effective.roles,
             resource: &grant.resource,
@@ -103,17 +101,16 @@ impl SshCertificates for SshCertificatesService {
                 "policy no longer allows this session: {decision:?}"
             )));
         }
-        // Locks are read from the database, so a lock takes effect here at once.
-        if db::is_locked(&self.0.db, &verified.user.username)
-            .await
-            .map_err(|e| internal("checking locks", e))?
-        {
+        // Asked of the database, which compares names as it stored them and
+        // remembers every ended login.
+        let (locked, logged_out) =
+            db::lock_and_logout(&self.0.db, &verified.user.username, &verified.user.login_id)
+                .await
+                .map_err(|e| internal("checking locks and ended logins", e))?;
+        if locked {
             return Err(Status::permission_denied("user locked"));
         }
-        if db::is_login_revoked(&self.0.db, &verified.user.login_id)
-            .await
-            .map_err(|e| internal("checking ended logins", e))?
-        {
+        if logged_out {
             return Err(Status::permission_denied("logged out"));
         }
         if !loaded
@@ -152,6 +149,7 @@ impl SshCertificates for SshCertificatesService {
             }
             None => USER_CERT_TTL,
         };
+        // Two signatures by different keys (calls to KMS, in production): at once.
         let user_cert = self
             .0
             .cas
@@ -164,9 +162,7 @@ impl SshCertificates for SshCertificatesService {
                 permit_pty: true,
                 // Phase 2 doesn't forward ports; the worker refuses forwarding too.
                 permit_port_forwarding: false,
-            })
-            .await
-            .map_err(|e| internal("issuing SSH user certificate", e))?;
+            });
         let host_cert = self
             .0
             .cas
@@ -176,9 +172,10 @@ impl SshCertificates for SshCertificatesService {
                 principals: vec![grant.resource.clone(), format!("{}.limen", grant.resource)],
                 key_id: format!("limen:{}:{}", grant.session_id, worker.id),
                 ttl: HOST_CERT_TTL,
-            })
-            .await
-            .map_err(|e| internal("issuing SSH host certificate", e))?;
+            });
+        let (user_cert, host_cert) = tokio::join!(user_cert, host_cert);
+        let user_cert = user_cert.map_err(|e| internal("issuing SSH user certificate", e))?;
+        let host_cert = host_cert.map_err(|e| internal("issuing SSH host certificate", e))?;
         tracing::info!(session = %grant.session_id, user = %grant.username, resource = %grant.resource, login = %grant.principal, worker = %worker.id, "issued SSH session certificates");
         Ok(Response::new(IssueSessionCertificatesResponse {
             user_certificate: user_cert
