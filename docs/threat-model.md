@@ -106,6 +106,7 @@ Out of scope for v1: a compromised AWS account root or KMS itself; a compromised
 | T: grant replay | Grant TTL ≤ 60 s to establish. Nonce LRU on the worker. The grant is bound to the session ID |
 | R: proxy denies having routed a session | Both the proxy and the worker emit events that share the `session_id` |
 | D: tunnel exhaustion | Max concurrent streams per tunnel. Per-user session caps |
+| T/E: a snapshot without documents is paired with the wrong policy, or taken for an empty one (ADR-0063) | The signed snapshot carries the SHA-256 of its documents. A component uses it only with documents it verified earlier that have that digest, and refuses it otherwise, also when it reads both from disk at startup. Restrictions are never left out. The version and `issued_at` rules are unchanged |
 
 ### TB3: Worker ↔ target
 | Threat | Mitigation |
@@ -196,6 +197,7 @@ Out of scope for v1: a compromised AWS account root or KMS itself; a compromised
 | I/T: the command builder on a resource page (`connect_builder`, ADR-0055) names an identity or database the viewer doesn't hold, or puts attacker-chosen text on a command line | Read-only and no new endpoint: the choices are query parameters on the resource page. The identities and what they may open come from the viewer's own roles and active grants for that resource (the `reachable` rules), never an admin's view of others; a resource they can't open is a 404 first. Every value is checked against that access and against a plain-name rule (letters, digits, `_ . -`, `/` in a vhost, not starting with `-`) before it reaches a command; a refused value gives a sentence and no command, and only plain values are echoed. Flags come from one table that a test checks against the CLI reference. Text is HTML-escaped. It shows what policy grants; the proxy and workers still decide each request |
 | E: a person approves their own policy change in the console | The console calls the same decision functions as the API: never the author, nor whoever started the change's CI run, only admins and the grant's approver groups (checked against today's policy and the groups at their latest login); decisions are CSRF-protected posts and audited (`policy.change_decided`) |
 | S: a stolen cookie lives longer now that sign-ins last 8 hours (A-console) | Lock, kill and every-request lock checks still end it at once; the lifetime is configurable (`LIMEN_CONSOLE_SESSION_TTL`) and capped by the maximum certificate lifetime. Limit: no device binding |
+| I: a compressed response gives a page's form token away (BREACH) | Only the embedded static files are compressed. Pages are not (ADR-0063) |
 
 ### TB8: CI platform ↔ control plane (bot login, ADR-0019)
 | Threat | Mitigation |
@@ -384,6 +386,7 @@ A static site, built and checked in CI (`website.yml`) and deployed to GitHub Pa
 ## 7. Review log
 | Date | Phase | Change |
 |---|---|---|
+| 2026-12-26 | ADR-0063 | Snapshots without documents the component holds, and the documents as a second file in its data directory (TB2); compressed static console files (TB7). No new entry point or secret |
 | 2026-11-08 | #111 | IdP-driven offboarding (ADR-0047): the CLI sends the IdP's refresh token at login; the control plane stores it sealed and checks logins on a schedule (TB0). New table `idp_logins`, new audit events `idp.offboard` and `idp.check_failed`. Reverses the ADR-0006 default of storing no refresh token, when `--idp-token-key` is set |
 | 2026-11-05 | Pentest | Static code review ([`pentest-plan.md`](pentest-plan.md)): revoked components are refused at grant admission, by peer proxies and by the control plane API (TB2); components send only their own audit event kinds and sessions, and a session keeps its first identity, recording link and hash (TB3, TB6, TB7); connections are capped per source and anonymous API connections are time-limited (TB1); the policy access diff sees a grant's scope, not only its principals (ADR-0042 §4). Still open, so the mitigations above are not fully true for them: a worker's forged `session.start` that is projected first, the unsigned chain-resume manifest, and worker dials to brokers a Kafka or Mongo server names (see the plan) |
 | 2026-11-10 | ADR-0053 | Self-test and controls report (TB16): a reserved test name no issuer vouches for, throwaway CAs, a rolled-back lock probe, a signed self-attestation anchored before it exists. Tested against local stand-ins only |

@@ -241,7 +241,7 @@ async fn session(
         {
             Ok(mut upstream) => {
                 let mut local = local;
-                let _ = tokio::io::copy_bidirectional(&mut local, &mut upstream).await;
+                let _ = crate::api::pipe(&mut local, &mut upstream).await;
             }
             Err(e) => {
                 let mut local = local;
@@ -283,7 +283,7 @@ async fn session(
         }
     };
     let (mut up_r, mut up_w) = tokio::io::split(&mut upstream);
-    let mut replies = Box::pin(tokio::io::copy(&mut up_r, &mut local_w));
+    let mut replies = Box::pin(crate::api::copy(&mut up_r, &mut local_w));
     let mut requests = Box::pin(forward_requests(
         &mut local_r,
         &mut up_w,
