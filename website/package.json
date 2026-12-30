@@ -12,7 +12,7 @@
   "dependencies": {
     "@astrojs/markdown-satteri": "0.5.1",
     "@astrojs/starlight": "0.43.4",
-    "@fontsource-variable/geist": "5.3.1",
+    "@fontsource-variable/geist": "6.0.0",
     "@fontsource-variable/geist-mono": "5.3.1",
     "astro": "7.5.3"
   }
